@@ -208,6 +208,15 @@ bool ProcessManager::sendSignal(pid_t pid, int signal) {
   if (pid <= 0) {
     return false;
   }
+  // Refuse to signal havel itself. kill(getpid(), SIGKILL) terminates the
+  // host immediately, with no cleanup, no exit handlers and no error
+  // message - the process just disappears. A script that resolves a PID
+  // from the environment (window.pid() returns 0 when no window is
+  // focused; a stale PID can be recycled to havel's own) could reach this
+  // and take the whole session down.
+  if (pid == getpid()) {
+    return false;
+  }
   return kill(pid, signal) == 0;
 }
 

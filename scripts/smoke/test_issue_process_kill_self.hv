@@ -1,0 +1,90 @@
+// Regression: process.kill() could kill havel itself.
+//
+// Root cause: the host function forwarded the PID straight to kill(2).
+// Two PID values reach it routinely and both target the host:
+//
+//   0     -> kill(0, sig) signals the CALLER'S ENTIRE PROCESS GROUP, havel
+//           included. window.pid() returns 0 when no window is focused, so
+//           `process.sendSignal(window.pid(), process.SIGKILL)` in a
+//           hotkey handler killed havel with exit status 137 the moment
+//           nothing was focused.
+//   -1    -> signals every process havel is permitted to signal.
+//
+//   getpid() -> havel directly. SIGKILL is not catchable, so the host
+//           disappeared with no cleanup, no exit handlers and no
+//           diagnostic.
+//
+// A stale PID recycled to havel's own reaches the same path.
+//
+// The guards live in three places, because the PID reaches kill(2)
+// through three routes:
+//   - SystemBridge::handleProcessKill  (the process.kill host function)
+//   - SysModule's __proc.kill         (the process.sendSignal alias)
+//   - SysModule's __proc.killObj      (a process object carrying a PID)
+//   - Launcher::kill / ProcessManager::sendSignal (the C++ routes)
+//
+// The assertions run IN-PROCESS: both guards refuse the call rather than
+// killing the host, so a passing script proves the host survived. If a
+// guard were missing the host would die mid-script and the runner would
+// see the wrong exit status, not a clean pass.
+//
+// The PID-0 case raises (it is a caller error - "no focused window" is not
+// a signal target), so it runs in a CHILD PROCESS: a host runtime_error
+// is fatal in this VM, not catchable by try/catch (see
+// scripts/smoke/test_extern_missing.hv for the same reasoning).
+use "fs"
+use "process"
+use "sys"
+
+FIXTURE_DIR = "${sys.tmpdir()}/havel_selfkill_${sys.pid()}"
+BAD_FIXTURE = "${FIXTURE_DIR}/kill_pid_zero.hv"
+fs.mkdir(FIXTURE_DIR)
+
+// Locate the havel binary: HAVEL_BINARY wins when set; otherwise probe the
+// layouts hvtest uses (cwd = repo root, or cwd = the build dir).
+havel_bin = sys.env("HAVEL_BINARY")
+if !havel_bin || havel_bin == "" {
+    cwd = sys.cwd()
+    candidates = ["${cwd}/build-debug/havel", "${cwd}/build-release/havel", "${cwd}/havel"]
+    havel_bin = ""
+    for c in candidates {
+        if fs.exists(c) {
+            havel_bin = c
+            break
+        }
+    }
+    assert(havel_bin != "", "could not locate the havel binary from cwd ${cwd}")
+}
+
+// --------------------------------------------------------------- getpid()
+// Killing havel's own PID must be refused: SIGKILL is not catchable, so
+// the host would disappear with no cleanup and no diagnostic.
+me = sys.pid()
+assert(me > 0, "sys.pid() must return this process's PID")
+result = process.kill(me, process.SIGKILL)
+assert(result == false,
+       "process.kill() must refuse havel's own PID; got ${result}")
+assert(sys.pid() == me, "the host must still be alive after the refused kill")
+
+// The script reached this line, so the host survived the attempt.
+print("PASS: process.kill() refused havel's own PID and the host survived")
+
+// --------------------------------------------------------------- PID zero
+// kill(0, sig) signals the caller's whole process group, havel included,
+// so it must be rejected by name rather than forwarded.
+fs.write(BAD_FIXTURE, """
+use "process"
+process.kill(0, process.SIGKILL)
+print("NO RAISE")
+""")
+
+CHILD_ENV = "env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u XDG_RUNTIME_DIR HAVEL_HEADLESS=1"
+child = process.run("${CHILD_ENV} \"${havel_bin}\" \"${BAD_FIXTURE}\" 2>&1")
+assert(child.exitCode != 0,
+       "process.kill(0) must be refused (got exit 0); output: ${child.stdout}")
+assert(child.stdout.find("refusing to signal PID 0") >= 0,
+       "the refusal must name the reason; output: ${child.stdout}")
+
+fs.rm(FIXTURE_DIR)
+print("PASS: process.kill() refuses PID 0 and havel's own PID")
+return 0

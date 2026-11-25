@@ -353,6 +353,12 @@ public:
   std::unordered_set<std::string> modules_loading_;   // Circular dependency detection
   std::unordered_set<std::string> immutable_globals_; // val-declared globals
   std::unordered_set<uint32_t> immutable_locals_;     // val-declared local indices (per-frame)
+  // Global names whose value is a module namespace. A module namespace has
+  // a closed member set: every function and constant it publishes is a
+  // field of the namespace object, so an unknown member name on it is an
+  // authoring error rather than a missing key. Kept VM-side (not as a
+  // field on the object) so the marker never shows up in object.keys().
+  std::unordered_set<std::string> module_namespace_names_;
   utils::RobinHoodHashMap<std::string, BytecodeHostFunction> host_functions;
   // Registration metadata keyed by the same name as host_functions. The
   // std::function cannot carry arity or an owner, so they are recorded here at
@@ -362,6 +368,10 @@ public:
   // The runtime dispatch sites set it around each module/plugin/bridge
   // registration, which is the only place the owner is actually known.
   std::string host_module_scope_ = "vm";
+  // Nesting depth of active HostModuleScope instances. Non-zero exactly
+  // while a module/plugin is registering, which is when its namespace
+  // object is published via setGlobal.
+  int host_module_scope_depth_ = 0;
   std::vector<std::string> host_function_names_; // Index -> name mapping
   std::unordered_set<uint32_t>
       host_function_wants_self_; // Host function indices whose first param is "self"
@@ -2089,7 +2099,35 @@ public:
     auto key = name;
     globals[std::move(name)] = std::move(value);
     emitVariableChanged(key);
+    // A module publishes its namespace with setGlobal(name, obj) while a
+    // HostModuleScope is active. Mark the object so an unknown member on
+    // it raises instead of resolving to null. The depth counter keeps the
+    // VM's own globals (published outside any module scope) out of the
+    // namespace set.
+    if (host_module_scope_depth_ > 0 && globals[key].isObjectId())
+      module_namespace_names_.insert(key);
   }
+
+  // Marks an object as a module namespace. The marker lives on the VM, not
+  // on the object, so it never shows up in object.keys().
+  //
+  // A module namespace has a closed member set: every function and
+  // constant it publishes is a field of the namespace object. A name that
+  // is not among them is a typo or a removed API, so an unknown member
+  // access raises instead of silently resolving to null.
+  void markModuleNamespace(const Value &value);
+
+  // Publishes a module namespace under a global name and marks it.
+  // Bridges and stdlib modules use this instead of a bare setGlobal, so
+  // the namespace is recognised without maintaining a list of names.
+  void setModuleNamespace(std::string name, Value value) {
+    setGlobal(name, value);
+    if (globals[name].isObjectId())
+      module_namespace_names_.insert(name);
+  }
+
+  // True when the value is an object published as a module namespace.
+  bool isModuleNamespace(const Value &value) const;
 
   // Module-globals persistence for the Runtime ABI global_set bridge
   // (CoreRuntimeExports): the interpreter's STORE_GLOBAL, when running in
@@ -2453,8 +2491,12 @@ public:
   public:
     HostModuleScope(VM &vm, std::string scope) : vm_(vm), previous_(vm.hostModuleScope()) {
       vm_.setHostModuleScope(std::move(scope));
+      ++vm_.host_module_scope_depth_;
     }
-    ~HostModuleScope() { vm_.setHostModuleScope(previous_); }
+    ~HostModuleScope() {
+      vm_.setHostModuleScope(previous_);
+      --vm_.host_module_scope_depth_;
+    }
     HostModuleScope(const HostModuleScope &) = delete;
     HostModuleScope &operator=(const HostModuleScope &) = delete;
 

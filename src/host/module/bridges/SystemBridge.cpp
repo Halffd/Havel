@@ -34,12 +34,16 @@ void SystemBridge::install(PipelineOptions &options) {
       if (hardware.isHostFuncId() || hardware.isNull()) {
         vm->setHostObjectField(sysRef, "hardware", Value::makeHostFuncId(sysHwIdx));
       }
+      // The object was published before the bridge ran; mark the existing
+      // global so an unknown member on it raises instead of resolving to
+      // null.
+      vm->markModuleNamespace(sysIt->second);
     } else {
       auto systemObj = vm->createHostObject();
       auto systemObjGuard = vm->makeRoot(Value::makeObjectId(systemObj.id));
       vm->setHostObjectField(systemObj, "detect", Value::makeHostFuncId(sysDetectIdx));
       vm->setHostObjectField(systemObj, "hardware", Value::makeHostFuncId(sysHwIdx));
-      vm->setGlobal("system", Value::makeObjectId(systemObj.id));
+      vm->setModuleNamespace("system", Value::makeObjectId(systemObj.id));
     }
 
     // Process object - merge into an existing global when present. The
@@ -114,7 +118,12 @@ void SystemBridge::install(PipelineOptions &options) {
     setProcField("SIGCONT", Value::makeInt(18));
 #endif
     if (!hasExistingProc) {
-      vm->setGlobal("process", Value::makeObjectId(procObj.id));
+      vm->setModuleNamespace("process", Value::makeObjectId(procObj.id));
+    } else {
+      // The sys stdlib plugin published this object first; the bridge only
+      // fills in missing fields. Mark the existing global as a namespace so
+      // an unknown member on it raises instead of resolving to null.
+      vm->markModuleNamespace(procIt->second);
     }
 
     // Extension object
@@ -129,7 +138,7 @@ void SystemBridge::install(PipelineOptions &options) {
     vm->setHostObjectField(
         extensionObj, "addSearchPath",
         Value::makeHostFuncId(vm->getHostFunctionIndex("extension.addSearchPath")));
-    vm->setGlobal("extension", Value::makeObjectId(extensionObj.id));
+    vm->setModuleNamespace("extension", Value::makeObjectId(extensionObj.id));
 
     // Mouse object
     auto mouseObj = vm->createHostObject();
@@ -167,7 +176,7 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("mouse.scroll")));
     vm->setHostObjectField(mouseObj, "reset",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("mouse.releaseAll")));
-    vm->setGlobal("mouse", Value::makeObjectId(mouseObj.id));
+    vm->setModuleNamespace("mouse", Value::makeObjectId(mouseObj.id));
 
     // IO object - pure send/receive verbs plus clipboard and executor control.
     // Keyboard state queries live on the `keyboard` object, input-device
@@ -193,7 +202,7 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("io.getExecutorMode")));
     vm->setHostObjectField(ioObj, "setExecutorMode",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("io.setExecutorMode")));
-    vm->setGlobal("io", Value::makeObjectId(ioObj.id));
+    vm->setModuleNamespace("io", Value::makeObjectId(ioObj.id));
 
     // Keyboard object: key state queries and lock-key control.
     auto keyboardObj = vm->createHostObject();
@@ -225,7 +234,7 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.setLock")));
     vm->setHostObjectField(keyboardObj, "reset",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.reset")));
-    vm->setGlobal("keyboard", Value::makeObjectId(keyboardObj.id));
+    vm->setModuleNamespace("keyboard", Value::makeObjectId(keyboardObj.id));
 
     // Devices object: input device enumeration and routing.
     auto devicesObj = vm->createHostObject();
@@ -236,7 +245,7 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("devices.list")));
     vm->setHostObjectField(devicesObj, "lastDevice",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("devices.lastDevice")));
-    vm->setGlobal("devices", Value::makeObjectId(devicesObj.id));
+    vm->setModuleNamespace("devices", Value::makeObjectId(devicesObj.id));
 
     // altTab object
     auto altTabObj = vm->createHostObject();
@@ -281,7 +290,7 @@ void SystemBridge::install(PipelineOptions &options) {
     vm->setHostObjectField(
         altTabObj, "isAnimationsEnabled",
         Value::makeHostFuncId(vm->getHostFunctionIndex("altTab._isAnimationsEnabled")));
-    vm->setGlobal("altTab", Value::makeObjectId(altTabObj.id));
+    vm->setModuleNamespace("altTab", Value::makeObjectId(altTabObj.id));
 
     // automation object
     auto automationObj = vm->createHostObject();
@@ -305,8 +314,8 @@ void SystemBridge::install(PipelineOptions &options) {
     vm->setHostObjectField(
         automationObj, "getTaskNames",
         Value::makeHostFuncId(vm->getHostFunctionIndex("automation.getTaskNames")));
-    vm->setGlobal("automation", Value::makeObjectId(automationObj.id));
-    vm->setGlobal("automation", Value::makeObjectId(automationObj.id));
+    vm->setModuleNamespace("automation", Value::makeObjectId(automationObj.id));
+    vm->setModuleNamespace("automation", Value::makeObjectId(automationObj.id));
     vm->setGlobal("scroll", Value::makeHostFuncId(vm->getHostFunctionIndex("mouse.scroll")));
   };
 
@@ -613,6 +622,16 @@ Value SystemBridge::handleProcessKill(const std::vector<Value> &args, const Host
     pid = static_cast<int32_t>(args[0].asInt());
   } else {
     throw std::runtime_error("process.kill() requires a number PID");
+  }
+  // PID 0 is not "no process": kill(0, sig) signals the caller's entire
+  // process group, havel included. window.pid() returns 0 when no window
+  // is focused, so `process.sendSignal(window.pid(), process.SIGKILL)`
+  // killed havel outright (exit status 137) the moment nothing was
+  // focused. Reject it by name instead of forwarding it to kill(2).
+  if (pid <= 0) {
+    throw std::runtime_error(
+        "process.kill(): refusing to signal PID " + std::to_string(pid) +
+        " (0 and negative PIDs target process groups, including havel)");
   }
   int signal_num = -1;
   if (args[1].isInt()) {

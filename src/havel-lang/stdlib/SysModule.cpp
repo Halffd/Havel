@@ -773,6 +773,29 @@ api.registerFunction("__proc.find", [api](const std::vector<Value>& args) {
       signum = *mapped;
     }
 #ifndef _WIN32
+    // Guard the three PID values that make kill(2) target havel itself
+    // instead of another process:
+    //
+    //   0  -> the caller's entire process group, havel included
+    //   -1 -> every process havel is permitted to signal
+    //   getpid() -> havel directly
+    //
+    // These reached the host function routinely: window.pid() returns 0
+    // when there is no active window, so a `!^k` handler that did
+    // `process.sendSignal(window.pid(), process.SIGKILL)` killed havel with
+    // exit status 137 the moment no window was focused. A typo that made
+    // the PID null was harmless (the type check above rejected it), but
+    // 0 was a valid integer and went straight to kill(2).
+    if (pid <= 0) {
+      throw std::runtime_error(
+          "__proc.kill(): refusing to signal PID " + std::to_string(pid) +
+          " (0 and negative PIDs target process groups, including havel)");
+    }
+    if (pid == static_cast<int32_t>(getpid())) {
+      throw std::runtime_error(
+          "__proc.kill(): refusing to signal havel's own PID " +
+          std::to_string(pid));
+    }
     return Value::makeBool(kill(pid, signum) == 0);
 #else
     return Value::makeBool(false);
@@ -1078,6 +1101,10 @@ api.registerFunction("__proc.find", [api](const std::vector<Value>& args) {
 #ifndef _WIN32
     pid_t pid = static_cast<pid_t>(pidVal.asInt());
     if (pid <= 0)
+      return Value::makeBool(false);
+    // Same self-kill guard as __proc.kill: a process object carrying
+    // havel's own PID must not be able to SIGKILL havel.
+    if (pid == getpid())
       return Value::makeBool(false);
 
     // Send SIGKILL directly to ensure process dies

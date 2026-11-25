@@ -945,14 +945,23 @@ ProcessResult Launcher::executeShell(const std::string &command,
     for (int fd = 3; fd < 256; ++fd) {
       posix_spawn_file_actions_addclose(&actions, fd);
     }
-    if (params.windowState == WindowState::Hidden) {
-      posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
-                                       O_RDWR, 0);
-      posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null",
-                                       O_RDWR, 0);
-      posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
-                                       O_RDWR, 0);
-    }
+    // A detached child must not share the parent's stdio. Inheriting
+    // stdout/stderr meant every write the child made landed in havel's own
+    // output: in the REPL it interleaved with the prompt ("clutter repl"),
+    // and in `havel run` it corrupted the script's result stream. The
+    // redirect is keyed on detachFromParent, not on windowState: the old
+    // `windowState == Hidden` condition only covered runShellDetached,
+    // while runDetached passed WindowState::Normal and kept the parent's
+    // terminal.
+    //
+    // stdin is /dev/null too: a detached child that reads stdin would
+    // otherwise consume the REPL's input.
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
+                                     O_RDWR, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null",
+                                     O_RDWR, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
+                                     O_RDWR, 0);
   }
 
   posix_spawnattr_t attr;
@@ -1059,6 +1068,12 @@ ProcessResult Launcher::executeShell(const std::string &command,
 bool Launcher::kill(int64_t pid, bool force) {
   if (pid <= 0)
     return false;
+#ifndef _WIN32
+  // Never signal havel itself: SIGKILL is not catchable, so the host
+  // disappears with no cleanup and no diagnostic.
+  if (pid == static_cast<int64_t>(getpid()))
+    return false;
+#endif
 
 #ifdef _WIN32
   HANDLE hProcess =

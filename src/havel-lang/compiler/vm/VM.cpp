@@ -6216,6 +6216,10 @@ bool VM::ensureModuleLoaded(const std::string &name) {
       auto plugin = pluginLoader_->loadModulePlugin(name);
       if (plugin) {
         VMApi api(*this);
+        // The scope tells the VM that the objects the plugin publishes are
+        // that module's namespace, so an unknown member on them raises
+        // instead of resolving to null.
+        HostModuleScope scope(*this, name);
         plugin->register_fn(static_cast<void *>(&api));
         auto git = globals.find(name);
         if (git != globals.end()) {
@@ -8584,6 +8588,44 @@ Value VM::runInContext(const std::string &source, Value context) {
 void VM::setGlobalThreadSafe(const std::string &name, Value value) {
   std::unique_lock lock(globals_mutex_);
   globals[name] = std::move(value);
+}
+
+// A module namespace is identified by the GLOBAL NAME it is published under,
+// not by a marker field on the object: object.keys() filters internal keys
+// through a hand-maintained predicate, so a field-based marker would either
+// leak into scripts or need that list extended.
+//
+// The name set is populated where a namespace is published, so aliases (the
+// same object under two names) and re-publication are handled naturally.
+void VM::markModuleNamespace(const Value &value) {
+  if (!value.isObjectId())
+    return;
+  // Record every global name currently bound to this object.
+  for (const auto &[name, globalValue] : globals) {
+    if (globalValue.isObjectId() && globalValue.asObjectId() == value.asObjectId())
+      module_namespace_names_.insert(name);
+  }
+}
+
+bool VM::isModuleNamespace(const Value &value) const {
+  if (!value.isObjectId())
+    return false;
+  if (module_namespace_names_.empty())
+    return false;
+  const uint32_t objId = value.asObjectId();
+  // The receiver is a namespace when it is the value bound to a name the
+  // VM published as a module namespace. The lookup goes through the same
+  // chain LOAD_GLOBAL uses (ambient map, base module layer, pushed frames):
+  // during a module load the ambient map is the module's sandbox, so a
+  // bare `globals` scan would miss the namespace the script sees.
+  Value bound;
+  for (const auto &name : module_namespace_names_) {
+    if (!findGlobalValueByName(name, &bound))
+      continue;
+    if (bound.isObjectId() && bound.asObjectId() == objId)
+      return true;
+  }
+  return false;
 }
 
 std::optional<Value> VM::getGlobalThreadSafe(const std::string &name) const {

@@ -2298,6 +2298,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   # killed a script mid-run reported a FAIL for code that was correct, and
   # the verdict then tracked the machine's load rather than the code.
   add_test(NAME hvtest-smoke COMMAND hvtest --smoke --slow-too)
+  # The language unit tests (scripts/tests/unit) were written but never
+  # wired into any runner: the directory was referenced nowhere in the
+  # build or test infrastructure, so a regression in any of them went
+  # unnoticed. Every script there is side-effect free (no fs.write, no
+  # process.run, no mouse/keyboard/brightness/window calls), so it is safe
+  # to collect automatically.
+  add_test(NAME hvtest-unit COMMAND hvtest --unit)
   # Module globals drift guard: fails if a setGlobal() module global is not
   # listed in kModuleGlobals (ModuleGlobals.hpp), which strict-mode resolution
   # for --build/--full-aot depends on.
@@ -3871,6 +3878,31 @@ if(ENABLE_TESTS AND GTest_FOUND)
         ${HAVEL_LINK_GROUP_END}
     )
     add_test(NAME clipboard_backend_test COMMAND clipboard_backend_test)
+
+    # UI-backend shutdown path. The launcher's shutdown callback used to
+    # call the pure-virtual quitEventLoop through a possibly-null backend,
+    # which aborted the process with "pure virtual method called" while
+    # tearing down after a script error. This drives the production helper
+    # (quitEventLoopIfAlive) that the callback now uses.
+    add_executable(ui_backend_shutdown_test
+        tests/ui_backend_shutdown_ut.cpp
+    )
+    target_compile_features(ui_backend_shutdown_test PRIVATE cxx_std_23)
+    target_include_directories(ui_backend_shutdown_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_link_libraries(ui_backend_shutdown_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME ui_backend_shutdown_test COMMAND ui_backend_shutdown_test)
 endif()
 
 # ==============================================================================

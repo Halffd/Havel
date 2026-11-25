@@ -493,6 +493,31 @@ void registerFsModule(const VMApi &api) {
             return Value::makeBool(fs::remove(path, ec));
         });
 
+    // fs.remove - the std::filesystem spelling of fs.rm. Scripts reach for
+    // this name (it was the natural choice in 10 in-repo smoke tests), and
+    // until the namespace guard landed, calling it silently resolved to
+    // null: the call looked like it worked and the file was never removed.
+    api.registerFunction(
+        "fs.remove", [api](const std::vector<Value> &args) {
+            if (args.empty())
+                return Value::makeBool(false);
+            std::string path = api.resolveString(args[0]);
+            std::error_code ec;
+            return Value::makeBool(fs::remove(path, ec));
+        });
+
+    // fs.remove_all - recursive removal of a directory tree, the
+    // std::filesystem spelling of fs.rmdir(path, true).
+    api.registerFunction(
+        "fs.remove_all", [api](const std::vector<Value> &args) {
+            if (args.empty())
+                return Value::makeBool(false);
+            std::string path = api.resolveString(args[0]);
+            std::error_code ec;
+            fs::remove_all(path, ec);
+            return Value::makeBool(!ec);
+        });
+
     // fs.copy
     api.registerFunction(
         "fs.copy", [api](const std::vector<Value> &args) {
@@ -1300,6 +1325,8 @@ void registerFsModule(const VMApi &api) {
     api.setField(fsObj, "mkdirAll", api.makeFunctionRef("fs.mkdirAll"));
     api.setField(fsObj, "delete", api.makeFunctionRef("fs.delete"));
     api.setField(fsObj, "rm", api.makeFunctionRef("fs.rm"));
+    api.setField(fsObj, "remove", api.makeFunctionRef("fs.remove"));
+    api.setField(fsObj, "remove_all", api.makeFunctionRef("fs.remove_all"));
     api.setField(fsObj, "copy", api.makeFunctionRef("fs.copy"));
     api.setField(fsObj, "copyDir", api.makeFunctionRef("fs.copyDir"));
     api.setField(fsObj, "move", api.makeFunctionRef("fs.move"));

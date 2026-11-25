@@ -849,6 +849,22 @@ bool VM::execControlFlowOp(const Instruction &instruction) {
           break;
         }
       }
+      // A module namespace has a closed member set: every function and
+      // constant it publishes is a field of the namespace object. A name
+      // that is not among them is a typo or a removed API, not a missing
+      // key - so raise instead of resolving to null.
+      //
+      // Resolving to null was actively harmful: `window.getPid()` returned
+      // null, and the error surfaced later in whatever consumed it
+      // ("__proc.kill() requires a number PID"), naming the consumer
+      // instead of the typo. See
+      // docs/known-issues/unknown-member-silently-null.md.
+      if (isModuleNamespace(recv)) {
+        throw ScriptThrow{Value::makeStringId(
+            heap_.allocateString("Unknown member '" + method_name +
+                                 "' on module namespace")
+                .id)};
+      }
       pushStack(Value::makeNull());
       break;
     }

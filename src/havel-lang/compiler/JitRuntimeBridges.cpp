@@ -2113,6 +2113,15 @@ uint64_t havel_vm_call_method(void *vm_ptr, uint64_t receiver_bits, uint32_t met
     }
   }
 
+  // Parity with the interpreter's CALL_METHOD unresolved arm
+  // (VMControlFlow.cpp): a module namespace has a closed member set, so an
+  // unknown member is an authoring error and must raise rather than
+  // resolve to null. A one-sided fix would diverge interpreted and tiered
+  // runs, which is exactly what scripts/ci/jit-parity-test.sh checks.
+  if (vm->isModuleNamespace(receiver)) {
+    vm->throwError("Unknown member '" + method_name + "' on module namespace");
+  }
+
   return Value::makeNull().rawBits();
 }
 

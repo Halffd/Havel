@@ -466,6 +466,10 @@ void Modules::installStdLib() {
         if (mod.eager) {
             auto plugin = extensionLoader_->loadModulePlugin(mod.name);
             if (plugin) {
+                // The scope tells the VM that the objects the plugin
+                // publishes are that module's namespace: an unknown member
+                // on them raises instead of resolving to null.
+                compiler::VM::HostModuleScope scope(vm, mod.name);
                 plugin->register_fn(static_cast<void *>(&api));
             }
         } else {
@@ -473,6 +477,7 @@ void Modules::installStdLib() {
             vm.registerLazyModule(modName, [this, modName](compiler::VMApi &a) {
                 auto plugin = extensionLoader_->loadModulePlugin(modName);
                 if (plugin) {
+                    compiler::VM::HostModuleScope scope(a.vm(), modName);
                     plugin->register_fn(static_cast<void *>(&a));
                 }
             }, mod.aliases);

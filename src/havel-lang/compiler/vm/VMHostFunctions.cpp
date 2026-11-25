@@ -75,20 +75,30 @@ void VM::suspendOrSleepMs(int64_t duration_ms) {
 void VM::registerDefaultHostFunctions() {
   // Register print as both host function AND global (for closure access)
   // Register string module host functions (toCodePointArray, etc.)
+  //
+  // Each registration runs inside a HostModuleScope so the module's
+  // namespace object (string, fs, state, Hotkey) is recognised as a closed
+  // member set: an unknown member on it raises instead of resolving to
+  // null. Outside a scope the VM cannot tell a module namespace from an
+  // ordinary object.
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "string");
     havel::stdlib::registerStringModule(api);
   }
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "fs");
     havel::stdlib::registerFsModule(api);
   }
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "state");
     havel::stdlib::registerStateModule(api);
   }
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "hotkey");
     havel::stdlib::registerHotkeyModule(api);
   }
   // NOTE: math is NOT registered here. registerDefaultHostFunctions runs
@@ -4714,6 +4724,8 @@ void VM::buildNamespaceGlobals() {
             getHostObjectField(ref, "__call").isNull()) {
           setHostObjectField(ref, "__call", bareIt->second);
         }
+        // The merged object is the namespace published under `prefix`.
+        module_namespace_names_.insert(prefix);
         continue;
       }
       // Non-object global with the same name wins; do not overwrite.
@@ -4729,6 +4741,11 @@ void VM::buildNamespaceGlobals() {
       setHostObjectField(ObjectRef{obj.id, true}, "__call", bareIt->second);
     }
     setGlobal(prefix, Value::makeObjectId(obj.id));
+    // A namespace object has a closed member set: every function and
+    // constant it publishes is a field of this object. An unknown member
+    // name on it is an authoring error, not a missing key. The VM tracks
+    // the namespace by global name so the marker never reaches scripts.
+    module_namespace_names_.insert(prefix);
   }
 }
 

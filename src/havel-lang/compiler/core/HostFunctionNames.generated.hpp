@@ -405,6 +405,8 @@ inline constexpr const char *kHostFunctionNames[] = {
     "fs.readDir",
     "fs.readLines",
     "fs.readlink",
+    "fs.remove",
+    "fs.remove_all",
     "fs.rename",
     "fs.rm",
     "fs.rmdir",

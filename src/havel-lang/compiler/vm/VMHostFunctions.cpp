@@ -1658,6 +1658,20 @@ void VM::registerDefaultHostFunctions() {
     return Value(toFloat(args[0]));
   });
 
+  // float(x) — the documented conversion to a double.
+  //
+  // Without a canonical bare registration the name `float` is taken by the
+  // namespace object buildNamespaceGlobals() synthesises from the float.*
+  // prototype host functions (float.abs, float.round, ... registered by
+  // NumberPrototype.cpp), so `float(x)` resolved to that object and died
+  // with "Attempted to call non-callable value of type object". `int` and
+  // `num` above survive this for exactly the same reason: registerDefault
+  // HostGlobals() puts them in globals as functions first, and
+  // buildNamespaceGlobals() then refuses to overwrite a non-object global.
+  registerHostFunction("float", 1, [this](const std::vector<Value> &args) {
+    return Value(toFloat(args[0]));
+  });
+
   // approx(a, b) / approx(a, b, eps) - fuzzy float comparison.
   // Relative tolerance: |a - b| <= eps * max(1, |a|, |b|)
   // Default eps is 1e-9. Finite identical values compare equal (difference is
@@ -4362,20 +4376,40 @@ void VM::registerDefaultHostGlobals() {
   setHostObjectField(
       system_obj, "gcStats",
       Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
-  auto sysIt = globals.find("system");
-  if (sysIt != globals.end() && sysIt->second.isObjectId()) {
-    ObjectRef existingRef{sysIt->second.asObjectId(), true};
-    auto *existingObj = heap_.object(existingRef.id);
-    if (existingObj) {
-      setHostObjectField(
-          existingRef, "gc",
-          Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
-      setHostObjectField(
-          existingRef, "gcStats",
-          Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
-    } else {
-      setGlobal("system", Value::makeObjectId(system_obj.id));
+  // The object installed below must carry EVERY `system` field, not just the
+  // two set above. An object holding only gc/gcStats is exactly what a module
+  // context resolves (VM::loadModule snapshots it into baseModuleGlobals_),
+  // and `system.detect()` called from inside a module function then returned
+  // null - the whole `wm: null` class of failure. Guarded by hasHostFunction
+  // on purpose: getHostFunctionIndex APPENDS an unregistered name and returns
+  // an index with no implementation, which would turn "not registered yet"
+  // into a call that throws "Host function not found".
+  for (const char *field : {"detect", "hardware"}) {
+    const std::string fnName = std::string("system.") + field;
+    if (hasHostFunction(fnName)) {
+      setHostObjectField(system_obj, field,
+                         Value::makeHostFuncId(getHostFunctionIndex(fnName)));
     }
+  }
+  // Resolve the LIVE `system` object across every scope a global read can
+  // reach - ambient, the shared module base layer, then the pushed
+  // globals_stack_ frames - not the ambient map alone. During a module load
+  // the ambient is the loading module's sandbox, which no longer carries the
+  // stdlib namespace objects, so the ambient-only lookup took the
+  // install-a-fresh-object branch and left TWO `system` objects behind: the
+  // one the script's top level resolves, and the half-populated one a module
+  // captures. Merge into the live object and point the ambient at it so every
+  // later lookup, including loadModule's base-layer snapshot, agrees on ONE.
+  Value liveSystem;
+  if (findGlobalValueByName("system", &liveSystem) &&
+      liveSystem.isObjectId() && heap_.object(liveSystem.asObjectId())) {
+    ObjectRef liveRef{liveSystem.asObjectId(), true};
+    setHostObjectField(liveRef, "gc",
+                       Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
+    setHostObjectField(
+        liveRef, "gcStats",
+        Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
+    setGlobal("system", liveSystem);
   } else {
     setGlobal("system", Value::makeObjectId(system_obj.id));
   }

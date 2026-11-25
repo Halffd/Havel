@@ -343,14 +343,11 @@ void VM::closeOpenUpvaluesForSpawn(uint32_t closure_id) {
 }
 
 VM::~VM() {
-  if (tier2_flush_on_shutdown_) {
-    // Optional drain mode: let queued tier2 compiles finish before shutdown.
-    // Compiles run on this (destroying) thread - the VM is no longer
-    // executing, so no frame can be live under the compile.
-    while (!tier2QueueEmpty()) {
-      drainPendingTier2Compiles(4);
-    }
-  }
+  // Safety net for embedders that never call flushTier2Queue() from their own
+  // shutdown path. HavelEngine::shutdown() flushes while the JIT is still
+  // attached; from here the backend is normally already released, so this
+  // runs the same progress-bounded loop and exits immediately.
+  flushTier2Queue();
   if (tiering_enabled_) {
     ::havel::info("[tiering] transitions: tier1={} tier1_refused={} tier2_enqueued={} "
                   "tier2_compiled={} tier2_dup_skipped={}",
@@ -2868,6 +2865,91 @@ bool VM::handleScriptThrow(const Value &value) {
       debug_break_cb_();
   }
   return false;
+}
+
+// Source location of the innermost EXECUTING instruction, formatted
+// "file:line:col" (or "line:col" when the chunk has no filename).
+//
+// Host-side failures - VMApi::setField, config.set, a host function that
+// walks a script-supplied object - are raised from C++ with no Instruction
+// in scope, so they could not use COMPILER_THROW_AT. They therefore
+// reported a bare message with no call site, and every reproduction then
+// started with an hour of guessing which assignment failed. This walks the
+// innermost live frame and reads the instruction at its ip, so the same
+// information is available from anywhere the VM is reachable.
+//
+// Empty when nothing is executing (startup module hydration, or a call from
+// an embedder with no VM frame): callers must treat "no location" as a
+// normal outcome, not an error.
+std::string VM::currentSourceLocation() const {
+  const BytecodeChunk *chunk = nullptr;
+  const BytecodeFunction *fn = nullptr;
+  size_t ip = 0;
+
+  if (frame_count_ > 0) {
+    const CallFrame &frame = frame_arena_[frame_count_ - 1];
+    chunk = frame.chunk;
+    fn = frame.function;
+    ip = frame.ip;
+  }
+  if (!chunk) {
+    chunk = current_chunk ? current_chunk : main_chunk_.get();
+  }
+  if (!chunk) {
+    return {};
+  }
+  if (!fn) {
+    // No live function on the frame: the top-level body of the chunk.
+    fn = chunk->getFunction(0);
+  }
+  if (!fn || ip >= fn->instructions.size()) {
+    return {};
+  }
+  const auto &loc = fn->instructions[ip].location;
+  if (!loc.has_value() || loc->line == 0) {
+    return {};
+  }
+  if (!loc->filename.empty()) {
+    return loc->filename + ":" + std::to_string(loc->line) + ":" +
+           std::to_string(loc->column);
+  }
+  return std::to_string(loc->line) + ":" + std::to_string(loc->column);
+}
+
+// Re-raise a host-side exception with its call site and executing context
+// attached.
+//
+// A host function can only fail with whatever C++ hands it: a
+// std::system_error from a std::thread or filesystem call, or a
+// std::runtime_error built from strerror(). Both arrive here as a BARE
+// message - "Invalid argument", "No such file or directory" - and the
+// interpreter's catch blocks used to re-throw e.what() verbatim. The
+// launcher then printed exactly that string, with no file, no line and no
+// module, and a reproduction had to start from a grep. This is the same
+// treatment the OBJECT_SET handler and VMApi::setField already apply, in
+// one place so every re-throw gets it.
+//
+// Contributors that already attached their own context are left alone:
+// COMPILER_THROW_AT and VMApi::setField write " at file:line" themselves,
+// so the suffix is only appended when the message does not already carry
+// it, and appending twice never happens.
+void VM::rethrowHostError(const std::exception &e) const {
+  std::string msg = e.what();
+
+  const std::string location = currentSourceLocation();
+  if (!location.empty() && msg.find(" at " + location) == std::string::npos) {
+    msg += " at " + location;
+  }
+  const std::string moduleName = currentModuleName();
+  if (!moduleName.empty() &&
+      msg.find(" in module " + moduleName) == std::string::npos) {
+    msg += " in module " + moduleName;
+  }
+  if (exitRequested() &&
+      msg.find("(vm exit in progress)") == std::string::npos) {
+    msg += " (vm exit in progress)";
+  }
+  throw std::runtime_error(msg);
 }
 
 std::string VM::buildStackTrace(size_t frame_count) const {
@@ -6078,12 +6160,27 @@ bool VM::isHostFnNamespaceObject(Value value) const {
   auto *obj = heap_.object(value.asObjectId());
   if (!obj || obj->size() == 0)
     return false;
+  // A native namespace is a bag of host functions; it may also carry scalar
+  // constants (the `process` namespace exposes the SIG* numbers next to its
+  // host functions). Requiring every entry to be a host function made such
+  // a namespace look like plain data, and the IMPORT opcode then stopped at
+  // it - the same-named .hv module (modules/std/process.hv) never loaded and
+  // its exports (capture/runOrThrow/which/exec/output/ok) stayed
+  // unreachable. At least one host function is required so a plain
+  // data object is never mistaken for a namespace.
+  bool sawHostFn = false;
   for (const auto &[k, v] : *obj) {
     (void)k;
-    if (!v.isHostFuncId())
-      return false;
+    if (v.isHostFuncId()) {
+      sawHostFn = true;
+      continue;
+    }
+    if (v.isInt() || v.isDouble() || v.isBool() || v.isStringId() ||
+        v.isStringValId())
+      continue;
+    return false;
   }
-  return true;
+  return sawHostFn;
 }
 
 void VM::registerLazyModule(const std::string &name, std::function<void(struct VMApi &)> initFn,

@@ -1,0 +1,35 @@
+// What: every ui.* widget constructor and its fallback behavior.
+// Why: constructors map public names to widget types. With no toolkit each
+//      one must still produce an element with the documented _type and a
+//      sentinel id instead of crashing on a null backend.
+// Expected: each constructor yields the matching _type and id -1; null
+//           arguments are accepted and do not change the type.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+widgets = [
+  ui.window(null, null), ui.panel(null), ui.modal(null), ui.btn(null), ui.text(null),
+  ui.label(null), ui.input(null), ui.textarea(null), ui.checkbox(null, null),
+  ui.toggle(null, null), ui.slider(null, null, null), ui.dropdown(null), ui.image(null),
+  ui.Icon.new(null), ui.divider(), ui.spacer(null), ui.progress(null, null),
+  ui.spinner(), ui.row(), ui.col(), ui.grid(null), ui.table(null, null), ui.flex(null),
+  ui.scroll(), ui.canvas(null, null), ui.menu(null), ui.menuItem(null, null),
+  ui.menuSeparator()
+]
+expectedTypes = ["window", "panel", "modal", "btn", "text", "label", "input", "textarea",
+                 "checkbox", "toggle", "slider", "dropdown", "image", "icon", "divider",
+                 "spacer", "progress", "spinner", "row", "col", "grid", "table", "flex",
+                 "scroll", "canvas", "menu", "menuitem", "menuseparator"]
+
+assert(#widgets == #expectedTypes, "every widget constructor was called")
+i = 0
+while i < #expectedTypes {
+  assert(widgets[i]._type == expectedTypes[i], "widget type must match constructor")
+  assert(widgets[i].id == -1, "no backend gives a sentinel id")
+  i += 1
+}

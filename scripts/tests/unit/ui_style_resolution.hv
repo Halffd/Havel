@@ -1,0 +1,57 @@
+// What: cascade, inheritance, tag defaults, inline styles and tree resolution.
+// Why: ui.addStylesheet/resolveStyles expose these functions; a wrong cascade
+//      order or missing inheritance changes computed widget styles.
+// Expected: important declarations win, inherited properties flow to children,
+//           inline styles override rule styles.
+
+use "ui/css" as css
+use "ui/markup" as markup
+use "ui/style" as style
+
+node = markup.h("div", {"class": "a c"}, null)
+
+normal = style.cascade(css.matchAny(css.parse(".a { color: red } .c { color: green }"), node))
+assert(normal["color"] == "red", "first normal declaration wins")
+
+important = style.cascade(css.matchAny(css.parse(".a { color: red } .c { color: blue !important }"), node))
+assert(important["color"] == "blue", "important declaration beats normal")
+
+inherited = style.inherit({"color": "blue", "font-size": "20px", "background-color": "white"},
+                          {"background-color": "black", "padding": "2px"})
+assert(inherited["color"] == "blue", "color inherits")
+assert(inherited["font-size"] == "20px", "font-size inherits")
+assert(!inherited.has("background-color") || inherited["background-color"] == "black",
+       "background-color does not inherit over child value")
+assert(inherited["padding"] == "2px", "child props survive inheritance")
+assert(#style.inherit(null, {}) == 0, "null parent yields no inherited props")
+
+h1Styles = style.compute(markup.h("h1", null, null), [])
+assert(h1Styles["font-size"] == "2em", "tag defaults are exposed through compute")
+assert(#style.compute(markup.h("unknown", null, null), []) == 0, "unknown tag has no defaults")
+
+button = markup.h("button", {"style": "color: pink; width: 20px"}, null)
+computed = style.compute(button, css.parse("button { display: inline; cursor: wait }"))
+assert(computed["display"] == "inline", "rule overrides tag default")
+assert(computed["cursor"] == "wait", "rule overrides tag default")
+assert(computed["color"] == "pink", "inline style overrides rules")
+assert(computed["width"] == "20px", "inline style adds property")
+assert(#style.compute(null, []) == 0, "null node has no styles")
+assert(#style.compute("text", []) == 0, "text node has no styles")
+
+parent = markup.h("div", {"ref": "p", "class": "parent"}, null)
+child = markup.h("span", {"ref": "c", "class": "child"}, null)
+parent.children.push(child)
+child._parent = parent
+rules = css.parse(".parent { color: blue } .child { background-color: black }")
+styles = style.resolveTree(parent, rules)
+assert(styles["p"]["color"] == "blue", "root style is keyed by ref")
+assert(styles["c"]["color"] == "blue", "color inherits down the tree")
+assert(styles["c"]["background-color"] == "black", "child rule applies")
+assert(!styles["p"].has("background-color"), "child rule does not leak to parent")
+
+merged = style.merge({"a": 1, "b": 2}, {"b": 3, "c": 4})
+assert(merged["a"] == 1 && merged["b"] == 3 && merged["c"] == 4, "merge overrides base keys")
+assert(style.toStyleString({"color": "red"}) == "color: red", "toStyleString formats one prop")
+serialized = style.toStyleString({"color": "red", "padding": "2px"})
+assert(serialized.includes("color: red") && serialized.includes("padding: 2px"), "toStyleString formats props")
+assert(style.toStyleString(null) == "", "null style stringifies to empty")

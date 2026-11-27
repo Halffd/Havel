@@ -118,8 +118,8 @@ fn inherit(parentStyles, childProps) {
 }
 
 fn _tagDefaults(tag) {
-  if TAG_DEFAULTS.has(tag) { TAG_DEFAULTS[tag] }
-  else { {} }
+  if TAG_DEFAULTS.has(tag) { return TAG_DEFAULTS[tag] }
+  {}
 }
 
 fn compute(vdomNode, rules) {

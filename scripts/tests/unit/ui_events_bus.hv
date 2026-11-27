@@ -1,0 +1,60 @@
+// What: EventBus listener dispatch, priority, once, global listeners and clear.
+// Why: the bus drives ui/events capture/bubble dispatch; broken ordering or
+//      removal leaks handlers across widget lifetimes.
+// Expected: capture runs before bubble, priority orders same-phase handlers,
+//           once fires once, stopImmediatePropagation skips the rest.
+
+use "ui/events" as events
+
+bus = events.EventBus.new()
+order = []
+capture = fn(evt) { order.push("capture") }
+low = fn(evt) { order.push("low") }
+high = fn(evt) { order.push("high") }
+
+bus.listen("win", "click", capture, {"capture": true})
+bus.listen("win", "click", low, {"priority": 0})
+bus.listen("win", "click", high, {"priority": 10})
+assert(bus.listenerCount("win", "click") == 3, "three listeners registered")
+assert(bus.listenerCount("other", "click") == 0, "other target has no listeners")
+assert(bus.listenerCount("win", "other") == 0, "other event has no listeners")
+
+evt = bus.dispatch("win", "click", {"n": 1})
+assert(evt.type == "click" && evt.target == "win", "dispatch carries type and target")
+assert(evt.data["n"] == 1, "dispatch carries data")
+assert(#order == 3 && order[0] == "capture", "capture phase runs first")
+assert(order[1] == "high" && order[2] == "low", "priority orders bubble listeners")
+
+assert(bus.unlisten("win", "click", low), "unlisten reports success")
+assert(bus.listenerCount("win", "click") == 2, "unlisten removes one handler")
+assert(!bus.unlisten("missing", "click", low), "unlisten on unknown target reports failure")
+
+onceHits = []
+onceHandler = fn(evt) { onceHits.push(evt.type) }
+bus.once("win", "once", onceHandler)
+bus.dispatch("win", "once", null)
+bus.dispatch("win", "once", null)
+assert(#onceHits == 1, "once handler fires a single time")
+assert(bus.listenerCount("win", "once") == 0, "once handler is removed")
+
+stopped = []
+blocker = fn(evt) { stopped.push("blocker"); evt.immediateStopped = true }
+after = fn(evt) { stopped.push("after") }
+bus.listen("win", "stop", blocker, {"priority": 5})
+bus.listen("win", "stop", after, {"priority": 0})
+bus.dispatch("win", "stop", null)
+assert(#stopped == 1 && stopped[0] == "blocker", "immediate stop skips remaining handlers")
+
+globalHits = []
+globalHandler = fn(evt) { globalHits.push(evt.type) }
+entry = bus.addGlobalListener("*", globalHandler)
+bus.dispatch("win", "global", null)
+assert(#globalHits == 1 && globalHits[0] == "global", "global listener sees wildcard events")
+bus.removeGlobalListener(entry)
+bus.dispatch("win", "global", null)
+assert(#globalHits == 1, "removed global listener stays removed")
+
+bus.clear("win")
+assert(bus.listenerCount("win", "click") == 0, "clear removes target listeners")
+bus.clear(null)
+assert(bus.listenerCount("win", "once") == 0, "clear(null) resets all listeners")

@@ -2,6 +2,8 @@
 // Variables, nesting, mixins, @extend -> plain CSS
 // All state in class instance to avoid module-level mutable state bug
 
+use "fs" as fs
+
 class Compiler {
   vars, mixins, extends, output, indent
   fn @() {
@@ -28,6 +30,12 @@ class Compiler {
     @output
   }
 
+  fn compileFile(path) {
+    content = fs.read(path)
+    if content == null { return "" }
+    self.compile(content)
+  }
+
   fn splitLines(text) {
     result = []
     i = 0
@@ -49,17 +57,17 @@ class Compiler {
 
   fn isMixinDecl(line) {
     trimmed = line.trim()
-    #trimmed >= 7 && trimmed[:7] == "@mixin"
+    #trimmed >= 6 && trimmed[:6] == "@mixin"
   }
 
   fn isInclude(line) {
     trimmed = line.trim()
-    #trimmed >= 9 && trimmed[:9] == "@include"
+    #trimmed >= 8 && trimmed[:8] == "@include"
   }
 
   fn isExtend(line) {
     trimmed = line.trim()
-    #trimmed >= 8 && trimmed[:8] == "@extend"
+    #trimmed >= 7 && trimmed[:7] == "@extend"
   }
 
   fn isComment(line) {

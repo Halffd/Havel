@@ -1,0 +1,24 @@
+// What: Canvas drawing methods in the no-toolkit fallback path.
+// Why: canvas.line/rect/circle/setPen/fill/flush/clear are public drawing APIs.
+//      With no backend each must remain chainable instead of dereferencing
+//      null; a missing guard turns a headless script into a crash.
+// Expected: canvas() creates a canvas element with id -1 and every drawing
+//           method returns the same canvas.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+canvas = ui.canvas(60, 40)
+assert(canvas.id == -1 && canvas._type == "canvas", "canvas() creates a canvas element")
+
+assert(canvas.line(1, 2, 3, 4) == canvas, "line returns self")
+assert(canvas.rect(5, 6, 7, 8) == canvas, "rect returns self")
+assert(canvas.circle(9, 10, 11) == canvas, "circle returns self")
+assert(canvas.setPen(12, 34, 56, 2) == canvas, "setPen returns self")
+assert(canvas.fill(13, 14) == canvas, "fill returns self")
+assert(canvas.flush() == canvas, "flush returns self")
+assert(canvas.clear() == canvas, "clear returns self")

@@ -1,0 +1,25 @@
+// What: Event construction and propagation flags in ui/events.
+// Why: ui/events.Event is the payload every Element listener receives; lost
+//      flags make listener control flow uncooperative.
+// Expected: constructor defaults are false, data defaults to empty object,
+//           each mutator sets the documented flags.
+
+use "ui/events" as events
+
+evt = events.Event.new("click", {"x": 3})
+assert(evt.type == "click", "event type survives")
+assert(evt.data["x"] == 3, "event data survives")
+assert(!evt.propagationStopped && !evt.immediateStopped && !evt.defaultPrevented,
+       "flags start false")
+assert(evt.phase == 0 && evt.timestamp == 0, "phase and timestamp start at zero")
+
+evt.stopPropagation()
+assert(evt.propagationStopped, "stopPropagation sets flag")
+assert(!evt.immediateStopped, "stopPropagation does not stop immediate")
+evt.stopImmediatePropagation()
+assert(evt.immediateStopped && evt.propagationStopped, "stopImmediatePropagation sets both")
+evt.preventDefault()
+assert(evt.defaultPrevented, "preventDefault sets flag")
+
+bare = events.Event.new("tick", null)
+assert(#bare.data == 0, "null data becomes empty object")

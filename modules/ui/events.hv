@@ -43,8 +43,6 @@ class EventBus {
 
   fn _targetKey(target) {
     if target == null { return "__global__" }
-    t = type(target)
-    if t == "string" { return target }
     str(target)
   }
 

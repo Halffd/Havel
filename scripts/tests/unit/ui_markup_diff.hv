@@ -1,0 +1,53 @@
+// What: every patch kind produced by ui/markup.diff.
+// Why: ui.render uses vdom trees; a missing CREATE/PROPS/CHILDREN patch makes
+//      declarative UI silently ignore changes.
+// Expected: create, remove, text change, replace, prop and child diffs are
+//           emitted with the documented patch types.
+
+use "ui/markup" as markup
+
+assert(#markup.diff(null, null) == 0, "two nulls produce no patches")
+
+created = markup.diff(null, markup.h("row", null, null))
+assert(#created == 1 && created[0].type == "CREATE", "new node is CREATE")
+
+oldNode = markup.h("row", null, null)
+removed = markup.diff(oldNode, null)
+assert(#removed == 1 && removed[0].type == "REMOVE", "missing node is REMOVE")
+assert(removed[0].node == oldNode, "REMOVE carries the old node")
+
+assert(#markup.diff("same", "same") == 0, "equal text needs no patch")
+textPatch = markup.diff("old", "new")
+assert(#textPatch == 1 && textPatch[0].type == "SET_TEXT", "text change is SET_TEXT")
+assert(textPatch[0].value == "new", "SET_TEXT carries new text")
+
+replaced = markup.diff("old", markup.h("text", null, null))
+assert(#replaced == 1 && replaced[0].type == "REPLACE", "text to VNode is REPLACE")
+
+differentTag = markup.diff(markup.h("row", null, null), markup.h("col", null, null))
+assert(#differentTag == 1 && differentTag[0].type == "REPLACE", "tag change is REPLACE")
+
+propsOld = markup.h("btn", {"label": "old", "disabled": true}, null)
+propsNew = markup.h("btn", {"label": "new", "title": "tip"}, null)
+propDiff = markup.diff(propsOld, propsNew)
+assert(#propDiff == 1 && propDiff[0].type == "PROPS", "prop changes are PROPS")
+pp = propDiff[0].patches
+assert(#pp == 3, "one set, one remove and one add are reported")
+foundSet = false
+foundRemove = false
+i = 0
+while i < #pp {
+  if pp[i].type == "SET_PROP" && pp[i].key == "label" { foundSet = true }
+  if pp[i].type == "REMOVE_PROP" && pp[i].key == "disabled" { foundRemove = true }
+  i += 1
+}
+assert(foundSet && foundRemove, "prop patch list must cover both changes")
+
+childOld = markup.h("col", null, [markup.h("btn", null, null)])
+childNew = markup.h("col", null, [markup.h("btn", null, null), markup.h("row", null, null)])
+childDiff = markup.diff(childOld, childNew)
+assert(#childDiff == 1 && childDiff[0].type == "CHILDREN", "child changes are CHILDREN")
+assert(childDiff[0].patches[0].type == "APPEND", "extra child is APPEND")
+
+shorter = markup.diff(childNew, childOld)
+assert(shorter[0].patches[0].type == "REMOVE_AT", "missing child is REMOVE_AT")

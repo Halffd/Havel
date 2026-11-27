@@ -1,0 +1,25 @@
+// What: tray functions and api/loop wrappers in the no-toolkit fallback path.
+// Why: tray bindings and getApi/isAvailable are public ui module functions;
+//      without a toolkit every one must degrade to a safe empty result.
+// Expected: all tray calls return null, api strings are empty, availability
+//           is false, run/quit/pump return null, setApi reports failure.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+assert(ui.trayIcon("/tmp/icon.png", "tip") == null, "trayIcon with no backend is a no-op")
+assert(ui.trayMenu(42) == null, "trayMenu with no backend is a no-op")
+assert(ui.trayNotify("title", "body", "warning") == null, "trayNotify is a no-op")
+assert(ui.trayShow() == null && ui.trayHide() == null, "tray visibility is a no-op")
+assert(ui.getApi() == "", "getApi with no backend is empty")
+assert(!ui.isAvailable(), "isAvailable with no backend is false")
+assert(ui.run() == null, "run with no backend is a no-op")
+assert(ui.quit(9) == null, "quit with no backend is a no-op")
+assert(ui.quit(null) == null, "quit accepts omitted code safely")
+assert(ui.pump(33) == null, "pump with no backend is a no-op")
+assert(ui.pump(null) == null, "pump accepts omitted timeout safely")
+assert(!ui.setApi("no-such-toolkit-for-tests"), "setApi reports failed load")

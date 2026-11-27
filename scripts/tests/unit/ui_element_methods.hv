@@ -1,0 +1,34 @@
+// What: Element visibility, geometry, style, value and child methods.
+// Why: with no loadable toolkit (the automated headless condition) every
+//      Element method must stay chainable and must not dereference a null
+//      backend. A dropped guard here crashes scripts that only use widgets.
+// Expected: all fluent methods return self, value() returns "", add() skips
+//           parent/child links without a backend.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+win = ui.window("Title", null)
+assert(win._type == "window", "window() builds a window element")
+assert(win.id == -1, "no backend gives a sentinel id")
+
+assert(win.show() == win, "show returns self")
+assert(win.hide() == win, "hide returns self")
+assert(win.close() == win, "close returns self")
+assert(win.setTitle("New") == win, "setTitle returns self")
+assert(win.setSize(640, 480) == win, "setSize returns self")
+assert(win.setPos(10, 20) == win, "setPos returns self")
+assert(win.style("color", "red") == win, "style returns self")
+assert(win.value("typed") == "", "value setter has no result without a backend")
+assert(win.value() == "", "value getter returns empty string")
+
+child = ui.Element.new("c", "btn")
+child.id = 202
+assert(win.add(child) == win, "add returns self")
+assert(child._parent == null && #win._children == 0, "no backend skips child links")
+win.add(null)
+assert(#win._children == 0, "adding null makes no child link")

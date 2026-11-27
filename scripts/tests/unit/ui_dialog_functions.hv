@@ -1,0 +1,22 @@
+// What: alert/confirm/filePicker/dirPicker/notify fallback behavior.
+// Why: with no toolkit these module-level calls must be side-effect-free
+//      no-ops and must convert missing results to documented empty values;
+//      a null dereference would abort otherwise safe scripts.
+// Expected: confirm is false, pickers are empty strings, void helpers return
+//           null, and notify accepts its optional type argument.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+initOk = ui.init(null)
+assert(!initOk, "no toolkit means init fails cleanly")
+assert(ui.alert("hello") == null, "alert with no backend is a no-op")
+assert(!ui.confirm("sure?"), "confirm with no backend is false")
+assert(ui.filePicker("Open") == "", "filePicker with no backend is empty")
+assert(ui.dirPicker("Folder") == "", "dirPicker with no backend is empty")
+assert(ui.notify("done") == null, "notify with no backend is a no-op")
+assert(ui.notify("bad", "error") == null, "notify forwards optional type safely")

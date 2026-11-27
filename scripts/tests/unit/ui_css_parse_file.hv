@@ -1,0 +1,13 @@
+// What: ui/css.parseFile reads CSS from disk and parses rules.
+// Why: ui.addStylesheetFile depends on this entry point; a null or empty
+//      result silently drops an entire stylesheet.
+// Expected: a checked-in fixture (path relative to repo root, as hvtest runs
+//           from there) yields one usable rule; a missing file yields none.
+
+use "ui/css" as css
+
+rules = css.parseFile("scripts/tests/ui/fixtures/basic.css")
+assert(#rules == 1, "fixture produces one rule")
+assert(rules[0].selectors[0].parts[0].value == "fixture", "fixture selector parsed")
+assert(rules[0].declarations[0].value == "green", "fixture declaration parsed")
+assert(#css.parseFile("scripts/tests/ui/fixtures/no-such-file.css") == 0, "missing file has no rules")

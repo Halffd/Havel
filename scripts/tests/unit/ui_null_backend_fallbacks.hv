@@ -1,0 +1,51 @@
+// What: ui.hv behavior when no backend can be created.
+// Why: every public call must degrade to a safe no-op instead of
+//      dereferencing a null backend. Toolkits are deliberately not loaded:
+//      init() is pointed at a name that cannot resolve to a shared library.
+// Expected: widgets get id -1, fluent methods stay chainable, string/boolean
+//           helpers return documented empty values.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+assert(!ui.init("no-such-toolkit-for-tests"), "init reports failure for missing toolkit")
+
+win = ui.window("Title", null)
+assert(win.id == -1, "widget id is -1 without backend")
+assert(win._type == "window", "widget type is still set")
+assert(win.show() == win && win.hide() == win && win.close() == win, "visibility calls chain safely")
+assert(win.setTitle("X") == win && win.setSize(1, 2) == win && win.setPos(3, 4) == win,
+       "geometry calls chain safely")
+assert(win.style("color", "red") == win, "style call chains safely")
+assert(win.add(ui.btn("child")) == win, "add chains safely")
+assert(win.value() == "", "value getter returns empty string")
+assert(win.value("x") == "", "value setter has no result without a backend")
+
+canvas = ui.canvas(10, 10)
+assert(canvas.line(0, 0, 1, 1) == canvas, "canvas draw is safe")
+assert(canvas.rect(0, 0, 1, 1) == canvas, "canvas rect is safe")
+assert(canvas.circle(0, 0, 1) == canvas, "canvas circle is safe")
+assert(canvas.setPen(1, 2, 3) == canvas, "canvas pen is safe")
+assert(canvas.fill(0, 0) == canvas, "canvas fill is safe")
+assert(canvas.flush() == canvas && canvas.clear() == canvas, "canvas flush/clear are safe")
+
+assert(!ui.confirm("sure?"), "confirm without backend is false")
+assert(ui.filePicker("open") == "", "filePicker without backend is empty")
+assert(ui.dirPicker("folder") == "", "dirPicker without backend is empty")
+assert(ui.getApi() == "", "getApi without backend is empty")
+assert(!ui.isAvailable(), "isAvailable without backend is false")
+assert(ui.alert("hello") == null, "alert without backend is a no-op")
+assert(ui.notify("hello") == null, "notify without backend is a no-op")
+assert(ui.trayIcon("a", "b") == null, "trayIcon without backend is a no-op")
+assert(ui.trayMenu(1) == null, "trayMenu without backend is a no-op")
+assert(ui.trayNotify("a", "b", "info") == null, "trayNotify without backend is a no-op")
+assert(ui.trayShow() == null && ui.trayHide() == null, "tray visibility is a no-op")
+assert(ui.run() == null, "run without backend is a no-op")
+assert(ui.quit(1) == null, "quit without backend is a no-op")
+assert(ui.pump(1) == null, "pump without backend is a no-op")
+ui.shutdown()
+assert(ui.getApi() == "", "shutdown leaves module in empty state")

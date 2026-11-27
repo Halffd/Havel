@@ -169,6 +169,12 @@ option(ENABLE_IMGUI "Enable Dear ImGui native backend" OFF)
 option(ENABLE_QT "Enable Qt6 native backend (default)" ON)
 option(ENABLE_QT_UI_BACKEND "Build in-process Qt6 UI backend (fallback to dynamic extension)" ON)
 option(ENABLE_HEADLESS "Build without any GUI backend (server/headless mode)" OFF)
+# Headless builds must drop Qt-only host modules before the source glob at
+# line 1078; the later auto-select block runs too late and left *_gui sources
+# in havel_modules while skipping the havel_gui target.
+if(ENABLE_HEADLESS)
+  set(ENABLE_QT_UI_BACKEND OFF)
+endif()
 option(ENABLE_MODULE_PLUGINS "Build stdlib/host modules as .so plugins" OFF)
 option(PORTABLE_BUILD "Produce portable binaries (omit -march=native; for distro packaging)" OFF)
 
@@ -1186,6 +1192,15 @@ else()
     message(STATUS "Minizip:         ✗ NOT FOUND (zip module stubbed)")
     set(MINIZIP_LIBRARIES "")
     set(MINIZIP_INCLUDE_DIRS "")
+    # The fallback libzip is optional. Linking -lzip unconditionally breaks
+    # hosts that have neither minizip nor libzip even though no source uses
+    # zip symbols when the module is stubbed.
+    find_library(ZIP_LIBRARY NAMES zip)
+    if(ZIP_LIBRARY)
+        message(STATUS "libzip:          ✓ FOUND (${ZIP_LIBRARY})")
+    else()
+        message(STATUS "libzip:          ✗ NOT FOUND (not linked)")
+    endif()
 endif()
 
 # OCR libraries (optional)
@@ -1431,8 +1446,8 @@ list(APPEND COMMON_LIBS
     $<$<BOOL:${MINIZIP_FOUND}>:${MINIZIP_LIBRARIES}>
     # Note: Qt6 is loaded dynamically as an extension, not linked here
 )
-if(NOT WINDOWS AND NOT MINIZIP_FOUND)
-    list(APPEND COMMON_LIBS zip)
+if(NOT WINDOWS AND NOT MINIZIP_FOUND AND ZIP_LIBRARY)
+    list(APPEND COMMON_LIBS ${ZIP_LIBRARY})
 endif()
 
 # Append backend libs to common libs

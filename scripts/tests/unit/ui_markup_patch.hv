@@ -1,0 +1,36 @@
+// What: patch application for all vdom patch kinds.
+// Why: markup.patch mutates live trees; a wrong branch here corrupts rendered
+//      UI state even when diff() produced the right patch.
+// Expected: each patch kind transforms the node as documented, and an empty
+//           patch list returns the original node.
+
+use "ui/markup" as markup
+
+fresh = markup.h("row", null, null)
+assert(markup.patch(null, [{"type": "CREATE", "node": fresh}]) == fresh, "CREATE returns node")
+assert(markup.patch(fresh, [{"type": "REMOVE"}]) == null, "REMOVE clears node")
+replacement = markup.h("col", null, null)
+assert(markup.patch(fresh, [{"type": "REPLACE", "newNode": replacement}]) == replacement,
+       "REPLACE swaps node")
+assert(markup.patch("old", [{"type": "SET_TEXT", "value": "new"}]) == "new", "SET_TEXT swaps text")
+assert(markup.patch(fresh, []) == fresh, "empty patch list preserves node")
+
+node = markup.h("btn", {"label": "old", "extra": true}, null)
+propsPatch = [{"type": "SET_PROP", "key": "label", "value": "new"},
+              {"type": "REMOVE_PROP", "key": "extra"}]
+node = markup.patch(node, [{"type": "PROPS", "patches": propsPatch}])
+assert(node.props["label"] == "new", "SET_PROP updates prop")
+assert(!node.props.has("extra"), "REMOVE_PROP drops prop")
+
+tree = markup.h("col", null, [markup.h("btn", null, null)])
+tree = markup.patch(tree, [{"type": "CHILDREN", "patches": [{"type": "APPEND", "index": 1, "node": markup.h("row", null, null)}]}])
+assert(#tree.children == 2 && tree.children[1].tag == "row", "APPEND adds child")
+
+tree = markup.patch(tree, [{"type": "CHILDREN", "patches": [{"type": "REMOVE_AT", "index": 0}]}])
+assert(#tree.children == 1 && tree.children[0].tag == "row", "REMOVE_AT drops child")
+
+textTree = markup.h("col", null, [markup.h("text", null, ["old"])])
+textTree = markup.patch(textTree, [{"type": "CHILDREN", "patches": [
+  {"type": "PATCH_AT", "index": 0, "patches": [{"type": "SET_TEXT", "value": "new"}]}
+]}])
+assert(textTree.children[0] == "new", "PATCH_AT applies nested patches")

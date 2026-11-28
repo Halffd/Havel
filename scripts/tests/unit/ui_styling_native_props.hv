@@ -1,0 +1,17 @@
+// What: CSS string parsing and native toolkit prop mapping.
+// Why: style objects are authored with CSS names, but the native backend
+//      expects keys such as background, fontFamily and integer sizes.
+// Expected: declarations parse into strings and map to backend prop names/types.
+
+use "ui/styling" as styling
+
+parsed = styling.parseCss("color: white; font-size: 14px; padding: 8")
+assert(parsed["color"] == "white", "parseCss reads string declarations")
+assert(parsed["font-size"] == "14px", "parseCss preserves raw values")
+
+native = styling.nativeProps("background-color: blue; font-family: sans; font-size: 14px; padding: 8; width: 40")
+assert(native["background"] == "blue", "background-color maps to native background")
+assert(native["fontFamily"] == "sans", "font-family maps to native fontFamily")
+assert(native["fontSize"] == 14, "font-size maps to integer fontSize")
+assert(native["padding"] == 8, "padding becomes an integer")
+assert(native["width"] == 40, "width becomes an integer")

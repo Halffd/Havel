@@ -1,0 +1,31 @@
+// smoke: env = HAVEL_HEADLESS=1
+// What: ui.mount expands components before the native render path.
+// Why: render() accepts only plain VNodes, so component descriptors must be
+//      expanded before an element tree reaches the backend.
+// Expected: headless mount returns expanded VNodes, preserves state across
+//      mounts and leaves _element null because no real toolkit is loaded.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+use "ui/markup" as markup
+
+fn row(props, ctx) {
+  count = ctx.state(3)
+  markup.h("row", {"id": props["id"]}, [markup.h("text", null, [str(count.get())])])
+}
+
+ctx = ui.context()
+tree = ui.mount(ui.component(row, {"id": "main"}, null), ctx)
+assert(tree.tag == "row", "mount returns the expanded root")
+assert(tree.props["id"] == "main", "mount preserves component props")
+assert(tree.children[0].tag == "text", "mount expands nested nodes")
+assert(tree.children[0].children[0] == "3", "component state renders in the tree")
+assert(tree._element == null, "headless mount does not create a native element")
+
+again = ui.mount(ui.component(row, {"id": "main"}, null), ctx)
+assert(again.children[0].children[0] == "3", "mount reuses the supplied context")

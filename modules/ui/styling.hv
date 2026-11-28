@@ -1,0 +1,186 @@
+// styling.hv - style objects with variants for Havel UI.
+// Pure Havel: no FFI, no host state. A Style is a reusable definition; its
+// props()/node() helpers produce VNode props that ui.render can apply to a
+// native element through Element.style().
+
+use "ui/markup" as markup
+
+fn kebab(name) {
+  result = ""
+  i = 0
+  n = #name
+  while i < n {
+    c = name[i:i + 1]
+    if c >= "A" && c <= "Z" {
+      if i > 0 { result = result + "-" }
+      result = result + c.lower()
+    } else { result = result + c }
+    i += 1
+  }
+  result
+}
+
+fn copyProps(source) {
+  result = {}
+  if source == null { return result }
+  keys = source.keys()
+  i = 0
+  n = #keys
+  while i < n {
+    result[keys[i]] = source[keys[i]]
+    i += 1
+  }
+  result
+}
+
+fn merge(base, variants, active) {
+  result = copyProps(base)
+  if active == null { return result }
+  i = 0
+  n = #active
+  while i < n {
+    name = active[i]
+    if variants.has(name) {
+      extra = variants[name]
+      keys = extra.keys()
+      j = 0
+      nk = #keys
+      while j < nk {
+        result[keys[j]] = extra[keys[j]]
+        j += 1
+      }
+    }
+    i += 1
+  }
+  result
+}
+
+fn cssText(styles) {
+  parts = []
+  keys = styles.keys()
+  i = 0
+  n = #keys
+  while i < n {
+    k = keys[i]
+    parts.push(kebab(k) + ": " + str(styles[k]))
+    i += 1
+  }
+  parts.join("; ")
+}
+
+fn classes(name, active) {
+  result = name
+  if active == null { return result }
+  i = 0
+  n = #active
+  while i < n {
+    result = result + " " + active[i]
+    i += 1
+  }
+  result
+}
+
+fn props(name, base, variants, active) {
+  result = {}
+  result["class"] = classes(name, active)
+  result["style"] = cssText(merge(base, variants, active))
+  result
+}
+
+fn parseCss(text) {
+  result = {}
+  if text == null { return result }
+  declarations = str(text).split(";")
+  i = 0
+  n = #declarations
+  while i < n {
+    piece = declarations[i].trim()
+    if #piece > 0 {
+      colon = piece.indexOf(":")
+      if colon >= 0 {
+        key = piece[0:colon].trim()
+        value = piece[colon + 1:#piece].trim()
+        if #key > 0 { result[key] = value }
+      }
+    }
+    i += 1
+  }
+  result
+}
+
+fn nativeKey(key) {
+  if key == "background-color" { return "background" }
+  if key == "font-family" { return "fontFamily" }
+  if key == "font-size" { return "fontSize" }
+  key
+}
+
+fn nativeValue(key, value) {
+  if key == "font-size" || key == "padding" || key == "width" || key == "height" {
+    text = str(value)
+    if text.endsWith("px") { text = text[0:#text - 2] }
+    return int(text)
+  }
+  str(value)
+}
+
+fn nativeProps(css) {
+  declarations = parseCss(css)
+  result = {}
+  keys = declarations.keys()
+  i = 0
+  n = #keys
+  while i < n {
+    key = keys[i]
+    result[nativeKey(key)] = nativeValue(key, declarations[key])
+    i += 1
+  }
+  result
+}
+
+fn node(tag, name, base, variants, active, extra, children) {
+  p = props(name, base, variants, active)
+  supplied = copyProps(extra)
+  keys = supplied.keys()
+  i = 0
+  n = #keys
+  while i < n {
+    p[keys[i]] = supplied[keys[i]]
+    i += 1
+  }
+  markup.h(tag, p, children)
+}
+
+class Style {
+  name, base, variants
+
+  fn @(name, base, variants) {
+    @name = name
+    @base = base != null ? base : {}
+    @variants = variants != null ? variants : {}
+  }
+
+  fn resolve(active) {
+    merge(@base, @variants, active)
+  }
+
+  fn css(active) {
+    cssText(@resolve(active))
+  }
+
+  fn classes(active) {
+    classes(@name, active)
+  }
+
+  fn props(active) {
+    props(@name, @base, @variants, active)
+  }
+
+  fn node(tag, children, active, extra) {
+    node(tag, @name, @base, @variants, active, extra, children)
+  }
+}
+
+fn define(name, base, variants) {
+  Style.new(name, base, variants)
+}

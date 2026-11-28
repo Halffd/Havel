@@ -1,0 +1,35 @@
+// What: Context.state hook storage and Signal methods.
+// Why: React-like components need stable hook slots that survive re-renders.
+// Expected: two slots keep independent values; get/set/update round-trip and a
+// re-expanded component observes the updated value.
+
+use "ui/markup" as markup
+use "ui/components" as components
+
+stateCtx = components.Context.new()
+first = stateCtx.state(1)
+second = stateCtx.state("ready")
+
+assert(first.get() == 1, "first state starts at 1")
+assert(second.get() == "ready", "second state keeps its own value")
+
+assert(first.set(7) == 7, "set returns the stored value")
+assert(first.get() == 7, "set updates the state slot")
+assert(first.update(fn(v) { v + 1 }) == 8, "update returns transformed value")
+assert(first.get() == 8, "update stores transformed value")
+assert(second.get() == "ready", "updating one slot leaves the other alone")
+
+seen = {}
+fn counter(props, compCtx) {
+  count = compCtx.state(0)
+  seen["count"] = count
+  markup.h("text", null, [str(count.get())])
+}
+
+renderCtx = components.Context.new()
+tree = components.expand(components.el(counter, null, null), renderCtx)
+assert(tree.children[0] == "0", "component renders initial state")
+
+seen["count"].set(4)
+treeAgain = components.expand(components.el(counter, null, null), renderCtx)
+assert(treeAgain.children[0] == "4", "component re-render reads persistent state")

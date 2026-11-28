@@ -1,0 +1,37 @@
+// Manual native-toolkit check for the declarative UI layer.
+// Not auto-collected: this opens a real window. Run it on an isolated display,
+// for example under Xvfb with HAVEL_TOOLKIT_DIR/HAVEL_SHIM_DIR pointing at a
+// build that contains havel_toolkit_qt.so and havel_ui_shim.so.
+// Expected: init succeeds, mount creates a native element, styles are applied,
+// and shutdown closes the backend cleanly.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+use "ui/markup" as markup
+
+fn card(props, ctx) {
+  count = ctx.state(1)
+  style = ui.defineStyle("ui-native", {"backgroundColor": "blue", "fontSize": 14}, {"primary": {"color": "white"}})
+  style.node("button", ["native " + str(count.get())], ["primary"], {"id": "native-button"})
+}
+
+ok = ui.init("qt")
+assert(ok, "qt toolkit must load for this manual test")
+assert(ui.isAvailable(), "backend reports it is available")
+
+ctx = ui.context()
+tree = ui.mount(ui.component(card, null, null), ctx)
+assert(tree.tag == "button", "mount expands the component")
+assert(tree._element != null, "mount creates a native element")
+
+ui.pump(16)
+assert(tree._element.id >= 0, "native element has a backend id")
+assert(ui.isAvailable(), "backend stays alive after pumping events")
+
+tree._element.close()
+ui.shutdown()

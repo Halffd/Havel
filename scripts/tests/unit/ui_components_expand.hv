@@ -1,0 +1,36 @@
+// What: expansion of function components and class-widget descriptors.
+// Why: ui.render/mount only understands plain markup VNodes; component and
+//      widget wrappers must disappear before reaching the render path.
+// Expected: the expanded tree contains ordinary VNodes with preserved props,
+//      children, keys and refs.
+
+use "ui/markup" as markup
+use "ui/components" as components
+
+fn card(props, ctx) {
+  markup.h("panel", {"id": props["id"]}, props["children"])
+}
+
+class Badge {
+  label
+  fn @(props) {
+    @label = props["label"]
+  }
+  fn build(props, ctx) {
+    markup.h("label", null, [@label])
+  }
+}
+
+ctx = components.Context.new()
+tree = components.expand(components.el(card, {"id": "root"}, [components.widget(Badge, {"label": "new"}, null)]), ctx)
+
+assert(tree.tag == "panel", "component expands to its rendered tag")
+assert(tree.props["id"] == "root", "component props reach the rendered node")
+assert(#tree.children == 1, "component children are preserved")
+assert(tree.children[0].tag == "label", "widget expands through build()")
+assert(tree.children[0].children[0] == "new", "widget props reach build()")
+
+keyed = markup.h("row", {"key": "r1", "ref": "ref1"}, [])
+expanded = components.expand(keyed, ctx)
+assert(expanded.key == "r1", "node key survives expansion")
+assert(expanded.ref == "ref1", "node ref survives expansion")

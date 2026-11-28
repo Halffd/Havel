@@ -20,6 +20,11 @@
 
 namespace havel::compiler {
 
+static const std::string &trimWhitespace() {
+  static const std::string ws = " \t\n\r\f\v";
+  return ws;
+}
+
 /// RAII: pins a Value under the GC root so it survives allocations during a call,
 /// and automatically unpins on scope exit (including exception unwind).
 struct PinnedRootGuard {
@@ -2121,10 +2126,12 @@ bool VM::execCollectionOp(const Instruction &instruction) {
       std::string cfgPath;
       if (cfgPathVal && cfgPathVal->isStringValId()) {
         auto *p = heap_.string(cfgPathVal->asStringValId());
-        if (p) cfgPath = *p;
+        if (p)
+          cfgPath = *p;
       } else if (cfgPathVal && cfgPathVal->isStringId()) {
         auto *p = heap_.string(cfgPathVal->asStringId());
-        if (p) cfgPath = *p;
+        if (p)
+          cfgPath = *p;
       }
       if (!cfgPath.empty()) {
         std::string fullKey = cfgPath + "." + *keyStr;
@@ -2651,12 +2658,12 @@ bool VM::execCollectionOp(const Instruction &instruction) {
   case OpCode::STRING_TRIM: {
     Value str = popStack();
     std::string s = toString(str);
-    size_t start = s.find_first_not_of(" \t\n\r");
+    size_t start = s.find_first_not_of(trimWhitespace());
     if (start == std::string::npos) {
       auto ref = createRuntimeString("");
       pushStack(Value::makeStringId(ref.id));
     } else {
-      size_t end = s.find_last_not_of(" \t\n\r");
+      size_t end = s.find_last_not_of(trimWhitespace());
       auto ref = createRuntimeString(s.substr(start, end - start + 1));
       pushStack(Value::makeStringId(ref.id));
     }
@@ -2845,7 +2852,7 @@ bool VM::execCollectionOp(const Instruction &instruction) {
   case OpCode::STRING_TRIM_START: {
     Value v = popStack();
     std::string s = toString(v);
-    size_t start = s.find_first_not_of(" \t\n\r");
+    size_t start = s.find_first_not_of(trimWhitespace());
     if (start == std::string::npos)
       start = s.size();
     auto ref = createRuntimeString(s.substr(start));
@@ -2855,7 +2862,7 @@ bool VM::execCollectionOp(const Instruction &instruction) {
   case OpCode::STRING_TRIM_END: {
     Value v = popStack();
     std::string s = toString(v);
-    size_t end = s.find_last_not_of(" \t\n\r");
+    size_t end = s.find_last_not_of(trimWhitespace());
     if (end == std::string::npos) {
       auto ref = createRuntimeString("");
       pushStack(Value::makeStringId(ref.id));

@@ -1,0 +1,22 @@
+// What: string .trim() edge cases used by mode-title hotkeys.
+// Why: title/class matching chains calls like i.lower().trim() and an empty
+//      config fragment must degrade to "" rather than null. Window titles may
+//      also carry form feed or vertical tab whitespace.
+// Expected: trim removes form feed and vertical tab; null and empty chains
+//      produce an empty string instead of null.
+
+n = null
+s = " \t\n\r\u000c\u000b ZenlessZoneZero \u000c\u000b"
+
+assert(s.trim() == "ZenlessZoneZero", "trim removes horizontal, form feed and vertical tab whitespace")
+assert(s.trimStart() == "ZenlessZoneZero \u000c\u000b", "trimStart removes leading whitespace")
+assert(s.trimEnd() == " \t\n\r\u000c\u000b ZenlessZoneZero", "trimEnd removes trailing whitespace")
+
+empty = ""
+chained = empty.lower().trim()
+assert(empty.upper() == "", "upper of empty string is empty")
+assert(empty.lower() == "", "lower of empty string is empty")
+assert(chained == "", "chained empty string is empty, not null")
+assert(n.trim() == null, "null receiver remains null, not a crash")
+assert(n.trimStart() == null, "null trimStart remains null")
+assert(n.trimEnd() == null, "null trimEnd remains null")

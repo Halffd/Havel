@@ -1,0 +1,55 @@
+// What: component helper functions and Context effect dependency semantics.
+// Why: components.expand relies on copyProps/copyDeps/sameDeps and on
+//      Context.begin resetting hook indices. These helpers are pure and
+//      must be covered separately from rendering.
+// Expected: copies are independent; identical dependency lists compare
+//      equal; a null dependency list reruns on every expand while an empty
+//      list runs once.
+
+use "ui/components" as components
+
+source = {"id": "root", "child": components.el(fn(props, ctx) { null }, null, null)}
+props = components.copyProps(source)
+assert(#props == #source, "copyProps copies every key")
+assert(props["child"].props["__component"] != null, "copyProps keeps component descriptors")
+props["id"] = "copy"
+assert(source["id"] == "root", "copyProps does not mutate the source")
+assert(components.copyProps(null) != null && #components.copyProps(null) == 0,
+    "copyProps(null) yields an empty object")
+
+assert(components.copyDeps(null) != null && #components.copyDeps(null) == 0,
+    "copyDeps(null) yields an empty array")
+deps = [1, "two", 3.0]
+snapshot = components.copyDeps(deps)
+assert(#snapshot == 3 && snapshot[1] == "two", "copyDeps copies dependency values")
+snapshot[0] = 99
+assert(deps[0] == 1, "copyDeps detaches the copy from the source")
+
+assert(components.sameDeps([], []), "two empty dependency lists are identical")
+assert(components.sameDeps([1, 2], [1, 2]), "identical lists compare equal")
+assert(!components.sameDeps([1, 2], [1, 3]), "different values are not identical")
+assert(!components.sameDeps([1], null), "a missing dependency list is not identical")
+
+ctx = components.Context.new()
+ctx.begin()
+assert(ctx.index == 0 && ctx.effectIndex == 0, "begin resets hook indices")
+
+firstRuns = []
+effectCtx = components.Context.new()
+emptyRuns = []
+effectCtx.begin()
+emptyRuns.push(effectCtx.effect(fn(values) { true }, []))
+effectCtx.begin()
+emptyRuns.push(effectCtx.effect(fn(values) { true }, []))
+assert(#emptyRuns == 2, "two effect calls are recorded")
+assert(emptyRuns[0], "empty deps run the effect on first call")
+assert(!emptyRuns[1], "empty deps do not rerun when unchanged")
+
+rerunCtx = components.Context.new()
+rerunRuns = []
+rerunCtx.begin()
+rerunRuns.push(rerunCtx.effect(fn(values) { true }, null))
+rerunCtx.begin()
+rerunRuns.push(rerunCtx.effect(fn(values) { true }, null))
+assert(#rerunRuns == 2, "two null-dep effect calls are recorded")
+assert(rerunRuns[0] && rerunRuns[1], "null deps rerun the effect on every call")

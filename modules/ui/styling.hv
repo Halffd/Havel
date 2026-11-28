@@ -115,9 +115,22 @@ fn nativeKey(key) {
   key
 }
 
+fn _numericStart(text) {
+  if #text == 0 { return false }
+  first = text[0:1]
+  if first >= "0" && first <= "9" { return true }
+  if first == "-" && #text > 1 {
+    second = text[1:2]
+    return second >= "0" && second <= "9"
+  }
+  false
+}
+
 fn nativeValue(key, value) {
   if key == "font-size" || key == "padding" || key == "width" || key == "height" {
     text = str(value)
+    if #text == 0 { return text }
+    if !_numericStart(text) { return text }
     if text.endsWith("px") { text = text[0:#text - 2] }
     return int(text)
   }

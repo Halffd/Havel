@@ -1,0 +1,33 @@
+// What: non-numeric CSS values in styling.nativeProps/nativeValue/nativeKey.
+// Why: font-size/width/tolerance values are not always integers. Converting
+//      every value with int() turned "large" and "auto" into 0, so the
+//      toolkit silently lost the declared value.
+// Expected: numeric prefixes still become integers, but non-numeric values
+//      survive as strings; every mapped key still keeps its native name.
+
+use "ui/styling" as styling
+
+assert(styling.kebab("backgroundColor") == "background-color", "camelCase becomes kebab-case")
+assert(styling.kebab("color") == "color", "already-kebab names survive")
+assert(styling.kebab("FontSize") == "font-size", "leading uppercase adds no hyphen")
+
+assert(styling.copyProps(null) == null || #styling.copyProps(null) == 0, "copyProps null yields empty object")
+source = {"color": "red"}
+copied = styling.copyProps(source)
+copied["color"] = "blue"
+assert(source["color"] == "red", "copyProps detaches the copy from the source")
+
+assert(styling.nativeKey("font-family") == "fontFamily", "font-family maps to fontFamily")
+assert(styling.nativeKey("line-height") == "line-height", "unknown keys pass through")
+
+assert(styling.nativeValue("font-size", "14px") == 14, "numeric px value becomes int")
+assert(styling.nativeValue("font-size", "large") == "large", "non-numeric font-size survives")
+assert(styling.nativeValue("padding", "2em") == 2, "numeric em value becomes int")
+assert(styling.nativeValue("padding", "auto") == "auto", "non-numeric padding survives")
+assert(styling.nativeValue("width", "50%") == 50, "numeric percentage keeps its number")
+assert(styling.nativeValue("color", "blue") == "blue", "unmapped values remain strings")
+
+native = styling.nativeProps("font-size: large; background-color: blue; padding: 1em")
+assert(native["fontSize"] == "large", "nativeProps preserves non-numeric font-size")
+assert(native["background"] == "blue", "nativeProps still maps background-color")
+assert(native["padding"] == 1, "nativeProps still maps numeric padding")

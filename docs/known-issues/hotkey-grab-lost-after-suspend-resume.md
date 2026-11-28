@@ -254,3 +254,29 @@ no hardware state is touched. Headless-safe.
   grabs keys that nothing ever reads - the `eventListener is null -
   callback will not be registered` warning, 5760 times in one day of logs.
   Separate defect; real, but not what made the grabs disappear.
+
+## Update 2026-11-28: the first "related, still open" item is already fixed
+
+The entry above listed as still open: "UnregisterHotkey ungrabs the base
+modifier set plus the {0, Lock, numlock, numlock|Lock} variants, but
+ToPlatformMask may already have OR-ed LockMask/numlockMask_, so the
+plain-modifier variant is not ungrabbed and a stale grab can survive."
+
+That is fixed in current main: `GrabMaskVariants` (X11IOBackend.cpp) strips
+the lock bits from the base (`modifiers & ~lockBits`) and derives all four
+lock combinations - including the plain one - and `RegisterHotkey` AND
+`UnregisterHotkey` both iterate exactly that list, so whatever mask a grab
+was installed under is the mask that gets ungrabbed. The lock bits select
+WHICH variants are grabbed, not an extra constraint, which is what the
+stale entry's wording got wrong.
+
+Locked by tests/io_x11_grab_mask_variants_ut.cpp (ctest
+io_x11_grab_mask_variants_test): 7 tests over the pure rule, including
+"plain modifier gets every lock combination" and "lock bits are stripped
+from the base mask". Verified passing on current main.
+
+The second item - X11IOBackend is output-only and delivers no key events,
+which only matters on a box with no usable /dev/input/event* devices -
+stays open as an architectural constraint, not a regression: the evdev
+path is the input path (see the INPUT DEBUGGING section of AGENTS.md),
+and changing X11 event delivery touches the protected input bridge.

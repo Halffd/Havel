@@ -11,8 +11,21 @@
 // when no embeddable libpython is present (same contract as
 // test_python_bridge).
 
-use py
+use fs
 
+// Keep the documented skip contract: a static `use py` fails before the
+// script can check whether the optional plugin was built.
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+pluginPath = parts.join("/") + "/modules/havel_mod_python.so"
+if !fs.exists(pluginPath) {
+    print("SKIP: no embeddable libpython on this machine")
+    shell.exit(0)
+}
+
+py = load("py")
 if !py.available() {
     print("SKIP: no embeddable libpython on this machine")
     shell.exit(0)

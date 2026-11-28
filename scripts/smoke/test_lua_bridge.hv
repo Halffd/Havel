@@ -4,9 +4,21 @@
 // dlopen'd module plugin (havel_mod_lua.so) - when it is missing the test
 // SKIPS (a machine without liblua is not a failure of the language).
 
-use lua
 use fs
 
+// Dynamic load keeps the documented skip behaviour: a static `use lua`
+// fails before the script can check whether the optional plugin was built.
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+pluginPath = parts.join("/") + "/modules/havel_mod_lua.so"
+if !fs.exists(pluginPath) {
+    print("SKIP: no liblua on this machine")
+    shell.exit(0)
+}
+
+lua = load("lua")
 if lua.version() == null || lua.version() == "" {
     print("SKIP: no liblua on this machine")
     shell.exit(0)

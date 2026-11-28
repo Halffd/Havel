@@ -4,7 +4,7 @@ version=0.3.9.20261128
 revision=1
 # Pinned to the commit this template was verified against. Bump _commit,
 # version and checksum together (version = <next release>.<commit date>).
-_commit=b45a7edbb348f695dbed8ff6a5632a61d0338564
+_commit=1b4521981bea935af3f6678ef9ae73af02816ff3
 # Void keeps LLVM under /usr/lib/llvm/<major>/ and does not put
 # LLVMConfig.cmake on CMake's default search path, so both the dependency
 # names and LLVM_DIR have to name the major version explicitly.
@@ -56,7 +56,7 @@ maintainer="Half <guhalfeld@hotmail.com>"
 license="MIT"
 homepage="https://github.com/Halffd/Havel"
 distfiles="https://github.com/Halffd/Havel/archive/${_commit}.tar.gz>${pkgname}-${_commit}.tar.gz"
-checksum=f1d90f54661e268c31d095b835972ef90660a12d24a62338d24b8bc4dbe86234
+checksum=06f863963ee9f2cb04aab740c5145db0c7921c5fe84b0b97f7e0f68415a666a2
 wrksrc="Havel-${_commit}"
 # The tree has no `make test` target with ENABLE_TESTS=OFF; the project's
 # own gate (hvtest --smoke --slow-too) is run out-of-tree because it needs

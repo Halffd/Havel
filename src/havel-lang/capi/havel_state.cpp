@@ -156,6 +156,43 @@ void havel_pushstring(HavelState* H, const char* s) {
     }
 }
 
+// Host functions build return values with havel_pusharray/havel_pushobject,
+// which live in the C-API sidecar maps (H->arrays / H->tables). VM opcodes
+// (ARRAY_GET, field access) resolve ids through the VM heap ONLY, so a
+// sidecar id returned into a script is a dead reference - the script sees
+// an empty array or "unknown array id" while the same value serialized
+// through the C API looks fine (both id spaces start at 1, so they can
+// even alias a wrong heap entry). Before handing a host result back to the
+// VM, deep-copy sidecar values into heap objects/arrays. Non-aggregate
+// values pass through; strings already intern into the heap when a VM
+// exists (see havel_pushstring).
+static havel::core::Value migrateSidecarToHeap(HavelState* H,
+                                               const havel::core::Value& v,
+                                               int depth = 0) {
+    if (!H || !H->vm || depth > 8) return v;
+    if (v.isObjectId()) {
+        auto it = H->tables.find(v.asObjectId());
+        if (it == H->tables.end()) return v;  // heap object (or dead) - pass through
+        auto obj = H->vm->createHostObject();
+        for (const auto& [key, val] : it->second) {
+            H->vm->setHostObjectField(obj, key, migrateSidecarToHeap(H, val, depth + 1));
+        }
+        H->tables.erase(it);
+        return havel::core::Value::makeObjectId(obj.id);
+    }
+    if (v.isArrayId()) {
+        auto it = H->arrays.find(v.asArrayId());
+        if (it == H->arrays.end()) return v;
+        auto arr = H->vm->createHostArray();
+        for (const auto& val : it->second) {
+            H->vm->pushHostArrayValue(arr, migrateSidecarToHeap(H, val, depth + 1));
+        }
+        H->arrays.erase(it);
+        return havel::core::Value::makeArrayId(arr.id);
+    }
+    return v;
+}
+
 void havel_pushcfunction(HavelState* H, HavelCFunction fn, const char* name) {
     if (!H || !H->vm || !fn || !name) return;
     try {
@@ -169,7 +206,7 @@ void havel_pushcfunction(HavelState* H, HavelCFunction fn, const char* name) {
             if (!H->stack.empty()) {
                 havel::core::Value ret = H->stack.back();
                 H->stack.pop_back();
-                return ret;
+                return migrateSidecarToHeap(H, ret);
             }
             return havel::core::Value::makeNull();
         };
@@ -192,7 +229,7 @@ void havel_pushcfunction_with_ctx(HavelState* H, HavelCFunctionWithCtx fn, void*
             if (!H->stack.empty()) {
                 havel::core::Value ret = H->stack.back();
                 H->stack.pop_back();
-                return ret;
+                return migrateSidecarToHeap(H, ret);
             }
             return havel::core::Value::makeNull();
         };
@@ -428,8 +465,12 @@ void havel_setindex(HavelState* H, int idx, int i) {
     if (v.isArrayId()) {
         auto it = H->arrays.find(v.asArrayId());
         if (it != H->arrays.end() && i >= 0) {
-            while (it->second.size() < static_cast<size_t>(i)) {
-                it->second.push_back(havel::core::Value::makeNull());
+            // The slot has to exist before it is written: padding to i
+            // leaves the vector one element short and the assignment
+            // below then writes past its end.
+            if (it->second.size() <= static_cast<size_t>(i)) {
+                it->second.resize(static_cast<size_t>(i) + 1,
+                                  havel::core::Value::makeNull());
             }
             it->second[static_cast<size_t>(i)] = val;
         }
@@ -450,9 +491,12 @@ void havel_arrayappend(HavelState* H, int idx) {
     auto val = H->stack.back();
     H->stack.pop_back();
     if (v.isArrayId()) {
-        auto arrId = v.asArrayId();
-        if (arrId > 0 && arrId < H->arrays.size()) {
-            H->arrays[arrId].push_back(val);
+        // The old bounds check compared the array id against the NUMBER of
+        // sidecar arrays, so the first array (id 1, one entry in the map)
+        // failed the check and every append was dropped.
+        auto it = H->arrays.find(v.asArrayId());
+        if (it != H->arrays.end()) {
+            it->second.push_back(val);
         }
     }
 }

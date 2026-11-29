@@ -47,14 +47,12 @@ void VM::suspendOrSleepMs(int64_t duration_ms) {
   if (scheduler_ && current_executing_fiber_) {
     suspension_requested_ = true;
     suspension_reason_ = static_cast<uint8_t>(SuspensionReason::SLEEP);
-    suspension_context_ =
-        reinterpret_cast<void *>(static_cast<intptr_t>(duration_ms));
+    suspension_context_ = reinterpret_cast<void *>(static_cast<intptr_t>(duration_ms));
     return;
   }
 
   const int64_t kSleepChunkMs = 10;
-  auto deadline = std::chrono::steady_clock::now() +
-                  std::chrono::milliseconds(duration_ms);
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(duration_ms);
   while (std::chrono::steady_clock::now() < deadline) {
     if (exit_requested_.load()) {
       return;
@@ -100,18 +98,21 @@ void VM::registerDefaultHostFunctions() {
   // Native tokenizer: wraps the Lexer for fast self-hosted lexing
   {
     VMApi api(*this);
-        api.registerFunction("_nativeTokenize", [api](const std::vector<Value> &args) -> Value {
-      if (args.empty()) throw std::runtime_error("_nativeTokenize() requires 1 argument (source string)");
+    api.registerFunction("_nativeTokenize", [api](const std::vector<Value> &args) -> Value {
+      if (args.empty())
+        throw std::runtime_error("_nativeTokenize() requires 1 argument (source string)");
       std::string source = api.toString(args[0]);
       havel::Lexer lexer(source);
       auto tokens = lexer.tokenize();
       Value resultArray = api.makeArray();
       auto *arr = api.vm().getHeap().array(resultArray.asArrayId());
-      if (!arr) throw std::runtime_error("_nativeTokenize: failed to create result array");
+      if (!arr)
+        throw std::runtime_error("_nativeTokenize: failed to create result array");
       for (const auto &tok : tokens) {
         Value tokObj = api.makeObject();
         auto it = havel::stdlib::TOKEN_TYPE_NAMES.find(tok.type);
-        std::string typeName = (it != havel::stdlib::TOKEN_TYPE_NAMES.end()) ? it->second : "Unknown";
+        std::string typeName =
+            (it != havel::stdlib::TOKEN_TYPE_NAMES.end()) ? it->second : "Unknown";
         api.setField(tokObj, "type", api.makeString(typeName));
         api.setField(tokObj, "value", api.makeString(tok.value));
         api.setField(tokObj, "line", Value(static_cast<int64_t>(tok.line)));
@@ -142,90 +143,81 @@ void VM::registerDefaultHostFunctions() {
       return "";
     };
 
-    api.registerFunction("io._send",
-                         [getIO, toStr](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.empty())
-                             return Value::makeBool(false);
-                           io->Send(toStr(args[0]).c_str());
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("io._sendX11Key",
-                         [getIO, toStr](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.size() < 2)
-                             return Value::makeBool(false);
-                           bool press = args[1].isBool() ? args[1].asBool()
-                                                         : args[1].asInt() != 0;
-                           io->SendX11Key(toStr(args[0]), press);
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("io._map",
-                         [getIO, toStr](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.size() < 2)
-                             return Value::makeBool(false);
-                           io->Map(toStr(args[0]), toStr(args[1]));
-                           return Value::makeBool(true);
-                         });
+    api.registerFunction("io._send", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.empty())
+        return Value::makeBool(false);
+      io->Send(toStr(args[0]).c_str());
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._sendX11Key", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 2)
+        return Value::makeBool(false);
+      bool press = args[1].isBool() ? args[1].asBool() : args[1].asInt() != 0;
+      io->SendX11Key(toStr(args[0]), press);
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._map", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 2)
+        return Value::makeBool(false);
+      io->Map(toStr(args[0]), toStr(args[1]));
+      return Value::makeBool(true);
+    });
     // Public aliases (used in mode enter/exit blocks):
     //   io.map("e", "click")   == io._map
     //   io.remap("e", "d")     == io._remap
     //   io.unmap("e")          == io._unmap
-    api.registerFunction("io.map",
-                         [getIO, toStr](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.size() < 2)
-                             return Value::makeBool(false);
-                           io->Map(toStr(args[0]), toStr(args[1]));
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("io._remap",
-                         [getIO, toStr](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.size() < 2)
-                             return Value::makeBool(false);
-                           io->Remap(toStr(args[0]), toStr(args[1]));
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("io._unmap",
-                         [getIO, toStr](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.size() < 1)
-                             return Value::makeBool(false);
-                           io->Unmap(toStr(args[0]));
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("io.unmap",
-                         [getIO, toStr](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.size() < 1)
-                             return Value::makeBool(false);
-                           io->Unmap(toStr(args[0]));
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("io._emergencyRelease",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeNull();
-                           io->EmergencyReleaseAllKeys();
-                           return Value::makeNull();
-                         });
+    api.registerFunction("io.map", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 2)
+        return Value::makeBool(false);
+      io->Map(toStr(args[0]), toStr(args[1]));
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._remap", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 2)
+        return Value::makeBool(false);
+      io->Remap(toStr(args[0]), toStr(args[1]));
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._unmap", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      io->Unmap(toStr(args[0]));
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io.unmap", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      io->Unmap(toStr(args[0]));
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._emergencyRelease", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeNull();
+      io->EmergencyReleaseAllKeys();
+      return Value::makeNull();
+    });
     api.registerFunction("io._ungrabAll", [getIO](const std::vector<Value> &) {
       auto *io = getIO();
       if (!io)
@@ -233,37 +225,30 @@ void VM::registerDefaultHostFunctions() {
       io->UngrabAll();
       return Value::makeNull();
     });
-    api.registerFunction(
-        "io._setEvdevGrab", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          bool grab =
-              !args.empty() &&
-              (args[0].isBool() ? args[0].asBool() : args[0].asInt() != 0);
-          return Value::makeBool(io->SetEvdevGrab(grab));
-        });
-    api.registerFunction(
-        "io._setBlockInput", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          bool block =
-              !args.empty() &&
-              (args[0].isBool() ? args[0].asBool() : args[0].asInt() != 0);
-          auto *el = io->GetEventListener();
-          if (!el)
-            return Value::makeBool(false);
-          el->SetBlockInput(block);
-          return Value::makeBool(true);
-        });
-    api.registerFunction("io._getEvdevGrab",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           return Value::makeBool(io->GetEvdevGrab());
-                         });
+    api.registerFunction("io._setEvdevGrab", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      bool grab = !args.empty() && (args[0].isBool() ? args[0].asBool() : args[0].asInt() != 0);
+      return Value::makeBool(io->SetEvdevGrab(grab));
+    });
+    api.registerFunction("io._setBlockInput", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      bool block = !args.empty() && (args[0].isBool() ? args[0].asBool() : args[0].asInt() != 0);
+      auto *el = io->GetEventListener();
+      if (!el)
+        return Value::makeBool(false);
+      el->SetBlockInput(block);
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._getEvdevGrab", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      return Value::makeBool(io->GetEvdevGrab());
+    });
     api.registerFunction("io._suspend", [getIO](const std::vector<Value> &) {
       auto *io = getIO();
       if (!io)
@@ -278,208 +263,188 @@ void VM::registerDefaultHostFunctions() {
         return Value::makeBool(io->Resume());
       return Value::makeBool(true);
     });
-    api.registerFunction("io._isSuspended",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           return Value::makeBool(io->IsSuspended());
-                         });
-    api.registerFunction("keyboard.isShiftPressed",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           return Value::makeBool(io->IsShiftPressed());
-                         });
-    api.registerFunction("keyboard.isCtrlPressed",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           return Value::makeBool(io->IsCtrlPressed());
-                         });
-    api.registerFunction("keyboard.isAltPressed",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           return Value::makeBool(io->IsAltPressed());
-                         });
-    api.registerFunction("keyboard.isWinPressed",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           return Value::makeBool(io->IsWinPressed());
-                         });
-    api.registerFunction("keyboard.modifiers",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeInt(0);
-                           return Value::makeInt(io->GetCurrentModifiers());
-                         });
-    api.registerFunction("io._setExecutorMode",
-                         [getIO](const std::vector<Value> &args) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           if (args.empty())
-                             return Value::makeBool(false);
-                           int m = args[0].isInt() ? args[0].asInt() : 0;
-                           io->SetExecutorMode(static_cast<ExecutorMode>(m));
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction(
-        "io._getExecutorMode", [getIO](const std::vector<Value> &) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeInt(0);
-          return Value::makeInt(static_cast<int>(io->GetExecutorMode()));
-        });
-    api.registerFunction(
-        "io._mouseMove", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          if (args.size() < 2)
-            return Value::makeBool(false);
-          int dx = args[0].isInt() ? args[0].asInt() : 0;
-          int dy = args[1].isInt() ? args[1].asInt() : 0;
-          int speed = args.size() > 2 && args[2].isInt() ? args[2].asInt() : 1;
-          return Value::makeBool(io->MouseMove(dx, dy, speed));
-        });
-    api.registerFunction(
-        "io._mouseMoveTo", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          if (args.size() < 2)
-            return Value::makeBool(false);
-          int x = args[0].isInt() ? args[0].asInt() : 0;
-          int y = args[1].isInt() ? args[1].asInt() : 0;
-          int speed = args.size() > 2 && args[2].isInt() ? args[2].asInt() : 1;
-          return Value::makeBool(io->MouseMoveTo(x, y, speed));
-        });
-    api.registerFunction(
-        "io._mouseClick", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          int btn = !args.empty() && args[0].isInt() ? args[0].asInt() : 1;
-          io->MouseClick(btn);
-          return Value::makeBool(true);
-        });
-    api.registerFunction(
-        "io._mouseDown", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          int btn = !args.empty() && args[0].isInt() ? args[0].asInt() : 1;
-          return Value::makeBool(io->MouseDown(btn));
-        });
-    api.registerFunction(
-        "io._mouseUp", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          int btn = !args.empty() && args[0].isInt() ? args[0].asInt() : 1;
-          return Value::makeBool(io->MouseUp(btn));
-        });
+    api.registerFunction("io._isSuspended", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      return Value::makeBool(io->IsSuspended());
+    });
+    api.registerFunction("keyboard.isShiftPressed", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      return Value::makeBool(io->IsShiftPressed());
+    });
+    api.registerFunction("keyboard.isCtrlPressed", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      return Value::makeBool(io->IsCtrlPressed());
+    });
+    api.registerFunction("keyboard.isAltPressed", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      return Value::makeBool(io->IsAltPressed());
+    });
+    api.registerFunction("keyboard.isWinPressed", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      return Value::makeBool(io->IsWinPressed());
+    });
+    api.registerFunction("keyboard.modifiers", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeInt(0);
+      return Value::makeInt(io->GetCurrentModifiers());
+    });
+    api.registerFunction("io._setExecutorMode", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.empty())
+        return Value::makeBool(false);
+      int m = args[0].isInt() ? args[0].asInt() : 0;
+      io->SetExecutorMode(static_cast<ExecutorMode>(m));
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._getExecutorMode", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeInt(0);
+      return Value::makeInt(static_cast<int>(io->GetExecutorMode()));
+    });
+    api.registerFunction("io._mouseMove", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 2)
+        return Value::makeBool(false);
+      int dx = args[0].isInt() ? args[0].asInt() : 0;
+      int dy = args[1].isInt() ? args[1].asInt() : 0;
+      int speed = args.size() > 2 && args[2].isInt() ? args[2].asInt() : 1;
+      return Value::makeBool(io->MouseMove(dx, dy, speed));
+    });
+    api.registerFunction("io._mouseMoveTo", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      if (args.size() < 2)
+        return Value::makeBool(false);
+      int x = args[0].isInt() ? args[0].asInt() : 0;
+      int y = args[1].isInt() ? args[1].asInt() : 0;
+      int speed = args.size() > 2 && args[2].isInt() ? args[2].asInt() : 1;
+      return Value::makeBool(io->MouseMoveTo(x, y, speed));
+    });
+    api.registerFunction("io._mouseClick", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      int btn = !args.empty() && args[0].isInt() ? args[0].asInt() : 1;
+      io->MouseClick(btn);
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._mouseDown", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      int btn = !args.empty() && args[0].isInt() ? args[0].asInt() : 1;
+      return Value::makeBool(io->MouseDown(btn));
+    });
+    api.registerFunction("io._mouseUp", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      int btn = !args.empty() && args[0].isInt() ? args[0].asInt() : 1;
+      return Value::makeBool(io->MouseUp(btn));
+    });
     api.registerFunction("io._scroll", [getIO](const std::vector<Value> &args) {
       auto *io = getIO();
       if (!io)
         return Value::makeBool(false);
       double dy =
           !args.empty() && (args[0].isDouble() || args[0].isInt())
-              ? (args[0].isDouble() ? args[0].asDouble()
-                                    : static_cast<double>(args[0].asInt()))
+              ? (args[0].isDouble() ? args[0].asDouble() : static_cast<double>(args[0].asInt()))
               : 0.0;
       double dx =
           args.size() > 1 && (args[1].isDouble() || args[1].isInt())
-              ? (args[1].isDouble() ? args[1].asDouble()
-                                    : static_cast<double>(args[1].asInt()))
+              ? (args[1].isDouble() ? args[1].asDouble() : static_cast<double>(args[1].asInt()))
               : 0.0;
       return Value::makeBool(io->Scroll(dy, dx));
     });
-    api.registerFunction("io._getMousePosition",
-                         [api, getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeNull();
-                           auto pos = io->GetMousePosition();
-                           auto arr = api.makeArray();
-                           api.push(arr, Value::makeInt(pos.first));
-                           api.push(arr, Value::makeInt(pos.second));
-                           return arr;
-                         });
-    api.registerFunction(
-        "io._setMouseSensitivity", [getIO](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeNull();
-          if (args.empty())
-            return Value::makeNull();
-          double s = args[0].isDouble() ? args[0].asDouble()
-                     : args[0].isInt()  ? static_cast<double>(args[0].asInt())
-                                        : 1.0;
-          io->SetMouseSensitivity(s);
-          return Value::makeNull();
-        });
-    api.registerFunction("io._getMouseSensitivity",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeDouble(1.0);
-                           return Value::makeDouble(io->GetMouseSensitivity());
-                         });
+    api.registerFunction("io._getMousePosition", [api, getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeNull();
+      auto pos = io->GetMousePosition();
+      auto arr = api.makeArray();
+      api.push(arr, Value::makeInt(pos.first));
+      api.push(arr, Value::makeInt(pos.second));
+      return arr;
+    });
+    api.registerFunction("io._setMouseSensitivity", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeNull();
+      if (args.empty())
+        return Value::makeNull();
+      double s = args[0].isDouble() ? args[0].asDouble()
+                 : args[0].isInt()  ? static_cast<double>(args[0].asInt())
+                                    : 1.0;
+      io->SetMouseSensitivity(s);
+      return Value::makeNull();
+    });
+    api.registerFunction("io._getMouseSensitivity", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeDouble(1.0);
+      return Value::makeDouble(io->GetMouseSensitivity());
+    });
     // Mouse state query (X11 direct)
-    api.registerFunction(
-        "mouse.state", [api](const std::vector<Value> &args) {
-          int button = 1;
-          if (!args.empty()) {
-            if (args[0].isInt())
-              button = static_cast<int>(args[0].asInt());
-            else if (args[0].isStringId() || args[0].isStringValId()) {
-              std::string btnStr = api.vm().resolveStringKey(args[0]);
-              button = static_cast<int>(
-                  ::havel::host::MouseService::parseButton(btnStr));
-            }
-          }
-          auto display = havel::DisplayManager::GetDisplay();
-          if (!display)
-            return Value::makeBool(false);
-          Window root, child;
-          int rootX, rootY, winX, winY;
-          unsigned int mask;
-          if (XQueryPointer(display, DefaultRootWindow(display), &root, &child,
-                            &rootX, &rootY, &winX, &winY, &mask)) {
-            bool pressed = false;
-            switch (button) {
-            case 1:
-              pressed = (mask & Button1Mask) != 0;
-              break;
-            case 2:
-              pressed = (mask & Button3Mask) != 0;
-              break;
-            case 3:
-              pressed = (mask & Button2Mask) != 0;
-              break;
-            case 4:
-              pressed = (mask & Button4Mask) != 0;
-              break;
-            case 5:
-              pressed = (mask & Button5Mask) != 0;
-              break;
-            default:
-              pressed = (mask & Button1Mask) != 0;
-              break;
-            }
-            return Value::makeBool(pressed);
-          }
-          return Value::makeBool(false);
-        });
+    api.registerFunction("mouse.state", [api](const std::vector<Value> &args) {
+      int button = 1;
+      if (!args.empty()) {
+        if (args[0].isInt())
+          button = static_cast<int>(args[0].asInt());
+        else if (args[0].isStringId() || args[0].isStringValId()) {
+          std::string btnStr = api.vm().resolveStringKey(args[0]);
+          button = static_cast<int>(::havel::host::MouseService::parseButton(btnStr));
+        }
+      }
+      auto display = havel::DisplayManager::GetDisplay();
+      if (!display)
+        return Value::makeBool(false);
+      Window root, child;
+      int rootX, rootY, winX, winY;
+      unsigned int mask;
+      if (XQueryPointer(display, DefaultRootWindow(display), &root, &child, &rootX, &rootY, &winX,
+                        &winY, &mask)) {
+        bool pressed = false;
+        switch (button) {
+        case 1:
+          pressed = (mask & Button1Mask) != 0;
+          break;
+        case 2:
+          pressed = (mask & Button3Mask) != 0;
+          break;
+        case 3:
+          pressed = (mask & Button2Mask) != 0;
+          break;
+        case 4:
+          pressed = (mask & Button4Mask) != 0;
+          break;
+        case 5:
+          pressed = (mask & Button5Mask) != 0;
+          break;
+        default:
+          pressed = (mask & Button1Mask) != 0;
+          break;
+        }
+        return Value::makeBool(pressed);
+      }
+      return Value::makeBool(false);
+    });
     // Lock state queries (X11 direct)
     api.registerFunction("keyboard.lastLocks", [](const std::vector<Value> &) {
       auto display = havel::DisplayManager::GetDisplay();
@@ -507,8 +472,7 @@ void VM::registerDefaultHostFunctions() {
       api.vm().setHostObjectField(obj, "scroll", Value::makeBool(scroll));
       return Value::makeObjectId(obj.id);
     });
-    api.registerFunction("keyboard.setLock", [api, getIO](
-                                            const std::vector<Value> &args) {
+    api.registerFunction("keyboard.setLock", [api, getIO](const std::vector<Value> &args) {
       if (args.empty())
         return Value::makeBool(false);
       auto *io = getIO();
@@ -520,20 +484,18 @@ void VM::registerDefaultHostFunctions() {
       bool caps_set = false, num_set = false, scroll_set = false;
       bool caps_val = false, num_val = false, scroll_val = false;
       if (args[0].isObjectId()) {
-        auto capsField = api.vm().getHostObjectField(
-            ObjectRef{args[0].asObjectId(), true}, "caps");
+        auto capsField = api.vm().getHostObjectField(ObjectRef{args[0].asObjectId(), true}, "caps");
         if (!capsField.isNull()) {
           caps_set = true;
           caps_val = capsField.asBool();
         }
-        auto numField = api.vm().getHostObjectField(
-            ObjectRef{args[0].asObjectId(), true}, "num");
+        auto numField = api.vm().getHostObjectField(ObjectRef{args[0].asObjectId(), true}, "num");
         if (!numField.isNull()) {
           num_set = true;
           num_val = numField.asBool();
         }
-        auto scrollField = api.vm().getHostObjectField(
-            ObjectRef{args[0].asObjectId(), true}, "scroll");
+        auto scrollField =
+            api.vm().getHostObjectField(ObjectRef{args[0].asObjectId(), true}, "scroll");
         if (!scrollField.isNull()) {
           scroll_set = true;
           scroll_val = scrollField.asBool();
@@ -596,24 +558,21 @@ void VM::registerDefaultHostFunctions() {
       return Value::makeBool(true);
     });
     // Device management
-    api.registerFunction("devices.list", [api,
-                                         getIO](const std::vector<Value> &) {
+    api.registerFunction("devices.list", [api, getIO](const std::vector<Value> &) {
       auto *io = getIO();
       if (!io)
         return Value::makeNull();
       auto devices = io->GetDevices();
       auto obj = api.vm().createHostObject();
-      api.vm().setHostObjectField(
-          obj, "count", Value::makeInt(static_cast<int64_t>(devices.size())));
+      api.vm().setHostObjectField(obj, "count",
+                                  Value::makeInt(static_cast<int64_t>(devices.size())));
       if (!devices.empty()) {
         auto strRef = api.vm().getHeap().allocateString(devices[0].path);
-        api.vm().setHostObjectField(obj, "path",
-                                    Value::makeStringId(strRef.id));
+        api.vm().setHostObjectField(obj, "path", Value::makeStringId(strRef.id));
       }
       return Value::makeObjectId(obj.id);
     });
-    api.registerFunction("devices.add", [api, getIO](
-                                              const std::vector<Value> &args) {
+    api.registerFunction("devices.add", [api, getIO](const std::vector<Value> &args) {
       if (args.empty())
         return Value::makeBool(false);
       auto *io = getIO();
@@ -640,51 +599,46 @@ void VM::registerDefaultHostFunctions() {
       std::this_thread::sleep_for(std::chrono::milliseconds(ms));
       return Value::makeNull();
     });
-    api.registerFunction(
-        "io._recordStart", [getIO, toStr](const std::vector<Value> &args) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeBool(false);
-          std::string stopKey = (!args.empty() && (args[0].isStringId() ||
-                                                   args[0].isStringValId()))
-                                    ? toStr(args[0])
-                                    : "";
-          io->StartRecord(stopKey);
-          return Value::makeBool(true);
-        });
-    api.registerFunction(
-        "io._recordStop", [api, getIO](const std::vector<Value> &) {
-          auto *io = getIO();
-          if (!io)
-            return Value::makeNull();
-          auto events = io->StopRecord();
-          auto arr = api.makeArray();
-          for (auto &ev : events) {
-            auto obj = api.makeObject();
-            api.setField(obj, "type",
-                         Value::makeInt(static_cast<int64_t>(ev.kind)));
-            api.setField(obj, "code", Value::makeInt(ev.code));
-            api.setField(obj, "value", Value::makeInt(ev.value));
-            api.setField(obj, "down", Value::makeBool(ev.down));
-            api.setField(obj, "dx", Value::makeInt(ev.dx));
-            api.setField(obj, "dy", Value::makeInt(ev.dy));
-            api.setField(obj, "time", Value::makeDouble(ev.timeMs));
-            api.setField(obj, "buttonNumber", Value::makeInt(ev.buttonNumber));
-            if (!ev.keyName.empty()) {
-              auto nameRef = api.vm().createRuntimeString(ev.keyName);
-              api.setField(obj, "keyName", Value::makeStringId(nameRef.id));
-            }
-            api.push(arr, obj);
-          }
-          return arr;
-        });
-    api.registerFunction("io._isRecording",
-                         [getIO](const std::vector<Value> &) {
-                           auto *io = getIO();
-                           if (!io)
-                             return Value::makeBool(false);
-                           return Value::makeBool(io->IsRecording());
-                         });
+    api.registerFunction("io._recordStart", [getIO, toStr](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      std::string stopKey = (!args.empty() && (args[0].isStringId() || args[0].isStringValId()))
+                                ? toStr(args[0])
+                                : "";
+      io->StartRecord(stopKey);
+      return Value::makeBool(true);
+    });
+    api.registerFunction("io._recordStop", [api, getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeNull();
+      auto events = io->StopRecord();
+      auto arr = api.makeArray();
+      for (auto &ev : events) {
+        auto obj = api.makeObject();
+        api.setField(obj, "type", Value::makeInt(static_cast<int64_t>(ev.kind)));
+        api.setField(obj, "code", Value::makeInt(ev.code));
+        api.setField(obj, "value", Value::makeInt(ev.value));
+        api.setField(obj, "down", Value::makeBool(ev.down));
+        api.setField(obj, "dx", Value::makeInt(ev.dx));
+        api.setField(obj, "dy", Value::makeInt(ev.dy));
+        api.setField(obj, "time", Value::makeDouble(ev.timeMs));
+        api.setField(obj, "buttonNumber", Value::makeInt(ev.buttonNumber));
+        if (!ev.keyName.empty()) {
+          auto nameRef = api.vm().createRuntimeString(ev.keyName);
+          api.setField(obj, "keyName", Value::makeStringId(nameRef.id));
+        }
+        api.push(arr, obj);
+      }
+      return arr;
+    });
+    api.registerFunction("io._isRecording", [getIO](const std::vector<Value> &) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      return Value::makeBool(io->IsRecording());
+    });
   }
 
   // EventListener bridge functions - registered at startup for pure-Havel
@@ -696,242 +650,218 @@ void VM::registerDefaultHostFunctions() {
       return io ? io->GetEventListener() : nullptr;
     };
 
-    api.registerFunction(
-        "keyboard.keys", [api, getEL](const std::vector<Value> &) {
-          auto *el = getEL();
-          if (!el)
-            return Value::makeNull();
-          auto arrRef = api.vm().getHeap().allocateArray();
-          auto *arr = api.vm().getHeap().array(arrRef.id);
-          for (const auto &[code, down] : el->GetEvdevKeyState()) {
-            if (down) {
-              std::string name = KeyMap::EvdevToString(code);
-              if (!name.empty()) {
-                auto ref = api.vm().getHeap().allocateString(name);
-                arr->push_back(Value::makeStringId(ref.id));
-              }
-            }
+    api.registerFunction("keyboard.keys", [api, getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeNull();
+      auto arrRef = api.vm().getHeap().allocateArray();
+      auto *arr = api.vm().getHeap().array(arrRef.id);
+      for (const auto &[code, down] : el->GetEvdevKeyState()) {
+        if (down) {
+          std::string name = KeyMap::EvdevToString(code);
+          if (!name.empty()) {
+            auto ref = api.vm().getHeap().allocateString(name);
+            arr->push_back(Value::makeStringId(ref.id));
           }
-          return Value::makeArrayId(arrRef.id);
-        });
-    api.registerFunction("keyboard.lastKey",
-                         [api, getEL](const std::vector<Value> &) {
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeNull();
-                           int code = el->GetLastKeyCode();
-                           if (code == 0)
-                             return Value::makeNull();
-                           std::string name = KeyMap::EvdevToString(code);
-                           auto ref = api.vm().getHeap().allocateString(name);
-                           return Value::makeStringId(ref.id);
-                         });
-    api.registerFunction("keyboard.lastState",
-                         [getEL](const std::vector<Value> &) {
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeBool(false);
-                           return Value::makeBool(el->GetLastKeyWasDown());
-                         });
-    api.registerFunction(
-        "devices.lastDevice", [api, getEL](const std::vector<Value> &) {
-          auto *el = getEL();
-          if (!el)
-            return Value::makeNull();
-          auto ref = api.vm().getHeap().allocateString(el->GetLastKeyDevice());
-          return Value::makeStringId(ref.id);
-        });
-    api.registerFunction("keyboard.lastModifiers",
-                         [getEL](const std::vector<Value> &) {
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeInt(0);
-                           return Value::makeInt(el->GetLastKeyModifiers());
-                         });
-    api.registerFunction(
-        "keyboard.lastKeys", [api, getEL](const std::vector<Value> &) {
-          auto *el = getEL();
-          if (!el)
-            return Value::makeNull();
-          auto arrRef = api.vm().getHeap().allocateArray();
-          auto *arr = api.vm().getHeap().array(arrRef.id);
-          for (const auto &[code, down] : el->GetEvdevKeyState()) {
-            if (down) {
-              std::string name = KeyMap::EvdevToString(code);
-              if (!name.empty()) {
-                auto ref = api.vm().getHeap().allocateString(name);
-                arr->push_back(Value::makeStringId(ref.id));
-              }
-            }
+        }
+      }
+      return Value::makeArrayId(arrRef.id);
+    });
+    api.registerFunction("keyboard.lastKey", [api, getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeNull();
+      int code = el->GetLastKeyCode();
+      if (code == 0)
+        return Value::makeNull();
+      std::string name = KeyMap::EvdevToString(code);
+      auto ref = api.vm().getHeap().allocateString(name);
+      return Value::makeStringId(ref.id);
+    });
+    api.registerFunction("keyboard.lastState", [getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      return Value::makeBool(el->GetLastKeyWasDown());
+    });
+    api.registerFunction("devices.lastDevice", [api, getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeNull();
+      auto ref = api.vm().getHeap().allocateString(el->GetLastKeyDevice());
+      return Value::makeStringId(ref.id);
+    });
+    api.registerFunction("keyboard.lastModifiers", [getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeInt(0);
+      return Value::makeInt(el->GetLastKeyModifiers());
+    });
+    api.registerFunction("keyboard.lastKeys", [api, getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeNull();
+      auto arrRef = api.vm().getHeap().allocateArray();
+      auto *arr = api.vm().getHeap().array(arrRef.id);
+      for (const auto &[code, down] : el->GetEvdevKeyState()) {
+        if (down) {
+          std::string name = KeyMap::EvdevToString(code);
+          if (!name.empty()) {
+            auto ref = api.vm().getHeap().allocateString(name);
+            arr->push_back(Value::makeStringId(ref.id));
           }
-          return Value::makeArrayId(arrRef.id);
-        });
-    api.registerFunction("keyboard.reset",
-                         [getEL](const std::vector<Value> &) {
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeBool(false);
-                           el->ReleaseAllVirtualKeys();
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("mouse.lastButton",
-                         [getEL](const std::vector<Value> &) {
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeInt(0);
-                           return Value::makeInt(el->GetLastButtonCode());
-                         });
-    api.registerFunction("mouse.lastButtonState",
-                         [getEL](const std::vector<Value> &) {
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeBool(false);
-                           return Value::makeBool(el->GetLastButtonWasDown());
-                         });
-    api.registerFunction(
-        "mouse.buttons", [getEL](const std::vector<Value> &) {
-          auto *el = getEL();
-          if (!el)
-            return Value::makeInt(0);
-          int pressed = 0;
-          for (const auto &[code, down] : el->GetMouseButtonState()) {
-            if (down)
-              pressed++;
-          }
-          return Value::makeInt(pressed);
-        });
-    api.registerFunction("mouse.releaseAll",
-                         [getEL](const std::vector<Value> &) {
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeBool(false);
-                           el->ReleaseAllVirtualKeys();
-                           return Value::makeBool(true);
-                         });
+        }
+      }
+      return Value::makeArrayId(arrRef.id);
+    });
+    api.registerFunction("keyboard.reset", [getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      el->ReleaseAllVirtualKeys();
+      return Value::makeBool(true);
+    });
+    api.registerFunction("mouse.lastButton", [getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeInt(0);
+      return Value::makeInt(el->GetLastButtonCode());
+    });
+    api.registerFunction("mouse.lastButtonState", [getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      return Value::makeBool(el->GetLastButtonWasDown());
+    });
+    api.registerFunction("mouse.buttons", [getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeInt(0);
+      int pressed = 0;
+      for (const auto &[code, down] : el->GetMouseButtonState()) {
+        if (down)
+          pressed++;
+      }
+      return Value::makeInt(pressed);
+    });
+    api.registerFunction("mouse.releaseAll", [getEL](const std::vector<Value> &) {
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      el->ReleaseAllVirtualKeys();
+      return Value::makeBool(true);
+    });
 
     // Callback registrations
-    api.registerFunction("eventListener.onKeyDown",
-                         [api, getEL](const std::vector<Value> &args) {
-                           if (args.size() < 1)
-                             return Value::makeBool(false);
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeBool(false);
-                           auto *vm = &api.vm();
-                           CallbackId cb = vm->registerCallback(args[0]);
-                           el->AddKeyDownListener([vm, cb](int) {
-                             auto *sched = vm->getScheduler();
-                             if (!sched)
-                               return;
-                             sched->deferToVM([vm, cb]() {
-                               vm->spawnCallback(cb, FiberPriority::HOTKEY, {});
-                             });
-                           });
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction("eventListener.onKeyUp",
-                         [api, getEL](const std::vector<Value> &args) {
-                           if (args.size() < 1)
-                             return Value::makeBool(false);
-                           auto *el = getEL();
-                           if (!el)
-                             return Value::makeBool(false);
-                           auto *vm = &api.vm();
-                           CallbackId cb = vm->registerCallback(args[0]);
-                           el->AddKeyUpListener([vm, cb](int) {
-                             auto *sched = vm->getScheduler();
-                             if (!sched)
-                               return;
-                             sched->deferToVM([vm, cb]() {
-                               vm->spawnCallback(cb, FiberPriority::HOTKEY, {});
-                             });
-                           });
-                           return Value::makeBool(true);
-                         });
-    api.registerFunction(
-        "eventListener.onKey", [api, getEL](const std::vector<Value> &args) {
-          if (args.size() < 1)
-            return Value::makeBool(false);
-          auto *el = getEL();
-          if (!el)
-            return Value::makeBool(false);
-          auto *vm = &api.vm();
-          CallbackId cb = vm->registerCallback(args[0]);
-          el->AddKeyListener([vm, cb](const std::string &key) {
-            auto *sched = vm->getScheduler();
-            if (!sched)
-              return;
-            sched->deferToVM([vm, cb, key]() {
-              auto keyRef = vm->createRuntimeString(key);
-              vm->spawnCallback(cb, FiberPriority::HOTKEY,
-                                {Value::makeStringId(keyRef.id)});
-            });
-          });
-          return Value::makeBool(true);
+    api.registerFunction("eventListener.onKeyDown", [api, getEL](const std::vector<Value> &args) {
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      auto *vm = &api.vm();
+      CallbackId cb = vm->registerCallback(args[0]);
+      el->AddKeyDownListener([vm, cb](int) {
+        auto *sched = vm->getScheduler();
+        if (!sched)
+          return;
+        sched->deferToVM([vm, cb]() { vm->spawnCallback(cb, FiberPriority::HOTKEY, {}); });
+      });
+      return Value::makeBool(true);
+    });
+    api.registerFunction("eventListener.onKeyUp", [api, getEL](const std::vector<Value> &args) {
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      auto *vm = &api.vm();
+      CallbackId cb = vm->registerCallback(args[0]);
+      el->AddKeyUpListener([vm, cb](int) {
+        auto *sched = vm->getScheduler();
+        if (!sched)
+          return;
+        sched->deferToVM([vm, cb]() { vm->spawnCallback(cb, FiberPriority::HOTKEY, {}); });
+      });
+      return Value::makeBool(true);
+    });
+    api.registerFunction("eventListener.onKey", [api, getEL](const std::vector<Value> &args) {
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      auto *vm = &api.vm();
+      CallbackId cb = vm->registerCallback(args[0]);
+      el->AddKeyListener([vm, cb](const std::string &key) {
+        auto *sched = vm->getScheduler();
+        if (!sched)
+          return;
+        sched->deferToVM([vm, cb, key]() {
+          auto keyRef = vm->createRuntimeString(key);
+          vm->spawnCallback(cb, FiberPriority::HOTKEY, {Value::makeStringId(keyRef.id)});
         });
-    api.registerFunction(
-        "eventListener.onButton", [api, getEL](const std::vector<Value> &args) {
-          if (args.size() < 1)
-            return Value::makeBool(false);
-          auto *el = getEL();
-          if (!el)
-            return Value::makeBool(false);
-          auto *vm = &api.vm();
-          CallbackId cb = vm->registerCallback(args[0]);
-          el->AddMouseButtonListener([vm, cb](uint32_t button, bool down) {
-            auto *sched = vm->getScheduler();
-            if (!sched)
-              return;
-            sched->deferToVM([vm, cb, button, down]() {
-              vm->spawnCallback(cb, FiberPriority::HOTKEY,
-                                {Value::makeInt(static_cast<int64_t>(button)),
-                                 Value::makeBool(down)});
-            });
-          });
-          return Value::makeBool(true);
+      });
+      return Value::makeBool(true);
+    });
+    api.registerFunction("eventListener.onButton", [api, getEL](const std::vector<Value> &args) {
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      auto *vm = &api.vm();
+      CallbackId cb = vm->registerCallback(args[0]);
+      el->AddMouseButtonListener([vm, cb](uint32_t button, bool down) {
+        auto *sched = vm->getScheduler();
+        if (!sched)
+          return;
+        sched->deferToVM([vm, cb, button, down]() {
+          vm->spawnCallback(cb, FiberPriority::HOTKEY,
+                            {Value::makeInt(static_cast<int64_t>(button)), Value::makeBool(down)});
         });
-    api.registerFunction(
-        "eventListener.onMouse", [api, getEL](const std::vector<Value> &args) {
-          if (args.size() < 1)
-            return Value::makeBool(false);
-          auto *el = getEL();
-          if (!el)
-            return Value::makeBool(false);
-          auto *vm = &api.vm();
-          CallbackId cb = vm->registerCallback(args[0]);
-          el->AddMouseMoveListener([vm, cb](int dx, int dy) {
-            auto *sched = vm->getScheduler();
-            if (!sched)
-              return;
-            sched->deferToVM([vm, cb, dx, dy]() {
-              vm->spawnCallback(cb, FiberPriority::BACKGROUND,
-                                {Value::makeInt(dx), Value::makeInt(dy)});
-            });
-          });
-          return Value::makeBool(true);
+      });
+      return Value::makeBool(true);
+    });
+    api.registerFunction("eventListener.onMouse", [api, getEL](const std::vector<Value> &args) {
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      auto *vm = &api.vm();
+      CallbackId cb = vm->registerCallback(args[0]);
+      el->AddMouseMoveListener([vm, cb](int dx, int dy) {
+        auto *sched = vm->getScheduler();
+        if (!sched)
+          return;
+        sched->deferToVM([vm, cb, dx, dy]() {
+          vm->spawnCallback(cb, FiberPriority::BACKGROUND,
+                            {Value::makeInt(dx), Value::makeInt(dy)});
         });
-    api.registerFunction(
-        "eventListener.onEvent", [api, getEL](const std::vector<Value> &args) {
-          if (args.size() < 1)
-            return Value::makeBool(false);
-          auto *el = getEL();
-          if (!el)
-            return Value::makeBool(false);
-          auto *vm = &api.vm();
-          CallbackId cb = vm->registerCallback(args[0]);
-          el->AddEventListener([vm, cb](const InputEvent &event) {
-            auto *sched = vm->getScheduler();
-            if (!sched)
-              return;
-            sched->deferToVM([vm, cb, event]() {
-              vm->spawnCallback(
-                  cb, FiberPriority::BACKGROUND,
-                  {Value::makeInt(static_cast<int64_t>(event.kind)),
-                   Value::makeInt(event.code), Value::makeInt(event.value)});
-            });
-          });
-          return Value::makeBool(true);
+      });
+      return Value::makeBool(true);
+    });
+    api.registerFunction("eventListener.onEvent", [api, getEL](const std::vector<Value> &args) {
+      if (args.size() < 1)
+        return Value::makeBool(false);
+      auto *el = getEL();
+      if (!el)
+        return Value::makeBool(false);
+      auto *vm = &api.vm();
+      CallbackId cb = vm->registerCallback(args[0]);
+      el->AddEventListener([vm, cb](const InputEvent &event) {
+        auto *sched = vm->getScheduler();
+        if (!sched)
+          return;
+        sched->deferToVM([vm, cb, event]() {
+          vm->spawnCallback(cb, FiberPriority::BACKGROUND,
+                            {Value::makeInt(static_cast<int64_t>(event.kind)),
+                             Value::makeInt(event.code), Value::makeInt(event.value)});
         });
+      });
+      return Value::makeBool(true);
+    });
   }
   registerHostFunction("print", [this](const std::vector<Value> &args) {
     // Check if last arg is kwargs object (marked with __kwargs key)
@@ -1067,11 +997,9 @@ void VM::registerDefaultHostFunctions() {
       throw std::runtime_error("repr() requires an argument");
     const auto &arg = args[0];
     if (arg.isObjectId()) {
-      Value opMethod =
-          getHostObjectField(ObjectRef{arg.asObjectId(), true}, "op_repr");
+      Value opMethod = getHostObjectField(ObjectRef{arg.asObjectId(), true}, "op_repr");
       if (!opMethod.isNull() &&
-          (opMethod.isFunctionObjId() || opMethod.isClosureId() ||
-           opMethod.isHostFuncId())) {
+          (opMethod.isFunctionObjId() || opMethod.isClosureId() || opMethod.isHostFuncId())) {
         Value result = callFunctionSync(opMethod, {arg});
         if (result.isStringValId() && current_chunk) {
           return result;
@@ -1088,11 +1016,9 @@ void VM::registerDefaultHostFunctions() {
       throw std::runtime_error("copy() requires an argument");
     const auto &arg = args[0];
     if (arg.isObjectId()) {
-      Value opMethod =
-          getHostObjectField(ObjectRef{arg.asObjectId(), true}, "op_copy");
+      Value opMethod = getHostObjectField(ObjectRef{arg.asObjectId(), true}, "op_copy");
       if (!opMethod.isNull() &&
-          (opMethod.isFunctionObjId() || opMethod.isClosureId() ||
-           opMethod.isHostFuncId())) {
+          (opMethod.isFunctionObjId() || opMethod.isClosureId() || opMethod.isHostFuncId())) {
         return callFunctionSync(opMethod, {arg});
       }
     }
@@ -1104,11 +1030,9 @@ void VM::registerDefaultHostFunctions() {
       throw std::runtime_error("code() requires an argument");
     const auto &arg = args[0];
     if (arg.isObjectId()) {
-      Value opMethod =
-          getHostObjectField(ObjectRef{arg.asObjectId(), true}, "op_code");
+      Value opMethod = getHostObjectField(ObjectRef{arg.asObjectId(), true}, "op_code");
       if (!opMethod.isNull() &&
-          (opMethod.isFunctionObjId() || opMethod.isClosureId() ||
-           opMethod.isHostFuncId())) {
+          (opMethod.isFunctionObjId() || opMethod.isClosureId() || opMethod.isHostFuncId())) {
         Value result = callFunctionSync(opMethod, {arg});
         return result;
       }
@@ -1202,9 +1126,8 @@ void VM::registerDefaultHostFunctions() {
                 bin = "0";
               else {
                 bool neg = val < 0;
-                unsigned long long uval =
-                    neg ? -static_cast<unsigned long long>(val)
-                        : static_cast<unsigned long long>(val);
+                unsigned long long uval = neg ? -static_cast<unsigned long long>(val)
+                                              : static_cast<unsigned long long>(val);
                 while (uval > 0) {
                   bin = static_cast<char>('0' + (uval & 1)) + bin;
                   uval >>= 1;
@@ -1217,8 +1140,7 @@ void VM::registerDefaultHostFunctions() {
               formatted = argVal;
             }
           } else if (fmtSpec.size() > 1 &&
-                     (fmtSpec[0] == '>' || fmtSpec[0] == '<' ||
-                      fmtSpec[0] == '^')) {
+                     (fmtSpec[0] == '>' || fmtSpec[0] == '<' || fmtSpec[0] == '^')) {
             char align = fmtSpec[0];
             int width = 0;
             try {
@@ -1233,8 +1155,7 @@ void VM::registerDefaultHostFunctions() {
                 formatted = argVal + std::string(pad, ' ');
               } else {
                 int left = pad / 2, right = pad - left;
-                formatted =
-                    std::string(left, ' ') + argVal + std::string(right, ' ');
+                formatted = std::string(left, ' ') + argVal + std::string(right, ' ');
               }
             } else {
               formatted = argVal;
@@ -1250,8 +1171,7 @@ void VM::registerDefaultHostFunctions() {
             } else {
               formatted = argVal;
             }
-          } else if (fmtSpec.size() >= 2 &&
-                     fmtSpec[fmtSpec.size() - 1] == 'd') {
+          } else if (fmtSpec.size() >= 2 && fmtSpec[fmtSpec.size() - 1] == 'd') {
             try {
               long long val = std::stoll(argVal);
               formatted = std::to_string(val);
@@ -1322,8 +1242,8 @@ void VM::registerDefaultHostFunctions() {
     else if (args[0].isDouble())
       val = static_cast<int64_t>(args[0].asDouble());
     bool neg = val < 0;
-    unsigned long long uval = neg ? -static_cast<unsigned long long>(val)
-                                  : static_cast<unsigned long long>(val);
+    unsigned long long uval =
+        neg ? -static_cast<unsigned long long>(val) : static_cast<unsigned long long>(val);
     std::string bin;
     if (uval == 0)
       bin = "0";
@@ -1350,8 +1270,7 @@ void VM::registerDefaultHostFunctions() {
     } else {
       COMPILER_THROW("fmt.b64() argument must be a string");
     }
-    static const char b64[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string result;
     for (size_t i = 0; i < input.size(); i += 3) {
       unsigned int n = static_cast<unsigned char>(input[i]) << 16;
@@ -1382,8 +1301,7 @@ void VM::registerDefaultHostFunctions() {
     }
     int b64inv[256];
     std::memset(b64inv, -1, sizeof(b64inv));
-    const char *b64chars =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const char *b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for (int i = 0; i < 64; i++)
       b64inv[static_cast<unsigned char>(b64chars[i])] = i;
     auto arrRef = heap_.allocateArray();
@@ -1399,18 +1317,17 @@ void VM::registerDefaultHostFunctions() {
       bits += 6;
       if (bits >= 8) {
         bits -= 8;
-        arr->push_back(
-            Value::makeInt(static_cast<int64_t>((val >> bits) & 0xFF)));
+        arr->push_back(Value::makeInt(static_cast<int64_t>((val >> bits) & 0xFF)));
       }
     }
     return Value::makeArrayId(arrRef.id);
   });
 
   registerHostFunction("clock_ms", 0, [](const std::vector<Value> &) {
-    const auto now = std::chrono::time_point_cast<std::chrono::milliseconds>(
-                         std::chrono::steady_clock::now())
-                         .time_since_epoch()
-                         .count();
+    const auto now =
+        std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now())
+            .time_since_epoch()
+            .count();
     return Value::makeInt(static_cast<int64_t>(now));
   });
 
@@ -1451,8 +1368,7 @@ void VM::registerDefaultHostFunctions() {
   // globals() - returns count of global variables
   registerHostFunction("globals", [this](const std::vector<Value> &args) {
     (void)args;
-    int64_t count =
-        static_cast<int64_t>(globals.size() + host_function_globals_.size());
+    int64_t count = static_cast<int64_t>(globals.size() + host_function_globals_.size());
     return Value::makeInt(count);
   });
 
@@ -1464,9 +1380,8 @@ void VM::registerDefaultHostFunctions() {
 
     auto duration_ms = parseDuration(args[0]);
     if (!duration_ms) {
-      COMPILER_THROW(
-          "sleep(): invalid duration format. Use numbers (ms) or strings "
-          "like '1s', '500ms', '2.5m', '1h'");
+      COMPILER_THROW("sleep(): invalid duration format. Use numbers (ms) or strings "
+                     "like '1s', '500ms', '2.5m', '1h'");
     }
 
     if (*duration_ms < 0) {
@@ -1488,38 +1403,35 @@ void VM::registerDefaultHostFunctions() {
   // (docs/specs/Havel.md "Available Globals"). Sleeps until the next
   // occurrence of the given wall-clock time, resuming after the computed
   // delay via the same fiber-suspension path as sleep().
-  registerHostFunction("sleepUntil", 1,
-      [this](const std::vector<Value> &args) {
-        if (args.empty()) {
-          COMPILER_THROW("sleepUntil() requires one argument");
-        }
+  registerHostFunction("sleepUntil", 1, [this](const std::vector<Value> &args) {
+    if (args.empty()) {
+      COMPILER_THROW("sleepUntil() requires one argument");
+    }
 
-        auto delta_ms = parseSleepUntilTarget(args[0]);
-        if (!delta_ms) {
-          COMPILER_THROW(
-              "sleepUntil(): invalid time format. Use 'HH:MM', 'HH:MM:SS' or "
-              "'HH:MM:SS.mmm', optionally prefixed with a weekday such as "
-              "'thursday 8:00' or 'mon 9:00'");
-        }
+    auto delta_ms = parseSleepUntilTarget(args[0]);
+    if (!delta_ms) {
+      COMPILER_THROW("sleepUntil(): invalid time format. Use 'HH:MM', 'HH:MM:SS' or "
+                     "'HH:MM:SS.mmm', optionally prefixed with a weekday such as "
+                     "'thursday 8:00' or 'mon 9:00'");
+    }
 
-        if (trace_execution_) {
-          // fprintf(stderr,
-          //         "[DEBUG] sleepUntil: delta_ms=%ld, scheduler_=%p, "
-          //         "current_executing_fiber_=%p\n",
-          //         *delta_ms, scheduler_, current_executing_fiber_);
-        }
+    if (trace_execution_) {
+      // fprintf(stderr,
+      //         "[DEBUG] sleepUntil: delta_ms=%ld, scheduler_=%p, "
+      //         "current_executing_fiber_=%p\n",
+      //         *delta_ms, scheduler_, current_executing_fiber_);
+    }
 
-        suspendOrSleepMs(*delta_ms);
-        return Value::makeNull();
-      });
+    suspendOrSleepMs(*delta_ms);
+    return Value::makeNull();
+  });
 
   // __async_probe(ms) - fiber-suspending blocking call validation seam.
   // Simulates a blocking host op (sleeps on the worker thread) and
   // returns the wall-clock duration. In a goroutine context it must
   // suspend the fiber and resume with the value; at top level it runs
   // synchronously. Used by scripts/tests/lang/test_async_host_call.hv.
-  registerHostFunction("__async_probe", 1,
-      [this](const std::vector<Value> &args) {
+  registerHostFunction("__async_probe", 1, [this](const std::vector<Value> &args) {
     if (args.empty() || !args[0].isInt()) {
       COMPILER_THROW("__async_probe requires integer ms");
     }
@@ -1532,8 +1444,7 @@ void VM::registerDefaultHostFunctions() {
                                 std::chrono::steady_clock::now() - t0)
                                 .count();
           // C++ result across the boundary: never a Value
-          return std::static_pointer_cast<void>(
-              std::make_shared<int64_t>(elapsed_us));
+          return std::static_pointer_cast<void>(std::make_shared<int64_t>(elapsed_us));
         },
         [](const AsyncCxxResult &cell) -> Value {
           auto us = std::static_pointer_cast<int64_t>(cell);
@@ -1566,8 +1477,7 @@ void VM::registerDefaultHostFunctions() {
       COMPILER_THROW("__extern_check requires a function name");
     }
     if (lookupGlobalByKey(name).isNull()) {
-      COMPILER_THROW("extern function '" + name +
-                     "' is not registered by the host");
+      COMPILER_THROW("extern function '" + name + "' is not registered by the host");
     }
     auto metaIt = host_function_meta_.find(name);
     if (metaIt != host_function_meta_.end() && metaIt->second.arity.has_value()) {
@@ -1596,12 +1506,11 @@ void VM::registerDefaultHostFunctions() {
     // hook so the runtime never links the compiler itself.
     std::unique_ptr<havel::compiler::BytecodeChunk> chunk;
     {
-      auto compiled = ModuleCompilerHook::instance().compileSource(
-          code, SourceCompileMode::FullPipeline);
+      auto compiled =
+          ModuleCompilerHook::instance().compileSource(code, SourceCompileMode::FullPipeline);
       if (compiled.status != SourceCompileStatus::Ok || !compiled.chunk)
         COMPILER_THROW(std::string("eval(): ") +
-                       (compiled.error.empty() ? "compilation failed"
-                                               : compiled.error));
+                       (compiled.error.empty() ? "compilation failed" : compiled.error));
       chunk = std::move(compiled.chunk);
     }
 
@@ -1640,13 +1549,11 @@ void VM::registerDefaultHostFunctions() {
   });
 
   // Type conversion builtins
-  registerHostFunction("int", 1, [this](const std::vector<Value> &args) {
-    return Value(toInt(args[0]));
-  });
+  registerHostFunction("int", 1,
+                       [this](const std::vector<Value> &args) { return Value(toInt(args[0])); });
 
-  registerHostFunction("num", 1, [this](const std::vector<Value> &args) {
-    return Value(toFloat(args[0]));
-  });
+  registerHostFunction("num", 1,
+                       [this](const std::vector<Value> &args) { return Value(toFloat(args[0])); });
 
   // approx(a, b) / approx(a, b, eps) - fuzzy float comparison.
   // Relative tolerance: |a - b| <= eps * max(1, |a|, |b|)
@@ -1675,13 +1582,15 @@ void VM::registerDefaultHostFunctions() {
   registerHostFunction("min", [this](const std::vector<Value> &args) {
     if (args.size() == 1 && args[0].isArrayId())
       return invokeHostFunctionDirect("array.min", args);
-    if (args.empty()) return Value::makeNull();
+    if (args.empty())
+      return Value::makeNull();
     return invokeHostFunctionDirect("math.min", args);
   });
   registerHostFunction("max", [this](const std::vector<Value> &args) {
     if (args.size() == 1 && args[0].isArrayId())
       return invokeHostFunctionDirect("array.max", args);
-    if (args.empty()) return Value::makeNull();
+    if (args.empty())
+      return Value::makeNull();
     return invokeHostFunctionDirect("math.max", args);
   });
 
@@ -1691,7 +1600,8 @@ void VM::registerDefaultHostFunctions() {
   // hypot(1, 2, 2) returned sqrt(5); MathModule's mergeExports guard keeps
   // that closure from clobbering this canonical global.
   registerHostFunction("hypot", [this](const std::vector<Value> &args) {
-    if (args.size() < 2) return Value::makeNull();
+    if (args.size() < 2)
+      return Value::makeNull();
     double sum = 0.0;
     for (const auto &arg : args) {
       const double v = toFloat(arg);
@@ -1706,7 +1616,8 @@ void VM::registerDefaultHostFunctions() {
   // range(start, stop, step) -> [start, start+step, ...] while < stop (step>0) or > stop (step<0)
   registerHostFunction("range", [this](const std::vector<Value> &args) {
     if (args.empty() || args.size() > 3) {
-      COMPILER_THROW("range() requires 1-3 arguments: range(stop) or range(start, stop) or range(start, stop, step)");
+      COMPILER_THROW("range() requires 1-3 arguments: range(stop) or range(start, stop) or "
+                     "range(start, stop, step)");
     }
 
     int64_t start, stop, step;
@@ -1753,8 +1664,8 @@ void VM::registerDefaultHostFunctions() {
     bool condition = toBool(args[0]);
     if (!condition) {
       std::string msg = "Assertion failed";
-      if (args.size() > 1 && (args[1].isStringValId() || args[1].isStringId() ||
-                              args[1].isRegexValId())) {
+      if (args.size() > 1 &&
+          (args[1].isStringValId() || args[1].isStringId() || args[1].isRegexValId())) {
         msg = resolveStringKey(args[1]);
       }
       COMPILER_THROW(msg);
@@ -1791,19 +1702,19 @@ void VM::registerDefaultHostFunctions() {
 
   // Performance: clock_ns() - high-resolution clock in nanoseconds
   registerHostFunction("clock_ns", 0, [](const std::vector<Value> &) {
-    const auto now = std::chrono::time_point_cast<std::chrono::nanoseconds>(
-                         std::chrono::steady_clock::now())
-                         .time_since_epoch()
-                         .count();
+    const auto now =
+        std::chrono::time_point_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now())
+            .time_since_epoch()
+            .count();
     return Value::makeInt(static_cast<int64_t>(now));
   });
 
   // Performance: clock_us() - clock in microseconds
   registerHostFunction("clock_us", 0, [](const std::vector<Value> &) {
-    const auto now = std::chrono::time_point_cast<std::chrono::microseconds>(
-                         std::chrono::steady_clock::now())
-                         .time_since_epoch()
-                         .count();
+    const auto now =
+        std::chrono::time_point_cast<std::chrono::microseconds>(std::chrono::steady_clock::now())
+            .time_since_epoch()
+            .count();
     return Value::makeInt(static_cast<int64_t>(now));
   });
 
@@ -1828,12 +1739,10 @@ void VM::registerDefaultHostFunctions() {
     } else if ((b0 & 0xE0) == 0xC0 && s.size() >= 2) {
       cp = ((b0 & 0x1F) << 6) | (static_cast<unsigned char>(s[1]) & 0x3F);
     } else if ((b0 & 0xF0) == 0xE0 && s.size() >= 3) {
-      cp = ((b0 & 0x0F) << 12) |
-           ((static_cast<unsigned char>(s[1]) & 0x3F) << 6) |
+      cp = ((b0 & 0x0F) << 12) | ((static_cast<unsigned char>(s[1]) & 0x3F) << 6) |
            (static_cast<unsigned char>(s[2]) & 0x3F);
     } else if ((b0 & 0xF8) == 0xF0 && s.size() >= 4) {
-      cp = ((b0 & 0x07) << 18) |
-           ((static_cast<unsigned char>(s[1]) & 0x3F) << 12) |
+      cp = ((b0 & 0x07) << 18) | ((static_cast<unsigned char>(s[1]) & 0x3F) << 12) |
            ((static_cast<unsigned char>(s[2]) & 0x3F) << 6) |
            (static_cast<unsigned char>(s[3]) & 0x3F);
     } else {
@@ -1921,8 +1830,7 @@ void VM::registerDefaultHostFunctions() {
       typeName = "int";
     else if (value.isDouble())
       typeName = "float";
-    else if (value.isStringValId() || value.isStringId() ||
-             value.isRegexValId())
+    else if (value.isStringValId() || value.isStringId() || value.isRegexValId())
       typeName = "string";
     else if (value.isArrayId())
       typeName = "array";
@@ -1975,9 +1883,8 @@ void VM::registerDefaultHostFunctions() {
       return Value::makeNull();
     const auto &value = args[0];
     // Check if value is iterable
-    if (value.isArrayId() || value.isStringId() || value.isStringValId() ||
-        value.isRegexValId() || value.isObjectId() || value.isSetId() ||
-        value.isRangeId()) {
+    if (value.isArrayId() || value.isStringId() || value.isStringValId() || value.isRegexValId() ||
+        value.isObjectId() || value.isSetId() || value.isRangeId()) {
       uint32_t iterId = heap_.createIterator(value);
       return Value::makeIteratorId(iterId);
     }
@@ -1996,8 +1903,8 @@ void VM::registerDefaultHostFunctions() {
     if (args.empty())
       return Value::makeBool(false);
     const auto &value = args[0];
-    bool isCallable = value.isFunctionObjId() || value.isClosureId() ||
-                      value.isHostFuncId() || value.isBoundMethodId();
+    bool isCallable = value.isFunctionObjId() || value.isClosureId() || value.isHostFuncId() ||
+                      value.isBoundMethodId();
     return Value::makeBool(isCallable);
   });
 
@@ -2016,8 +1923,7 @@ void VM::registerDefaultHostFunctions() {
     if (args[0].isObjectId()) {
       if (args[0].asObjectId() == globals_mirror_object_id_) {
         return Value::makeBool(globals.find(name) != globals.end() ||
-                               host_function_globals_.find(name) !=
-                                   host_function_globals_.end());
+                               host_function_globals_.find(name) != host_function_globals_.end());
       }
       auto *obj = heap_.object(args[0].asObjectId());
       return Value::makeBool(obj && obj->find(name) != obj->end());
@@ -2030,9 +1936,8 @@ void VM::registerDefaultHostFunctions() {
     if (args.empty())
       return Value::makeBool(false);
     const auto &value = args[0];
-    bool isIterable = value.isArrayId() || value.isStringId() ||
-                      value.isStringValId() || value.isRegexValId() ||
-                      value.isObjectId() || value.isSetId() ||
+    bool isIterable = value.isArrayId() || value.isStringId() || value.isStringValId() ||
+                      value.isRegexValId() || value.isObjectId() || value.isSetId() ||
                       value.isRangeId() || value.isIteratorId();
     return Value::makeBool(isIterable);
   });
@@ -2042,9 +1947,8 @@ void VM::registerDefaultHostFunctions() {
     if (args.empty())
       return Value::makeBool(false);
     const auto &value = args[0];
-    bool isIndexable = value.isArrayId() || value.isStringId() ||
-                       value.isStringValId() || value.isRegexValId() ||
-                       value.isObjectId() || value.isSetId();
+    bool isIndexable = value.isArrayId() || value.isStringId() || value.isStringValId() ||
+                       value.isRegexValId() || value.isObjectId() || value.isSetId();
     return Value::makeBool(isIndexable);
   });
 
@@ -2053,152 +1957,141 @@ void VM::registerDefaultHostFunctions() {
   // ========================================================================
 
   // function.name(fn) - Get function name
-  registerHostFunction(
-      "function.name", 1, [this](const std::vector<Value> &args) {
-        if (args.empty())
-          return Value::makeNull();
-        Value fn = args[0];
+  registerHostFunction("function.name", 1, [this](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeNull();
+    Value fn = args[0];
 
-        if (fn.isFunctionObjId()) {
-          uint32_t idx = fn.asFunctionObjId();
-          if (current_chunk && idx < current_chunk->getFunctionCount()) {
-            const auto *bf = current_chunk->getFunction(idx);
-            if (bf) {
-              auto strRef = heap_.allocateString(bf->name);
+    if (fn.isFunctionObjId()) {
+      uint32_t idx = fn.asFunctionObjId();
+      if (current_chunk && idx < current_chunk->getFunctionCount()) {
+        const auto *bf = current_chunk->getFunction(idx);
+        if (bf) {
+          auto strRef = heap_.allocateString(bf->name);
+          return Value::makeStringId(strRef.id);
+        }
+      }
+    } else if (fn.isClosureId()) {
+      auto *closure = heap_.closure(fn.asClosureId());
+      if (closure && current_chunk) {
+        if (closure->function_index < current_chunk->getFunctionCount()) {
+          const auto *bf = current_chunk->getFunction(closure->function_index);
+          if (bf) {
+            auto strRef = heap_.allocateString(bf->name);
+            return Value::makeStringId(strRef.id);
+          }
+        }
+      }
+    }
+    return Value::makeNull();
+  });
+
+  // function.arity(fn) - Get function parameter count
+  registerHostFunction("function.arity", 1, [this](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeInt(0);
+    Value fn = args[0];
+
+    if (fn.isFunctionObjId()) {
+      uint32_t idx = fn.asFunctionObjId();
+      if (current_chunk && idx < current_chunk->getFunctionCount()) {
+        const auto *bf = current_chunk->getFunction(idx);
+        if (bf)
+          return Value::makeInt(bf->param_count);
+      }
+    } else if (fn.isClosureId()) {
+      auto *closure = heap_.closure(fn.asClosureId());
+      if (closure && current_chunk) {
+        if (closure->function_index < current_chunk->getFunctionCount()) {
+          const auto *bf = current_chunk->getFunction(closure->function_index);
+          if (bf)
+            return Value::makeInt(bf->param_count);
+        }
+      }
+    }
+    return Value::makeInt(0);
+  });
+
+  // function.params(fn) - Get function parameter names as array
+  registerHostFunction("function.params", 1, [this](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeNull();
+    Value fn = args[0];
+
+    ArrayRef arrRef = heap_.allocateArray();
+    auto *arr = heap_.array(arrRef.id);
+
+    if (fn.isFunctionObjId()) {
+      uint32_t idx = fn.asFunctionObjId();
+      if (current_chunk && idx < current_chunk->getFunctionCount()) {
+        const auto *bf = current_chunk->getFunction(idx);
+        if (bf) {
+          for (const auto &pname : bf->param_names) {
+            auto strRef = heap_.allocateString(pname);
+            arr->push_back(Value::makeStringId(strRef.id));
+          }
+          return Value::makeArrayId(arrRef.id);
+        }
+      }
+    } else if (fn.isClosureId()) {
+      auto *closure = heap_.closure(fn.asClosureId());
+      if (closure && current_chunk) {
+        if (closure->function_index < current_chunk->getFunctionCount()) {
+          const auto *bf = current_chunk->getFunction(closure->function_index);
+          if (bf) {
+            for (const auto &pname : bf->param_names) {
+              auto strRef = heap_.allocateString(pname);
+              arr->push_back(Value::makeStringId(strRef.id));
+            }
+            return Value::makeArrayId(arrRef.id);
+          }
+        }
+      }
+    }
+    return Value::makeNull();
+  });
+
+  // function.source(fn) - Get source location as "file:line" string
+  registerHostFunction("function.source", 1, [this](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeNull();
+    Value fn = args[0];
+
+    if (fn.isFunctionObjId()) {
+      uint32_t idx = fn.asFunctionObjId();
+      if (current_chunk && idx < current_chunk->getFunctionCount()) {
+        const auto *bf = current_chunk->getFunction(idx);
+        if (bf) {
+          std::string loc = bf->source_file.empty() ? "" : bf->source_file;
+          if (bf->source_line > 0) {
+            loc += (loc.empty() ? "" : ":") + std::to_string(bf->source_line);
+          }
+          if (!loc.empty()) {
+            auto strRef = heap_.allocateString(loc);
+            return Value::makeStringId(strRef.id);
+          }
+        }
+      }
+    } else if (fn.isClosureId()) {
+      auto *closure = heap_.closure(fn.asClosureId());
+      if (closure && current_chunk) {
+        if (closure->function_index < current_chunk->getFunctionCount()) {
+          const auto *bf = current_chunk->getFunction(closure->function_index);
+          if (bf) {
+            std::string loc = bf->source_file.empty() ? "" : bf->source_file;
+            if (bf->source_line > 0) {
+              loc += (loc.empty() ? "" : ":") + std::to_string(bf->source_line);
+            }
+            if (!loc.empty()) {
+              auto strRef = heap_.allocateString(loc);
               return Value::makeStringId(strRef.id);
             }
           }
-        } else if (fn.isClosureId()) {
-          auto *closure = heap_.closure(fn.asClosureId());
-          if (closure && current_chunk) {
-            if (closure->function_index < current_chunk->getFunctionCount()) {
-              const auto *bf =
-                  current_chunk->getFunction(closure->function_index);
-              if (bf) {
-                auto strRef = heap_.allocateString(bf->name);
-                return Value::makeStringId(strRef.id);
-              }
-            }
-          }
         }
-        return Value::makeNull();
-      });
-
-  // function.arity(fn) - Get function parameter count
-  registerHostFunction(
-      "function.arity", 1, [this](const std::vector<Value> &args) {
-        if (args.empty())
-          return Value::makeInt(0);
-        Value fn = args[0];
-
-        if (fn.isFunctionObjId()) {
-          uint32_t idx = fn.asFunctionObjId();
-          if (current_chunk && idx < current_chunk->getFunctionCount()) {
-            const auto *bf = current_chunk->getFunction(idx);
-            if (bf)
-              return Value::makeInt(bf->param_count);
-          }
-        } else if (fn.isClosureId()) {
-          auto *closure = heap_.closure(fn.asClosureId());
-          if (closure && current_chunk) {
-            if (closure->function_index < current_chunk->getFunctionCount()) {
-              const auto *bf =
-                  current_chunk->getFunction(closure->function_index);
-              if (bf)
-                return Value::makeInt(bf->param_count);
-            }
-          }
-        }
-        return Value::makeInt(0);
-      });
-
-  // function.params(fn) - Get function parameter names as array
-  registerHostFunction(
-      "function.params", 1, [this](const std::vector<Value> &args) {
-        if (args.empty())
-          return Value::makeNull();
-        Value fn = args[0];
-
-        ArrayRef arrRef = heap_.allocateArray();
-        auto *arr = heap_.array(arrRef.id);
-
-        if (fn.isFunctionObjId()) {
-          uint32_t idx = fn.asFunctionObjId();
-          if (current_chunk && idx < current_chunk->getFunctionCount()) {
-            const auto *bf = current_chunk->getFunction(idx);
-            if (bf) {
-              for (const auto &pname : bf->param_names) {
-                auto strRef = heap_.allocateString(pname);
-                arr->push_back(Value::makeStringId(strRef.id));
-              }
-              return Value::makeArrayId(arrRef.id);
-            }
-          }
-        } else if (fn.isClosureId()) {
-          auto *closure = heap_.closure(fn.asClosureId());
-          if (closure && current_chunk) {
-            if (closure->function_index < current_chunk->getFunctionCount()) {
-              const auto *bf =
-                  current_chunk->getFunction(closure->function_index);
-              if (bf) {
-                for (const auto &pname : bf->param_names) {
-                  auto strRef = heap_.allocateString(pname);
-                  arr->push_back(Value::makeStringId(strRef.id));
-                }
-                return Value::makeArrayId(arrRef.id);
-              }
-            }
-          }
-        }
-        return Value::makeNull();
-      });
-
-  // function.source(fn) - Get source location as "file:line" string
-  registerHostFunction(
-      "function.source", 1, [this](const std::vector<Value> &args) {
-        if (args.empty())
-          return Value::makeNull();
-        Value fn = args[0];
-
-        if (fn.isFunctionObjId()) {
-          uint32_t idx = fn.asFunctionObjId();
-          if (current_chunk && idx < current_chunk->getFunctionCount()) {
-            const auto *bf = current_chunk->getFunction(idx);
-            if (bf) {
-              std::string loc = bf->source_file.empty() ? "" : bf->source_file;
-              if (bf->source_line > 0) {
-                loc +=
-                    (loc.empty() ? "" : ":") + std::to_string(bf->source_line);
-              }
-              if (!loc.empty()) {
-                auto strRef = heap_.allocateString(loc);
-                return Value::makeStringId(strRef.id);
-              }
-            }
-          }
-        } else if (fn.isClosureId()) {
-          auto *closure = heap_.closure(fn.asClosureId());
-          if (closure && current_chunk) {
-            if (closure->function_index < current_chunk->getFunctionCount()) {
-              const auto *bf =
-                  current_chunk->getFunction(closure->function_index);
-              if (bf) {
-                std::string loc =
-                    bf->source_file.empty() ? "" : bf->source_file;
-                if (bf->source_line > 0) {
-                  loc += (loc.empty() ? "" : ":") +
-                         std::to_string(bf->source_line);
-                }
-                if (!loc.empty()) {
-                  auto strRef = heap_.allocateString(loc);
-                  return Value::makeStringId(strRef.id);
-                }
-              }
-            }
-          }
-        }
-        return Value::makeNull();
-      });
+      }
+    }
+    return Value::makeNull();
+  });
 
   // Create function prototype object for introspection
   {
@@ -2263,8 +2156,7 @@ void VM::registerDefaultHostFunctions() {
 
   // thread { closure } - Create and start a message-passing thread
   registerHostFunction("thread", 1, [this](const std::vector<Value> &args) {
-    if (args.empty() ||
-        (!args[0].isClosureId() && !args[0].isFunctionObjId())) {
+    if (args.empty() || (!args[0].isClosureId() && !args[0].isFunctionObjId())) {
       COMPILER_THROW("thread requires a closure argument");
     }
 
@@ -2302,107 +2194,100 @@ void VM::registerDefaultHostFunctions() {
   });
 
   // thread.send(thread, message) - Send message to thread
-  registerHostFunction(
-      "thread.send", 2, [this](const std::vector<Value> &args) {
-        if (args.size() < 2 || !args[0].isThreadId()) {
-          COMPILER_THROW("thread.send requires a thread object and message");
-        }
+  registerHostFunction("thread.send", 2, [this](const std::vector<Value> &args) {
+    if (args.size() < 2 || !args[0].isThreadId()) {
+      COMPILER_THROW("thread.send requires a thread object and message");
+    }
 
-        auto *threadObj = heap_.thread(args[0].asThreadId());
-        if (!threadObj) {
-          COMPILER_THROW("thread.send: invalid thread reference");
-        }
+    auto *threadObj = heap_.thread(args[0].asThreadId());
+    if (!threadObj) {
+      COMPILER_THROW("thread.send: invalid thread reference");
+    }
 
-        // Convert message Value to Thread::Message
-        Thread::Message msg;
-        if (args[1].isStringValId()) {
-          auto *str = heap_.string(args[1].asStringValId());
-          if (str) {
-            msg = *str;
-          } else {
-            COMPILER_THROW("thread.send: invalid string reference");
-          }
-        } else if (args[1].isInt()) {
-          msg = static_cast<int>(args[1].asInt());
-        } else if (args[1].isDouble() || args[1].isNumber()) {
-          msg = args[1].isDouble() ? args[1].asDouble()
-                                   : static_cast<double>(args[1].asInt());
-        } else {
-          COMPILER_THROW("thread.send: message must be string, int, or number");
-        }
+    // Convert message Value to Thread::Message
+    Thread::Message msg;
+    if (args[1].isStringValId()) {
+      auto *str = heap_.string(args[1].asStringValId());
+      if (str) {
+        msg = *str;
+      } else {
+        COMPILER_THROW("thread.send: invalid string reference");
+      }
+    } else if (args[1].isInt()) {
+      msg = static_cast<int>(args[1].asInt());
+    } else if (args[1].isDouble() || args[1].isNumber()) {
+      msg = args[1].isDouble() ? args[1].asDouble() : static_cast<double>(args[1].asInt());
+    } else {
+      COMPILER_THROW("thread.send: message must be string, int, or number");
+    }
 
-        threadObj->send(msg);
-        return Value::makeNull();
-      });
+    threadObj->send(msg);
+    return Value::makeNull();
+  });
 
   // thread.pause(thread) - Pause thread
-  registerHostFunction(
-      "thread.pause", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isThreadId()) {
-          COMPILER_THROW("thread.pause requires a thread argument");
-        }
+  registerHostFunction("thread.pause", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isThreadId()) {
+      COMPILER_THROW("thread.pause requires a thread argument");
+    }
 
-        auto *threadObj = heap_.thread(args[0].asThreadId());
-        if (!threadObj) {
-          COMPILER_THROW("thread.pause: invalid thread reference");
-        }
+    auto *threadObj = heap_.thread(args[0].asThreadId());
+    if (!threadObj) {
+      COMPILER_THROW("thread.pause: invalid thread reference");
+    }
 
-        threadObj->pause();
-        return Value::makeNull();
-      });
+    threadObj->pause();
+    return Value::makeNull();
+  });
 
   // thread.resume(thread) - Resume thread
-  registerHostFunction(
-      "thread.resume", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isThreadId()) {
-          COMPILER_THROW("thread.resume requires a thread argument");
-        }
+  registerHostFunction("thread.resume", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isThreadId()) {
+      COMPILER_THROW("thread.resume requires a thread argument");
+    }
 
-        auto *threadObj = heap_.thread(args[0].asThreadId());
-        if (!threadObj) {
-          COMPILER_THROW("thread.resume: invalid thread reference");
-        }
+    auto *threadObj = heap_.thread(args[0].asThreadId());
+    if (!threadObj) {
+      COMPILER_THROW("thread.resume: invalid thread reference");
+    }
 
-        threadObj->resume();
-        return Value::makeNull();
-      });
+    threadObj->resume();
+    return Value::makeNull();
+  });
 
   // thread.stop(thread) - Stop thread
-  registerHostFunction(
-      "thread.stop", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isThreadId()) {
-          COMPILER_THROW("thread.stop requires a thread argument");
-        }
+  registerHostFunction("thread.stop", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isThreadId()) {
+      COMPILER_THROW("thread.stop requires a thread argument");
+    }
 
-        auto *threadObj = heap_.thread(args[0].asThreadId());
-        if (!threadObj) {
-          COMPILER_THROW("thread.stop: invalid thread reference");
-        }
+    auto *threadObj = heap_.thread(args[0].asThreadId());
+    if (!threadObj) {
+      COMPILER_THROW("thread.stop: invalid thread reference");
+    }
 
-        threadObj->stop();
-        return Value::makeNull();
-      });
+    threadObj->stop();
+    return Value::makeNull();
+  });
 
   // thread.running(thread) -> bool - Check if thread is running
-  registerHostFunction(
-      "thread.running", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isThreadId()) {
-          COMPILER_THROW("thread.running requires a thread argument");
-        }
+  registerHostFunction("thread.running", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isThreadId()) {
+      COMPILER_THROW("thread.running requires a thread argument");
+    }
 
-        auto *threadObj = heap_.thread(args[0].asThreadId());
-        if (!threadObj) {
-          return Value::makeBool(false);
-        }
+    auto *threadObj = heap_.thread(args[0].asThreadId());
+    if (!threadObj) {
+      return Value::makeBool(false);
+    }
 
-        return Value::makeBool(threadObj->isRunning());
-      });
+    return Value::makeBool(threadObj->isRunning());
+  });
 
   // go(closure) - Spawn a scheduler goroutine (used by go expression and
   // async.go)
   registerHostFunction("go", 1, [this](const std::vector<Value> &args) {
-    if (args.empty() ||
-        (!args[0].isClosureId() && !args[0].isFunctionObjId())) {
+    if (args.empty() || (!args[0].isClosureId() && !args[0].isFunctionObjId())) {
       COMPILER_THROW("go requires a closure argument");
     }
     if (!scheduler_) {
@@ -2414,52 +2299,50 @@ void VM::registerDefaultHostFunctions() {
   });
 
   // thread.spawn(closure) - alias for thread(closure), used by ThreadExpression
-  registerHostFunction(
-      "thread.spawn", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() ||
-            (!args[0].isClosureId() && !args[0].isFunctionObjId())) {
-          COMPILER_THROW("thread.spawn requires a closure argument");
+  registerHostFunction("thread.spawn", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || (!args[0].isClosureId() && !args[0].isFunctionObjId())) {
+      COMPILER_THROW("thread.spawn requires a closure argument");
+    }
+    ::havel::info("[THREAD] thread.spawn called, closure={}",
+                  args[0].isClosureId() ? "closure" : "function");
+    auto threadObj = std::make_shared<Thread>();
+    auto closure = args[0];
+    auto handler = [this, closure](const Thread::Message &msg) {
+      ::havel::info("[THREAD] handler executing, msg type={}", msg.index());
+      try {
+        Value arg;
+        bool hasArg = false;
+        if (std::holds_alternative<std::string>(msg)) {
+          auto strRef = heap_.allocateString(std::get<std::string>(msg));
+          arg = Value::makeStringId(strRef.id);
+          hasArg = true;
+        } else if (std::holds_alternative<int>(msg)) {
+          arg = Value::makeInt(std::get<int>(msg));
+          hasArg = true;
+        } else if (std::holds_alternative<double>(msg)) {
+          arg = Value::makeDouble(std::get<double>(msg));
+          hasArg = true;
         }
-        ::havel::info("[THREAD] thread.spawn called, closure={}",
-                      args[0].isClosureId() ? "closure" : "function");
-        auto threadObj = std::make_shared<Thread>();
-        auto closure = args[0];
-        auto handler = [this, closure](const Thread::Message &msg) {
-          ::havel::info("[THREAD] handler executing, msg type={}", msg.index());
-          try {
-            Value arg;
-            bool hasArg = false;
-            if (std::holds_alternative<std::string>(msg)) {
-              auto strRef = heap_.allocateString(std::get<std::string>(msg));
-              arg = Value::makeStringId(strRef.id);
-              hasArg = true;
-            } else if (std::holds_alternative<int>(msg)) {
-              arg = Value::makeInt(std::get<int>(msg));
-              hasArg = true;
-            } else if (std::holds_alternative<double>(msg)) {
-              arg = Value::makeDouble(std::get<double>(msg));
-              hasArg = true;
-            }
-            if (hasArg) {
-              this->callFunction(closure, {arg});
-            } else {
-              this->callFunction(closure, {});
-            }
-            ::havel::info("[THREAD] closure returned");
-          } catch (const std::exception &e) {
-            ::havel::error("[thread] Exception: {}", e.what());
-          }
-        };
-        ::havel::info("[THREAD] calling threadObj->start()");
-        threadObj->start(std::move(handler));
-        ::havel::info("[THREAD] threadObj->start() returned");
-        ::havel::info("[THREAD] thread started, sending initial message");
-        threadObj->send("start");
-        ::havel::info("[THREAD] initial message sent");
-        auto threadRef = heap_.allocateThreadObj(threadObj);
-        thread_captured_closures_[threadRef.id] = registerCallback(closure);
-        return Value::makeThreadId(threadRef.id);
-      });
+        if (hasArg) {
+          this->callFunction(closure, {arg});
+        } else {
+          this->callFunction(closure, {});
+        }
+        ::havel::info("[THREAD] closure returned");
+      } catch (const std::exception &e) {
+        ::havel::error("[thread] Exception: {}", e.what());
+      }
+    };
+    ::havel::info("[THREAD] calling threadObj->start()");
+    threadObj->start(std::move(handler));
+    ::havel::info("[THREAD] threadObj->start() returned");
+    ::havel::info("[THREAD] thread started, sending initial message");
+    threadObj->send("start");
+    ::havel::info("[THREAD] initial message sent");
+    auto threadRef = heap_.allocateThreadObj(threadObj);
+    thread_captured_closures_[threadRef.id] = registerCallback(closure);
+    return Value::makeThreadId(threadRef.id);
+  });
 
   // interval(ms, closure) - Create repeating timer
   registerHostFunction("interval", 2, [this](const std::vector<Value> &args) {
@@ -2478,8 +2361,8 @@ void VM::registerDefaultHostFunctions() {
       // Timer thread: only ever push events. Never invoke VM callbacks
       // from here (timer thread != VM thread). If no queue, drop the tick.
       if (event_queue_) {
-        auto *payload = new TimerFirePayload(
-            TimerFirePayload::fromCallbackId(callbackId, *intervalIdPtr));
+        auto *payload =
+            new TimerFirePayload(TimerFirePayload::fromCallbackId(callbackId, *intervalIdPtr));
         event_queue_->push(Event(EventType::TIMER_FIRE, 0, payload));
       }
     };
@@ -2492,91 +2375,88 @@ void VM::registerDefaultHostFunctions() {
   });
 
   // interval.pause(interval) - Pause interval
-  registerHostFunction(
-      "interval.pause", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isIntervalId()) {
-          COMPILER_THROW("interval.pause requires an interval argument");
-        }
+  registerHostFunction("interval.pause", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isIntervalId()) {
+      COMPILER_THROW("interval.pause requires an interval argument");
+    }
 
-        auto *intervalObj = heap_.interval(args[0].asIntervalId());
-        if (!intervalObj) {
-          COMPILER_THROW("interval.pause: invalid interval reference");
-        }
+    auto *intervalObj = heap_.interval(args[0].asIntervalId());
+    if (!intervalObj) {
+      COMPILER_THROW("interval.pause: invalid interval reference");
+    }
 
-        intervalObj->pause();
-        return Value::makeNull();
-      });
+    intervalObj->pause();
+    return Value::makeNull();
+  });
 
   // interval.resume(interval) - Resume interval
-  registerHostFunction(
-      "interval.resume", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isIntervalId()) {
-          COMPILER_THROW("interval.resume requires an interval argument");
-        }
+  registerHostFunction("interval.resume", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isIntervalId()) {
+      COMPILER_THROW("interval.resume requires an interval argument");
+    }
 
-        auto *intervalObj = heap_.interval(args[0].asIntervalId());
-        if (!intervalObj) {
-          COMPILER_THROW("interval.resume: invalid interval reference");
-        }
+    auto *intervalObj = heap_.interval(args[0].asIntervalId());
+    if (!intervalObj) {
+      COMPILER_THROW("interval.resume: invalid interval reference");
+    }
 
-        intervalObj->resume();
-        return Value::makeNull();
-      });
+    intervalObj->resume();
+    return Value::makeNull();
+  });
 
   // interval.stop(interval) - Stop interval
-  registerHostFunction(
-      "interval.stop", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isIntervalId()) {
-          COMPILER_THROW("interval.stop requires an interval argument");
-        }
+  registerHostFunction("interval.stop", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isIntervalId()) {
+      COMPILER_THROW("interval.stop requires an interval argument");
+    }
 
-        auto *intervalObj = heap_.interval(args[0].asIntervalId());
-        if (!intervalObj) {
-          COMPILER_THROW("interval.stop: invalid interval reference");
-        }
+    auto *intervalObj = heap_.interval(args[0].asIntervalId());
+    if (!intervalObj) {
+      COMPILER_THROW("interval.stop: invalid interval reference");
+    }
 
-        auto it = interval_captured_closures_.find(args[0].asIntervalId());
-        if (it != interval_captured_closures_.end()) {
-          releaseCallback(it->second);
-          interval_captured_closures_.erase(it);
-        }
+    auto it = interval_captured_closures_.find(args[0].asIntervalId());
+    if (it != interval_captured_closures_.end()) {
+      releaseCallback(it->second);
+      interval_captured_closures_.erase(it);
+    }
 
-        intervalObj->stop();
-        return Value::makeNull();
-      });
+    intervalObj->stop();
+    return Value::makeNull();
+  });
 
   // interval.start(ms, closure) - alias for interval(ms, closure), used by
   // IntervalExpression
-  registerHostFunction(
-      "interval.start", 2, [this](const std::vector<Value> &args) {
-        if (args.size() < 2 || !args[0].isNumber()) {
-          COMPILER_THROW("interval.start requires milliseconds and closure");
-        }
-        if (!args[1].isClosureId() && !args[1].isFunctionObjId()) {
-          COMPILER_THROW("interval.start requires a closure argument");
-        }
-        int ms = toInt(args[0]);
-        auto closure = args[1];
-        // Close open upvalue cells now (creating frame still mapped):
-        // the timer fires long after the frame returned; an open cell
-        // would read recycled locals. Same discipline as spawnGoroutine.
-        if (closure.isClosureId()) closeOpenUpvaluesForSpawn(closure.asClosureId());
-        auto intervalIdPtr = std::make_shared<uint32_t>(0);
-        auto callback = [this, closure, intervalIdPtr]() {
-          // Timer thread: only ever push events. Never call the closure
-          // from here (timer thread != VM thread). If no queue, drop the tick.
-          if (event_queue_) {
-            auto *payload = new TimerFirePayload(
-                TimerFirePayload::fromClosure(closure, *intervalIdPtr));
-            event_queue_->push(Event(EventType::TIMER_FIRE, 0, payload));
-          }
-        };
-        auto intervalObj = std::make_shared<Interval>(ms, std::move(callback));
-        auto intervalRef = heap_.allocateIntervalObj(intervalObj);
-        *intervalIdPtr = intervalRef.id;
-        interval_captured_closures_[intervalRef.id] = registerCallback(closure);
-        return Value::makeIntervalId(intervalRef.id);
-      });
+  registerHostFunction("interval.start", 2, [this](const std::vector<Value> &args) {
+    if (args.size() < 2 || !args[0].isNumber()) {
+      COMPILER_THROW("interval.start requires milliseconds and closure");
+    }
+    if (!args[1].isClosureId() && !args[1].isFunctionObjId()) {
+      COMPILER_THROW("interval.start requires a closure argument");
+    }
+    int ms = toInt(args[0]);
+    auto closure = args[1];
+    // Close open upvalue cells now (creating frame still mapped):
+    // the timer fires long after the frame returned; an open cell
+    // would read recycled locals. Same discipline as spawnGoroutine.
+    if (closure.isClosureId())
+      closeOpenUpvaluesForSpawn(closure.asClosureId());
+    auto intervalIdPtr = std::make_shared<uint32_t>(0);
+    auto callback = [this, closure, intervalIdPtr]() {
+      // Timer thread: only ever push events. Never call the closure
+      // from here (timer thread != VM thread). If no queue, drop the tick.
+      if (event_queue_) {
+        auto *payload =
+            new TimerFirePayload(TimerFirePayload::fromClosure(closure, *intervalIdPtr));
+        event_queue_->push(Event(EventType::TIMER_FIRE, 0, payload));
+      }
+    };
+    auto intervalObj = std::make_shared<Interval>(ms, std::move(callback));
+    auto intervalRef = heap_.allocateIntervalObj(intervalObj);
+    *intervalIdPtr = intervalRef.id;
+    interval_captured_closures_[intervalRef.id] = registerCallback(closure);
+    return Value::makeIntervalId(intervalRef.id);
+  });
 
   // update(ms, closure) - Create scheduler-managed periodic goroutine
   registerHostFunction("update", 2, [this](const std::vector<Value> &args) {
@@ -2621,8 +2501,8 @@ void VM::registerDefaultHostFunctions() {
 
     auto callback = [this, callbackId = registerCallback(closure), timeoutIdPtr]() {
       if (event_queue_) {
-        auto *payload = new TimerFirePayload(
-            TimerFirePayload::fromCallbackId(callbackId, *timeoutIdPtr));
+        auto *payload =
+            new TimerFirePayload(TimerFirePayload::fromCallbackId(callbackId, *timeoutIdPtr));
         event_queue_->push(Event(EventType::TIMER_FIRE, 1, payload));
       } else {
         try {
@@ -2642,141 +2522,135 @@ void VM::registerDefaultHostFunctions() {
   });
 
   // timeout.cancel(timeout) - Cancel timeout
-  registerHostFunction(
-      "timeout.cancel", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isTimeoutId()) {
-          COMPILER_THROW("timeout.cancel requires a timeout argument");
-        }
+  registerHostFunction("timeout.cancel", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isTimeoutId()) {
+      COMPILER_THROW("timeout.cancel requires a timeout argument");
+    }
 
-        auto *timeoutObj = heap_.timeout(args[0].asTimeoutId());
-        if (!timeoutObj) {
-          COMPILER_THROW("timeout.cancel: invalid timeout reference");
-        }
+    auto *timeoutObj = heap_.timeout(args[0].asTimeoutId());
+    if (!timeoutObj) {
+      COMPILER_THROW("timeout.cancel: invalid timeout reference");
+    }
 
-        auto it = timeout_captured_closures_.find(args[0].asTimeoutId());
-        if (it != timeout_captured_closures_.end()) {
-          releaseCallback(it->second);
-          timeout_captured_closures_.erase(it);
-        }
+    auto it = timeout_captured_closures_.find(args[0].asTimeoutId());
+    if (it != timeout_captured_closures_.end()) {
+      releaseCallback(it->second);
+      timeout_captured_closures_.erase(it);
+    }
 
-        timeoutObj->cancel();
-        return Value::makeNull();
-      });
+    timeoutObj->cancel();
+    return Value::makeNull();
+  });
 
   // timeout.start(ms, closure) - alias for timeout(ms, closure), used by
   // TimeoutExpression
-  registerHostFunction(
-      "timeout.start", 2, [this](const std::vector<Value> &args) {
-        if (args.size() < 2 || !args[0].isNumber()) {
-          COMPILER_THROW("timeout.start requires milliseconds and closure");
-        }
-        if (!args[1].isClosureId() && !args[1].isFunctionObjId()) {
-          COMPILER_THROW("timeout.start requires a closure argument");
-        }
-        int ms = toInt(args[0]);
-        auto closure = args[1];
-        // Close open upvalue cells now (creating frame still mapped):
-        // the timer fires long after the frame returned; an open cell
-        // would read recycled locals (fn-param captures read as null).
-        // Same discipline as spawnGoroutine.
-        if (closure.isClosureId()) closeOpenUpvaluesForSpawn(closure.asClosureId());
-        auto timeoutIdPtr = std::make_shared<uint32_t>(0);
-        auto callback = [this, closure, timeoutIdPtr]() {
-          // Timer thread: only ever push events. Never call the closure
-          // from here (timer thread != VM thread). If no queue, drop the fire.
-          if (event_queue_) {
-            auto *payload = new TimerFirePayload(
-                TimerFirePayload::fromClosure(closure, *timeoutIdPtr));
-            event_queue_->push(Event(EventType::TIMER_FIRE, 1, payload));
-          }
-        };
-        auto timeoutObj = std::make_shared<Timeout>(ms, std::move(callback));
-        auto timeoutRef = heap_.allocateTimeoutObj(timeoutObj);
-        *timeoutIdPtr = timeoutRef.id;
-        timeout_captured_closures_[timeoutRef.id] = registerCallback(closure);
-        return Value::makeTimeoutId(timeoutRef.id);
-      });
+  registerHostFunction("timeout.start", 2, [this](const std::vector<Value> &args) {
+    if (args.size() < 2 || !args[0].isNumber()) {
+      COMPILER_THROW("timeout.start requires milliseconds and closure");
+    }
+    if (!args[1].isClosureId() && !args[1].isFunctionObjId()) {
+      COMPILER_THROW("timeout.start requires a closure argument");
+    }
+    int ms = toInt(args[0]);
+    auto closure = args[1];
+    // Close open upvalue cells now (creating frame still mapped):
+    // the timer fires long after the frame returned; an open cell
+    // would read recycled locals (fn-param captures read as null).
+    // Same discipline as spawnGoroutine.
+    if (closure.isClosureId())
+      closeOpenUpvaluesForSpawn(closure.asClosureId());
+    auto timeoutIdPtr = std::make_shared<uint32_t>(0);
+    auto callback = [this, closure, timeoutIdPtr]() {
+      // Timer thread: only ever push events. Never call the closure
+      // from here (timer thread != VM thread). If no queue, drop the fire.
+      if (event_queue_) {
+        auto *payload = new TimerFirePayload(TimerFirePayload::fromClosure(closure, *timeoutIdPtr));
+        event_queue_->push(Event(EventType::TIMER_FIRE, 1, payload));
+      }
+    };
+    auto timeoutObj = std::make_shared<Timeout>(ms, std::move(callback));
+    auto timeoutRef = heap_.allocateTimeoutObj(timeoutObj);
+    *timeoutIdPtr = timeoutRef.id;
+    timeout_captured_closures_[timeoutRef.id] = registerCallback(closure);
+    return Value::makeTimeoutId(timeoutRef.id);
+  });
 
   // WaitGroup host functions
   // waitgroup.add(wg, n) - Increment waitgroup counter
-  registerHostFunction(
-      "waitgroup.add", 2, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isWaitGroupId()) {
-          COMPILER_THROW("waitgroup.add requires a waitgroup argument");
-        }
-        int64_t n = (args.size() > 1 && args[1].isInt()) ? args[1].asInt() : 1;
-        auto *wg = heap_.waitgroup(args[0].asWaitGroupId());
-        if (wg) {
-          wg->counter.fetch_add(n);
-        }
-        return Value::makeNull();
-      });
+  registerHostFunction("waitgroup.add", 2, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isWaitGroupId()) {
+      COMPILER_THROW("waitgroup.add requires a waitgroup argument");
+    }
+    int64_t n = (args.size() > 1 && args[1].isInt()) ? args[1].asInt() : 1;
+    auto *wg = heap_.waitgroup(args[0].asWaitGroupId());
+    if (wg) {
+      wg->counter.fetch_add(n);
+    }
+    return Value::makeNull();
+  });
 
   // waitgroup.done(wg) - Decrement waitgroup counter
-  registerHostFunction(
-      "waitgroup.done", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isWaitGroupId()) {
-          COMPILER_THROW("waitgroup.done requires a waitgroup argument");
-        }
-        uint32_t wg_id = args[0].asWaitGroupId();
-        auto *wg = heap_.waitgroup(wg_id);
-        if (wg) {
-          int64_t prev = wg->counter.fetch_sub(1);
-          if (prev <= 1) {
-            std::lock_guard<std::mutex> lock(wg->mutex);
-            wg->cv.notify_all();
-            // Unpark any goroutine waiting on this waitgroup
-            if (scheduler_) {
-              auto *g = scheduler_->findGoroutineByWaitTarget(
-                  Scheduler::AwaitableType::EXTERNAL, wg_id);
-              if (g) {
-                g->wait_handle.resume_value = Value::makeNull();
-                scheduler_->unpark(g);
-              }
-            }
+  registerHostFunction("waitgroup.done", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isWaitGroupId()) {
+      COMPILER_THROW("waitgroup.done requires a waitgroup argument");
+    }
+    uint32_t wg_id = args[0].asWaitGroupId();
+    auto *wg = heap_.waitgroup(wg_id);
+    if (wg) {
+      int64_t prev = wg->counter.fetch_sub(1);
+      if (prev <= 1) {
+        std::lock_guard<std::mutex> lock(wg->mutex);
+        wg->cv.notify_all();
+        // Unpark any goroutine waiting on this waitgroup
+        if (scheduler_) {
+          auto *g =
+              scheduler_->findGoroutineByWaitTarget(Scheduler::AwaitableType::EXTERNAL, wg_id);
+          if (g) {
+            g->wait_handle.resume_value = Value::makeNull();
+            scheduler_->unpark(g);
           }
         }
-        return Value::makeNull();
-      });
+      }
+    }
+    return Value::makeNull();
+  });
 
   // waitgroup.wait(wg) - Block until counter reaches 0
-  registerHostFunction(
-      "waitgroup.wait", 1, [this](const std::vector<Value> &args) {
-        if (args.empty() || !args[0].isWaitGroupId()) {
-          COMPILER_THROW("waitgroup.wait requires a waitgroup argument");
+  registerHostFunction("waitgroup.wait", 1, [this](const std::vector<Value> &args) {
+    if (args.empty() || !args[0].isWaitGroupId()) {
+      COMPILER_THROW("waitgroup.wait requires a waitgroup argument");
+    }
+    auto *wg = heap_.waitgroup(args[0].asWaitGroupId());
+    if (wg && wg->counter.load() > 0) {
+      if (scheduler_ && current_executing_fiber_) {
+        // Suspend instead of blocking: cv.wait would hold the single VM
+        // thread hostage while the workers that must call done() need
+        // that same thread to run (parallelMap's closer goroutine).
+        // waitgroup.done (or WAITGROUP_DONE) unparks via the EXTERNAL
+        // wait target.
+        auto *g = scheduler_->current();
+        if (g) {
+          std::lock_guard<std::mutex> wm(g->wait_handle_mutex_);
+          g->wait_handle.type = Scheduler::AwaitableType::EXTERNAL;
+          g->wait_handle.target_id = args[0].asWaitGroupId();
         }
-        auto *wg = heap_.waitgroup(args[0].asWaitGroupId());
-        if (wg && wg->counter.load() > 0) {
-          if (scheduler_ && current_executing_fiber_) {
-            // Suspend instead of blocking: cv.wait would hold the single VM
-            // thread hostage while the workers that must call done() need
-            // that same thread to run (parallelMap's closer goroutine).
-            // waitgroup.done (or WAITGROUP_DONE) unparks via the EXTERNAL
-            // wait target.
-            auto *g = scheduler_->current();
-            if (g) {
-              std::lock_guard<std::mutex> wm(g->wait_handle_mutex_);
-              g->wait_handle.type = Scheduler::AwaitableType::EXTERNAL;
-              g->wait_handle.target_id = args[0].asWaitGroupId();
-            }
-            // AWAIT, not THREAD_JOIN: a THREAD_JOIN suspension registers
-            // the fiber in thread_wait_map_ keyed by the wg id, which
-            // collides with channel ids - resumeChannelWait(channel_id)
-            // then woke the waiter spuriously (parallelMap's closer closed
-            // the results channel before the last workers sent). The
-            // EXTERNAL wait_handle + waitgroup.done's unpark is the resume
-            // path; nothing else should wake it.
-            requestSuspension(
-                static_cast<uint8_t>(SuspensionReason::AWAIT),
-                reinterpret_cast<void *>(static_cast<uintptr_t>(
-                    args[0].asWaitGroupId())));
-          } else {
-            std::unique_lock<std::mutex> lock(wg->mutex);
-            wg->cv.wait(lock, [&wg]() { return wg->counter.load() <= 0; });
-          }
-        }
-        return Value::makeNull();
-      });
+        // AWAIT, not THREAD_JOIN: a THREAD_JOIN suspension registers
+        // the fiber in thread_wait_map_ keyed by the wg id, which
+        // collides with channel ids - resumeChannelWait(channel_id)
+        // then woke the waiter spuriously (parallelMap's closer closed
+        // the results channel before the last workers sent). The
+        // EXTERNAL wait_handle + waitgroup.done's unpark is the resume
+        // path; nothing else should wake it.
+        requestSuspension(
+            static_cast<uint8_t>(SuspensionReason::AWAIT),
+            reinterpret_cast<void *>(static_cast<uintptr_t>(args[0].asWaitGroupId())));
+      } else {
+        std::unique_lock<std::mutex> lock(wg->mutex);
+        wg->cv.wait(lock, [&wg]() { return wg->counter.load() <= 0; });
+      }
+    }
+    return Value::makeNull();
+  });
 
   // GC control
   // "system.gc" is called via method dispatch (system.gc()) which prepends
@@ -2796,14 +2670,12 @@ void VM::registerDefaultHostFunctions() {
     const auto object_ref = createHostObject();
     setHostObjectField(object_ref, "heapSize",
                        Value::makeInt(static_cast<int64_t>(stats.heap_size)));
-    setHostObjectField(
-        object_ref, "objectCount",
-        Value::makeInt(static_cast<int64_t>(stats.object_count)));
+    setHostObjectField(object_ref, "objectCount",
+                       Value::makeInt(static_cast<int64_t>(stats.object_count)));
     setHostObjectField(object_ref, "collections",
                        Value::makeInt(static_cast<int64_t>(stats.collections)));
-    setHostObjectField(
-        object_ref, "lastPauseNs",
-        Value::makeInt(static_cast<int64_t>(stats.last_pause_ns)));
+    setHostObjectField(object_ref, "lastPauseNs",
+                       Value::makeInt(static_cast<int64_t>(stats.last_pause_ns)));
     return Value::makeObjectId(object_ref.id);
   });
   registerHostFunction("system_gcStats", 0, [this](const std::vector<Value> &) {
@@ -2811,140 +2683,129 @@ void VM::registerDefaultHostFunctions() {
     const auto object_ref = createHostObject();
     setHostObjectField(object_ref, "heapSize",
                        Value::makeInt(static_cast<int64_t>(stats.heap_size)));
-    setHostObjectField(
-        object_ref, "objectCount",
-        Value::makeInt(static_cast<int64_t>(stats.object_count)));
+    setHostObjectField(object_ref, "objectCount",
+                       Value::makeInt(static_cast<int64_t>(stats.object_count)));
     setHostObjectField(object_ref, "collections",
                        Value::makeInt(static_cast<int64_t>(stats.collections)));
-    setHostObjectField(
-        object_ref, "lastPauseNs",
-        Value::makeInt(static_cast<int64_t>(stats.last_pause_ns)));
+    setHostObjectField(object_ref, "lastPauseNs",
+                       Value::makeInt(static_cast<int64_t>(stats.last_pause_ns)));
     return Value::makeObjectId(object_ref.id);
   });
 
   // waitForGoroutines() - block until all goroutines complete
-  registerHostFunction(
-      "waitForGoroutines", 0, [this](const std::vector<Value> &) {
-        if (scheduler_) {
-          // Run the goroutine scheduler until all goroutines complete
-          while (true) {
-            if (exit_requested_.load())
-              break;
+  registerHostFunction("waitForGoroutines", 0, [this](const std::vector<Value> &) {
+    if (scheduler_) {
+      // Run the goroutine scheduler until all goroutines complete
+      while (true) {
+        if (exit_requested_.load())
+          break;
 
-            // Process events
-            if (event_queue_) {
-              event_queue_->processAll();
-            }
-
-            // Drain deferred callbacks
-            scheduler_->drainDeferredCallbacks(FiberPriority::NORMAL);
-
-            // Wake sleeping goroutines
-            scheduler_->wakeSleepingGoroutines();
-
-            auto *g = scheduler_->pickNext();
-            if (!g) {
-              size_t sc = scheduler_->suspendedCount();
-              if (sc == 0)
-                break; // No runnable or suspended goroutines
-
-              // Check if any sleeping goroutine has a deadline
-              auto deadline = scheduler_->nextSleepDeadline();
-              if (!deadline)
-                break;
-
-              auto now = std::chrono::steady_clock::now();
-              if (*deadline <= now)
-                continue;
-
-              auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            *deadline - now)
-                            .count();
-              auto sleepMs = std::min(ms, 100L);
-              std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
-              continue;
-            }
-
-            scheduler_->setCurrent(g);
-
-            if (g->state == compiler::Scheduler::GoroutineState::Created) {
-              auto result = startGoroutineCall(g->callable, g->locals);
-              if (result == VM::GoroutineCallResult::Failed ||
-                  result == VM::GoroutineCallResult::JITExecuted) {
-                g->state = compiler::Scheduler::GoroutineState::Done;
-                continue;
-              }
-              g->state = compiler::Scheduler::GoroutineState::Runnable;
-            }
-
-            {
-              current_executing_fiber_ = g->fiber;
-              runDispatchLoopPublic(0);
-              current_executing_fiber_ = nullptr;
-            }
-
-            // Check suspension
-            uint8_t lastReason = getLastSuspensionReason();
-            void *lastContext = getLastSuspensionContext();
-            if (lastReason != 0) {
-              clearLastSuspension();
-              if (g->fiber)
-                saveFiberStatePublic(g->fiber);
-              auto schedReason =
-                  static_cast<compiler::Scheduler::SuspensionReason>(
-                      lastReason);
-              g->state = compiler::Scheduler::GoroutineState::Suspended;
-              g->suspension_reason = schedReason;
-              if (g->fiber) {
-                g->fiber->state = compiler::FiberState::SUSPENDED;
-                g->fiber->suspended_reason =
-                    static_cast<compiler::SuspensionReason>(lastReason);
-              }
-              if (static_cast<compiler::SuspensionReason>(lastReason) ==
-                  compiler::SuspensionReason::SLEEP) {
-                auto ms = reinterpret_cast<intptr_t>(lastContext);
-                g->wait_handle.type = compiler::Scheduler::AwaitableType::SLEEP;
-                g->wait_handle.deadline = std::chrono::steady_clock::now() +
-                                          std::chrono::milliseconds(ms);
-              }
-              if (scheduler_->current() == g)
-                scheduler_->clearCurrent();
-            } else if (g->update_interval_ms > 0) {
-              scheduler_->clearCurrent();
-              g->ip = 0;
-              g->stack.clear();
-              g->locals.clear();
-              auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::milliseconds(g->update_interval_ms);
-              {
-                std::lock_guard wlock(g->wait_handle_mutex_);
-                g->wait_handle.type = compiler::Scheduler::AwaitableType::SLEEP;
-                g->wait_handle.deadline = deadline;
-              }
-              g->state = compiler::Scheduler::GoroutineState::Suspended;
-              g->suspension_reason.store(
-                  compiler::Scheduler::SuspensionReason::SleepWait,
-                  std::memory_order_release);
-            } else if (g->persistent) {
-              g->state = compiler::Scheduler::GoroutineState::Suspended;
-              g->suspension_reason =
-                  compiler::Scheduler::SuspensionReason::HotkeyWait;
-              if (g->fiber) {
-                g->fiber->state = compiler::FiberState::SUSPENDED;
-                g->fiber->suspended_reason =
-                    compiler::SuspensionReason::HOTKEY_WAIT;
-              }
-              if (scheduler_->current() == g)
-                scheduler_->clearCurrent();
-            } else {
-              g->state = compiler::Scheduler::GoroutineState::Done;
-              if (g->fiber)
-                g->fiber->state = compiler::FiberState::DONE;
-            }
-          }
+        // Process events
+        if (event_queue_) {
+          event_queue_->processAll();
         }
-        return Value::makeNull();
-      });
+
+        // Drain deferred callbacks
+        scheduler_->drainDeferredCallbacks(FiberPriority::NORMAL);
+
+        // Wake sleeping goroutines
+        scheduler_->wakeSleepingGoroutines();
+
+        auto *g = scheduler_->pickNext();
+        if (!g) {
+          size_t sc = scheduler_->suspendedCount();
+          if (sc == 0)
+            break; // No runnable or suspended goroutines
+
+          // Check if any sleeping goroutine has a deadline
+          auto deadline = scheduler_->nextSleepDeadline();
+          if (!deadline)
+            break;
+
+          auto now = std::chrono::steady_clock::now();
+          if (*deadline <= now)
+            continue;
+
+          auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now).count();
+          auto sleepMs = std::min(ms, 100L);
+          std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+          continue;
+        }
+
+        scheduler_->setCurrent(g);
+
+        if (g->state == compiler::Scheduler::GoroutineState::Created) {
+          auto result = startGoroutineCall(g->callable, g->locals);
+          if (result == VM::GoroutineCallResult::Failed ||
+              result == VM::GoroutineCallResult::JITExecuted) {
+            g->state = compiler::Scheduler::GoroutineState::Done;
+            continue;
+          }
+          g->state = compiler::Scheduler::GoroutineState::Runnable;
+        }
+
+        {
+          current_executing_fiber_ = g->fiber;
+          runDispatchLoopPublic(0);
+          current_executing_fiber_ = nullptr;
+        }
+
+        // Check suspension
+        uint8_t lastReason = getLastSuspensionReason();
+        void *lastContext = getLastSuspensionContext();
+        if (lastReason != 0) {
+          clearLastSuspension();
+          if (g->fiber)
+            saveFiberStatePublic(g->fiber);
+          auto schedReason = static_cast<compiler::Scheduler::SuspensionReason>(lastReason);
+          g->state = compiler::Scheduler::GoroutineState::Suspended;
+          g->suspension_reason = schedReason;
+          if (g->fiber) {
+            g->fiber->state = compiler::FiberState::SUSPENDED;
+            g->fiber->suspended_reason = static_cast<compiler::SuspensionReason>(lastReason);
+          }
+          if (static_cast<compiler::SuspensionReason>(lastReason) ==
+              compiler::SuspensionReason::SLEEP) {
+            auto ms = reinterpret_cast<intptr_t>(lastContext);
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::SLEEP;
+            g->wait_handle.deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+          }
+          if (scheduler_->current() == g)
+            scheduler_->clearCurrent();
+        } else if (g->update_interval_ms > 0) {
+          scheduler_->clearCurrent();
+          g->ip = 0;
+          g->stack.clear();
+          g->locals.clear();
+          auto deadline =
+              std::chrono::steady_clock::now() + std::chrono::milliseconds(g->update_interval_ms);
+          {
+            std::lock_guard wlock(g->wait_handle_mutex_);
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::SLEEP;
+            g->wait_handle.deadline = deadline;
+          }
+          g->state = compiler::Scheduler::GoroutineState::Suspended;
+          g->suspension_reason.store(compiler::Scheduler::SuspensionReason::SleepWait,
+                                     std::memory_order_release);
+        } else if (g->persistent) {
+          g->state = compiler::Scheduler::GoroutineState::Suspended;
+          g->suspension_reason = compiler::Scheduler::SuspensionReason::HotkeyWait;
+          if (g->fiber) {
+            g->fiber->state = compiler::FiberState::SUSPENDED;
+            g->fiber->suspended_reason = compiler::SuspensionReason::HOTKEY_WAIT;
+          }
+          if (scheduler_->current() == g)
+            scheduler_->clearCurrent();
+        } else {
+          g->state = compiler::Scheduler::GoroutineState::Done;
+          if (g->fiber)
+            g->fiber->state = compiler::FiberState::DONE;
+        }
+      }
+    }
+    return Value::makeNull();
+  });
 
   // load(path) - execute a script file in the current VM session
   // Merges all definitions (globals, functions, classes, etc.) into caller's
@@ -2966,8 +2827,7 @@ void VM::registerDefaultHostFunctions() {
     if (!current_chunk)
       COMPILER_THROW("prot.register requires active chunk");
 
-    const std::string &protName =
-        current_chunk->getString(args[0].asStringValId());
+    const std::string &protName = current_chunk->getString(args[0].asStringValId());
     std::unordered_set<std::string> methods;
     for (size_t i = 1; i < args.size(); i++) {
       if (args[i].isStringValId()) {
@@ -3003,8 +2863,7 @@ void VM::registerDefaultHostFunctions() {
       }
     }
     if (protName.empty()) {
-      COMPILER_THROW(
-          "prot.impl: first arg must be protocol name string or object");
+      COMPILER_THROW("prot.impl: first arg must be protocol name string or object");
     }
 
     std::string typeName;
@@ -3020,8 +2879,7 @@ void VM::registerDefaultHostFunctions() {
       }
     }
     if (typeName.empty()) {
-      COMPILER_THROW(
-          "prot.impl: second arg must be type name string or object");
+      COMPILER_THROW("prot.impl: second arg must be type name string or object");
     }
 
     registerProtocolImpl(protName, typeName);
@@ -3051,10 +2909,8 @@ void VM::registerDefaultHostFunctions() {
 
   registerHostFunction("struct.method", [this](const std::vector<Value> &args) {
     if (args.size() != 3 || !args[1].isStringValId() ||
-        (!args[2].isFunctionObjId() && !args[2].isClosureId() &&
-         !args[2].isHostFuncId())) {
-      COMPILER_THROW(
-          "struct.method expects (structType, methodNameString, callableObj)");
+        (!args[2].isFunctionObjId() && !args[2].isClosureId() && !args[2].isHostFuncId())) {
+      COMPILER_THROW("struct.method expects (structType, methodNameString, callableObj)");
     }
     if (!current_chunk)
       COMPILER_THROW("struct.method requires active chunk");
@@ -3063,14 +2919,12 @@ void VM::registerDefaultHostFunctions() {
     if (!structObj)
       return Value::makeNull();
 
-    const std::string &method_name =
-        current_chunk->getString(args[1].asStringValId());
+    const std::string &method_name = current_chunk->getString(args[1].asStringValId());
     structObj->set(method_name, args[2]);
 
     auto nameVal = structObj->get("__name");
     if (nameVal && nameVal->isStringValId()) {
-      const std::string &structName =
-          current_chunk->getString(nameVal->asStringValId());
+      const std::string &structName = current_chunk->getString(nameVal->asStringValId());
       setGlobal(structName + "." + method_name, args[2]);
     }
 
@@ -3168,12 +3022,10 @@ void VM::registerDefaultHostFunctions() {
         defaultsArr = heap_.array(defaultsVal->asArrayId());
       }
       for (size_t i = 0; i < fields->size(); ++i) {
-        std::string fieldName =
-            current_chunk->getString((*fields)[i].asStringValId());
+        std::string fieldName = current_chunk->getString((*fields)[i].asStringValId());
         if (i < provided) {
           instance->set(fieldName, args[i + 1 + offset]);
-        } else if (defaultsArr && i < defaultsArr->size() &&
-                   !(*defaultsArr)[i].isNull()) {
+        } else if (defaultsArr && i < defaultsArr->size() && !(*defaultsArr)[i].isNull()) {
           instance->set(fieldName, (*defaultsArr)[i]);
         } else {
           instance->set(fieldName, Value::makeNull());
@@ -3199,8 +3051,7 @@ void VM::registerDefaultHostFunctions() {
       COMPILER_THROW("struct.get second arg must be string");
 
     auto *instance = heap_.object(args[offset].asObjectId());
-    std::string fieldName =
-        current_chunk->getString(args[offset + 1].asStringValId());
+    std::string fieldName = current_chunk->getString(args[offset + 1].asStringValId());
     auto *val = instance->get(fieldName);
     return val ? *val : Value::makeNull();
   });
@@ -3219,8 +3070,7 @@ void VM::registerDefaultHostFunctions() {
       COMPILER_THROW("struct.set second arg must be string");
 
     auto *instance = heap_.object(args[offset].asObjectId());
-    std::string fieldName =
-        current_chunk->getString(args[offset + 1].asStringValId());
+    std::string fieldName = current_chunk->getString(args[offset + 1].asStringValId());
     instance->set(fieldName, args[offset + 2]);
     return Value::makeNull();
   });
@@ -3234,8 +3084,7 @@ void VM::registerDefaultHostFunctions() {
     if (args.size() - offset < 2)
       COMPILER_THROW("enum.define requires name and variants");
 
-    const std::string &enumName =
-        current_chunk->getString(args[offset].asStringValId());
+    const std::string &enumName = current_chunk->getString(args[offset].asStringValId());
 
     auto *variantsArr = heap_.array(args[offset + 1].asArrayId());
     if (!variantsArr)
@@ -3243,19 +3092,16 @@ void VM::registerDefaultHostFunctions() {
 
     std::vector<std::string> variantNames;
     for (size_t i = 0; i < variantsArr->size(); ++i) {
-      variantNames.push_back(
-          current_chunk->getString((*variantsArr)[i].asStringValId()));
+      variantNames.push_back(current_chunk->getString((*variantsArr)[i].asStringValId()));
     }
 
     uint32_t typeId = heap_.registerEnumType(enumName, variantNames);
 
     auto enumObj = heap_.allocateObject();
     auto *enumObjPtr = heap_.object(enumObj.id);
-    enumObjPtr->set("__name",
-                    Value::makeStringValId(args[offset].asStringValId()));
+    enumObjPtr->set("__name", Value::makeStringValId(args[offset].asStringValId()));
     enumObjPtr->set("__is_enum", Value::makeBool(true));
-    enumObjPtr->set("__enum_type_id",
-                    Value::makeInt(static_cast<int64_t>(typeId)));
+    enumObjPtr->set("__enum_type_id", Value::makeInt(static_cast<int64_t>(typeId)));
 
     for (uint32_t tag = 0; tag < variantNames.size(); ++tag) {
       const std::string &variantName = variantNames[tag];
@@ -3263,33 +3109,29 @@ void VM::registerDefaultHostFunctions() {
       uint32_t capturedTypeId = typeId;
       std::string fullName = enumName + "." + variantName;
 
-      bool hasPayload =
-          (args.size() - offset > 2 && args[offset + 2].isArrayId())
-              ? (heap_.array(args[offset + 2].asArrayId())->size() > tag &&
-                 (*heap_.array(args[offset + 2].asArrayId()))[tag].asInt() > 0)
-              : false;
+      bool hasPayload = (args.size() - offset > 2 && args[offset + 2].isArrayId())
+                            ? (heap_.array(args[offset + 2].asArrayId())->size() > tag &&
+                               (*heap_.array(args[offset + 2].asArrayId()))[tag].asInt() > 0)
+                            : false;
 
       if (hasPayload) {
-        registerHostFunction(
-            fullName, 1,
-            [this, capturedTypeId, capturedTag](const std::vector<Value> &a) {
-              EnumRef ref = heap_.allocateEnum(capturedTypeId, capturedTag, 1);
-              if (!a.empty()) {
-                auto it = heap_.enums_.find(ref.id);
-                if (it != heap_.enums_.end() && !it->second.second.empty())
-                  it->second.second[0] = a[0];
-              }
-              return Value::makeEnumId(ref.id, capturedTypeId);
-            });
+        registerHostFunction(fullName, 1,
+                             [this, capturedTypeId, capturedTag](const std::vector<Value> &a) {
+                               EnumRef ref = heap_.allocateEnum(capturedTypeId, capturedTag, 1);
+                               if (!a.empty()) {
+                                 auto it = heap_.enums_.find(ref.id);
+                                 if (it != heap_.enums_.end() && !it->second.second.empty())
+                                   it->second.second[0] = a[0];
+                               }
+                               return Value::makeEnumId(ref.id, capturedTypeId);
+                             });
       } else {
         Value singleton = [&]() -> Value {
           EnumRef ref = heap_.allocateEnum(capturedTypeId, capturedTag, 0);
           return Value::makeEnumId(ref.id, capturedTypeId);
         }();
-        registerHostFunction(fullName, 0,
-                             [singleton](const std::vector<Value> &) -> Value {
-                               return singleton;
-                             });
+        registerHostFunction(
+            fullName, 0, [singleton](const std::vector<Value> &) -> Value { return singleton; });
         enumObjPtr->set(variantName, singleton);
         continue;
       }
@@ -3318,13 +3160,11 @@ void VM::registerDefaultHostFunctions() {
     size_t arg_idx = 2;
     // Check for parent class
     if (args.size() > arg_idx &&
-        (args[arg_idx].isObjectId() || args[arg_idx].isStringValId() ||
-         args[arg_idx].isNull())) {
+        (args[arg_idx].isObjectId() || args[arg_idx].isStringValId() || args[arg_idx].isNull())) {
       if (args[arg_idx].isObjectId()) {
         proto->set("__parent", args[arg_idx]);
       } else if (args[arg_idx].isStringValId()) {
-        const auto &parentName =
-            current_chunk->getString(args[arg_idx].asStringValId());
+        const auto &parentName = current_chunk->getString(args[arg_idx].asStringValId());
         auto parentIt = globals.find(parentName);
         if (parentIt == globals.end() || !parentIt->second.isObjectId()) {
           COMPILER_THROW("Unknown or invalid parent class: " + parentName);
@@ -3346,8 +3186,7 @@ void VM::registerDefaultHostFunctions() {
     }
 
     proto->set("new", Value::makeHostFuncId(getHostFunctionIndex("class.new")));
-    proto->set("method",
-               Value::makeHostFuncId(getHostFunctionIndex("class.method")));
+    proto->set("method", Value::makeHostFuncId(getHostFunctionIndex("class.method")));
 
     // Register in persistent class registry so class is findable even if globals map changes
     const std::string &className = current_chunk->getString(args[0].asStringValId());
@@ -3385,8 +3224,7 @@ void VM::registerDefaultHostFunctions() {
         ctor_offset = 1;
       }
     } else {
-      COMPILER_THROW(
-          "class.new: first argument must be class name or prototype object");
+      COMPILER_THROW("class.new: first argument must be class name or prototype object");
     }
 
     if (!protoVal.isObjectId()) {
@@ -3461,8 +3299,7 @@ void VM::registerDefaultHostFunctions() {
         auto *fields = heap_.array(fieldsVal->asArrayId());
         const size_t provided = args.size() - ctor_offset;
         for (size_t i = 0; i < provided && i < fields->size(); ++i) {
-          std::string fieldName =
-              current_chunk->getString((*fields)[i].asStringValId());
+          std::string fieldName = current_chunk->getString((*fields)[i].asStringValId());
           instance->set(fieldName, args[i + ctor_offset]);
         }
       }
@@ -3473,10 +3310,8 @@ void VM::registerDefaultHostFunctions() {
 
   registerHostFunction("class.method", [this](const std::vector<Value> &args) {
     if (args.size() != 3 || !args[1].isStringValId() ||
-        (!args[2].isFunctionObjId() && !args[2].isClosureId() &&
-         !args[2].isHostFuncId())) {
-      COMPILER_THROW(
-          "class.method expects (classType, methodNameString, callableObj)");
+        (!args[2].isFunctionObjId() && !args[2].isClosureId() && !args[2].isHostFuncId())) {
+      COMPILER_THROW("class.method expects (classType, methodNameString, callableObj)");
     }
     if (!current_chunk)
       COMPILER_THROW("class.method requires active chunk");
@@ -3485,8 +3320,7 @@ void VM::registerDefaultHostFunctions() {
     if (!classObj)
       return Value::makeNull();
 
-    const std::string &method_name =
-        current_chunk->getString(args[1].asStringValId());
+    const std::string &method_name = current_chunk->getString(args[1].asStringValId());
 
     // Overloading/Arity dispatch logic
     uint32_t classObjId = args[0].asObjectId();
@@ -3497,8 +3331,8 @@ void VM::registerDefaultHostFunctions() {
     // that name, add the existing one to the candidates first
     if (candidates.empty()) {
       auto *existing = classObj->get(method_name);
-      if (existing && (existing->isFunctionObjId() || existing->isClosureId() ||
-                       existing->isHostFuncId())) {
+      if (existing &&
+          (existing->isFunctionObjId() || existing->isClosureId() || existing->isHostFuncId())) {
         candidates.push_back(*existing);
       }
     }
@@ -3511,52 +3345,49 @@ void VM::registerDefaultHostFunctions() {
 
     if (candidates.size() > 1) {
       // Create dispatcher host function name
-      std::string dispatcher_name =
-          "_overload_" + std::to_string(classObjId) + "_" + method_name;
+      std::string dispatcher_name = "_overload_" + std::to_string(classObjId) + "_" + method_name;
 
       // Register dynamic host function (updates if already exists)
-      registerHostFunction(
-          dispatcher_name,
-          [this, key](const std::vector<Value> &dispatcher_args) -> Value {
-            auto candIt = overloaded_methods_.find(key);
-            if (candIt == overloaded_methods_.end())
-              return Value::makeNull();
-            const auto &cands = candIt->second;
+      registerHostFunction(dispatcher_name,
+                           [this, key](const std::vector<Value> &dispatcher_args) -> Value {
+                             auto candIt = overloaded_methods_.find(key);
+                             if (candIt == overloaded_methods_.end())
+                               return Value::makeNull();
+                             const auto &cands = candIt->second;
 
-            Value best_cand = Value::makeNull();
-            for (const auto &cand : cands) {
-              uint32_t param_count = 0;
-              if (cand.isFunctionObjId()) {
-                uint32_t idx = cand.asFunctionObjId();
-                if (current_chunk && idx < current_chunk->getFunctionCount()) {
-                  if (auto *bf = current_chunk->getFunction(idx)) {
-                    param_count = bf->param_count;
-                  }
-                }
-              } else if (cand.isClosureId()) {
-                if (auto *closure = heap_.closure(cand.asClosureId())) {
-                  uint32_t idx = closure->function_index;
-                  if (current_chunk &&
-                      idx < current_chunk->getFunctionCount()) {
-                    if (auto *bf = current_chunk->getFunction(idx)) {
-                      param_count = bf->param_count;
-                    }
-                  }
-                }
-              }
-              if (param_count == dispatcher_args.size()) {
-                best_cand = cand;
-                break;
-              }
-            }
-            if (best_cand.isNull() && !cands.empty()) {
-              best_cand = cands.back();
-            }
-            if (!best_cand.isNull()) {
-              return this->callFunction(best_cand, dispatcher_args);
-            }
-            return Value::makeNull();
-          });
+                             Value best_cand = Value::makeNull();
+                             for (const auto &cand : cands) {
+                               uint32_t param_count = 0;
+                               if (cand.isFunctionObjId()) {
+                                 uint32_t idx = cand.asFunctionObjId();
+                                 if (current_chunk && idx < current_chunk->getFunctionCount()) {
+                                   if (auto *bf = current_chunk->getFunction(idx)) {
+                                     param_count = bf->param_count;
+                                   }
+                                 }
+                               } else if (cand.isClosureId()) {
+                                 if (auto *closure = heap_.closure(cand.asClosureId())) {
+                                   uint32_t idx = closure->function_index;
+                                   if (current_chunk && idx < current_chunk->getFunctionCount()) {
+                                     if (auto *bf = current_chunk->getFunction(idx)) {
+                                       param_count = bf->param_count;
+                                     }
+                                   }
+                                 }
+                               }
+                               if (param_count == dispatcher_args.size()) {
+                                 best_cand = cand;
+                                 break;
+                               }
+                             }
+                             if (best_cand.isNull() && !cands.empty()) {
+                               best_cand = cands.back();
+                             }
+                             if (!best_cand.isNull()) {
+                               return this->callFunction(best_cand, dispatcher_args);
+                             }
+                             return Value::makeNull();
+                           });
 
       uint32_t dispatcher_idx = getHostFunctionIndex(dispatcher_name);
       Value dispatcher_val = Value::makeHostFuncId(dispatcher_idx);
@@ -3565,8 +3396,7 @@ void VM::registerDefaultHostFunctions() {
       // Emulate older fallback for supercalls if invoked globally
       auto nameVal = classObj->get("__name");
       if (nameVal && nameVal->isStringValId()) {
-        const std::string &className =
-            current_chunk->getString(nameVal->asStringValId());
+        const std::string &className = current_chunk->getString(nameVal->asStringValId());
         setGlobal(className + "." + method_name, dispatcher_val);
       }
     } else {
@@ -3577,8 +3407,7 @@ void VM::registerDefaultHostFunctions() {
       // Emulate older fallback for supercalls if invoked globally
       auto nameVal = classObj->get("__name");
       if (nameVal && nameVal->isStringValId()) {
-        const std::string &className =
-            current_chunk->getString(nameVal->asStringValId());
+        const std::string &className = current_chunk->getString(nameVal->asStringValId());
         setGlobal(className + "." + method_name, args[2]);
       }
     }
@@ -3626,8 +3455,7 @@ void VM::registerDefaultHostFunctions() {
       COMPILER_THROW("class.get second arg must be string");
 
     auto *instance = heap_.object(args[offset].asObjectId());
-    std::string fieldName =
-        current_chunk->getString(args[offset + 1].asStringValId());
+    std::string fieldName = current_chunk->getString(args[offset + 1].asStringValId());
 
     // Walk prototype chain
     GCHeap::ObjectEntry *current = instance;
@@ -3661,32 +3489,26 @@ void VM::registerDefaultHostFunctions() {
       COMPILER_THROW("class.set second arg must be string");
 
     auto *instance = heap_.object(args[offset].asObjectId());
-    std::string fieldName =
-        current_chunk->getString(args[offset + 1].asStringValId());
+    std::string fieldName = current_chunk->getString(args[offset + 1].asStringValId());
     instance->set(fieldName, args[offset + 2]);
     return Value::makeNull();
   });
 
   registerHostFunction("when.register", [this](const std::vector<Value> &args) {
     if (args.size() < 2)
-      COMPILER_THROW(
-          "when.register requires condition_func_id and body_func_id");
+      COMPILER_THROW("when.register requires condition_func_id and body_func_id");
     if (!args[0].isFunctionObjId() && !args[0].isClosureId())
       COMPILER_THROW("when.register first arg must be a function");
     if (!args[1].isFunctionObjId() && !args[1].isClosureId())
       COMPILER_THROW("when.register second arg must be a function");
 
-    uint32_t cond_func_id =
-        args[0].isFunctionObjId() ? args[0].asFunctionObjId() : 0;
-    uint32_t body_func_id =
-        args[1].isFunctionObjId() ? args[1].asFunctionObjId() : 0;
+    uint32_t cond_func_id = args[0].isFunctionObjId() ? args[0].asFunctionObjId() : 0;
+    uint32_t body_func_id = args[1].isFunctionObjId() ? args[1].asFunctionObjId() : 0;
 
     // 3rd optional arg: cleanup function (called on true→false transition)
     uint32_t cleanup_func_id = 0;
-    if (args.size() >= 3 &&
-        (args[2].isFunctionObjId() || args[2].isClosureId())) {
-      cleanup_func_id =
-          args[2].isFunctionObjId() ? args[2].asFunctionObjId() : 0;
+    if (args.size() >= 3 && (args[2].isFunctionObjId() || args[2].isClosureId())) {
+      cleanup_func_id = args[2].isFunctionObjId() ? args[2].asFunctionObjId() : 0;
     }
 
     if (!watcher_registry_) {
@@ -3703,23 +3525,19 @@ void VM::registerDefaultHostFunctions() {
     deps.insert(fieldDeps.begin(), fieldDeps.end());
 
     static std::atomic<uint32_t> next_when_fiber_id{20000};
-    uint32_t fiber_id =
-        next_when_fiber_id.fetch_add(1, std::memory_order_relaxed);
-    auto fiber =
-        std::make_unique<Fiber>(fiber_id, body_func_id, 0, "when_body");
+    uint32_t fiber_id = next_when_fiber_id.fetch_add(1, std::memory_order_relaxed);
+    auto fiber = std::make_unique<Fiber>(fiber_id, body_func_id, 0, "when_body");
     fiber->state = FiberState::SUSPENDED;
 
     Fiber *raw_fiber = fiber.get();
     fiber.release();
 
-    watcher_registry_->registerWatcher(cond_func_id, 0, initial_result, deps,
-                                       raw_fiber, current_chunk,
-                                       cleanup_func_id, 0);
+    watcher_registry_->registerWatcher(cond_func_id, 0, initial_result, deps, raw_fiber,
+                                       current_chunk, cleanup_func_id, 0);
 
     // If there's a parent when block, register this as a nested watcher
     if (this->current_when_watcher_id_ != 0) {
-      watcher_registry_->addNestedWatcher(this->current_when_watcher_id_,
-                                          raw_fiber->watcher_id);
+      watcher_registry_->addNestedWatcher(this->current_when_watcher_id_, raw_fiber->watcher_id);
     }
 
     if (initial_result) {
@@ -3741,8 +3559,7 @@ void VM::registerDefaultHostFunctions() {
     return Value::makeInt(static_cast<int64_t>(raw_fiber->watcher_id));
   });
 
-  registerHostFunction("when.unregister", [this](
-                                              const std::vector<Value> &args) {
+  registerHostFunction("when.unregister", [this](const std::vector<Value> &args) {
     if (args.size() < 1)
       COMPILER_THROW("when.unregister requires watcher_id");
     if (!args[0].isInt() && !args[0].isDouble())
@@ -3758,17 +3575,13 @@ void VM::registerDefaultHostFunctions() {
     return Value::makeBool(result);
   });
 
-  registerHostFunction("when.add_nested", [this](
-                                              const std::vector<Value> &args) {
+  registerHostFunction("when.add_nested", [this](const std::vector<Value> &args) {
     if (args.size() < 2)
-      COMPILER_THROW(
-          "when.add_nested requires parent_watcher_id and nested_watcher_id");
+      COMPILER_THROW("when.add_nested requires parent_watcher_id and nested_watcher_id");
     if (!args[0].isInt() && !args[0].isDouble())
-      COMPILER_THROW(
-          "when.add_nested first arg must be a parent watcher_id (int)");
+      COMPILER_THROW("when.add_nested first arg must be a parent watcher_id (int)");
     if (!args[1].isInt() && !args[1].isDouble())
-      COMPILER_THROW(
-          "when.add_nested second arg must be a nested watcher_id (int)");
+      COMPILER_THROW("when.add_nested second arg must be a nested watcher_id (int)");
 
     uint32_t parent_watcher_id = static_cast<uint32_t>(args[0].asInt64());
     uint32_t nested_watcher_id = static_cast<uint32_t>(args[1].asInt64());
@@ -3797,387 +3610,347 @@ void VM::registerDefaultHostFunctions() {
       COMPILER_THROW("signal.bind second arg must be a function");
 
     std::string name = resolveStringKey(args[0]);
-    uint32_t func_id =
-        args[1].isFunctionObjId() ? args[1].asFunctionObjId() : 0;
+    uint32_t func_id = args[1].isFunctionObjId() ? args[1].asFunctionObjId() : 0;
 
     registerSignal(name, func_id);
 
     return Value::makeNull();
   });
 
-  registerHostFunction("gc_collect", 0,
-                       [this](const std::vector<Value> &) -> Value {
-                         collectGarbage();
-                         return Value::makeNull();
-                       });
+  registerHostFunction("gc_collect", 0, [this](const std::vector<Value> &) -> Value {
+    collectGarbage();
+    return Value::makeNull();
+  });
 
-  registerHostFunction(
-      "gc_collect_full", 0, [this](const std::vector<Value> &) -> Value {
-        std::vector<Value> scheduler_roots;
-        if (scheduler_) {
-          scheduler_roots = scheduler_->getGCRoots();
-        }
-        heap_.forceFullCollection(
-            stackValuesForRoots(), locals, globals, activeClosureIdsForRoots(),
-            [this](uint32_t index) -> std::optional<Value> {
-              if (index >= locals.size())
-                return std::nullopt;
-              return locals[index];
-            },
-            scheduler_roots);
-        return Value::makeNull();
-      });
+  registerHostFunction("gc_collect_full", 0, [this](const std::vector<Value> &) -> Value {
+    std::vector<Value> scheduler_roots;
+    if (scheduler_) {
+      scheduler_roots = scheduler_->getGCRoots();
+    }
+    heap_.forceFullCollection(
+        stackValuesForRoots(), locals, globals, activeClosureIdsForRoots(),
+        [this](uint32_t index) -> std::optional<Value> {
+          if (index >= locals.size())
+            return std::nullopt;
+          return locals[index];
+        },
+        scheduler_roots);
+    return Value::makeNull();
+  });
 
-  registerHostFunction(
-      "gc_stats", 0, [this](const std::vector<Value> &) -> Value {
-        auto s = heap_.stats();
-        auto obj = createHostObject();
-        auto *o = heap_.object(obj.id);
-        (*o)["heap_size"] = Value::makeInt(static_cast<int64_t>(s.heap_size));
-        (*o)["object_count"] =
-            Value::makeInt(static_cast<int64_t>(s.object_count));
-        (*o)["collections"] =
-            Value::makeInt(static_cast<int64_t>(s.collections));
-        (*o)["last_pause_ns"] =
-            Value::makeInt(static_cast<int64_t>(s.last_pause_ns));
-        (*o)["total_recovered"] =
-            Value::makeInt(static_cast<int64_t>(s.total_recovered));
-        (*o)["locals_size"] =
-            Value::makeInt(static_cast<int64_t>(locals.size()));
-        (*o)["stack_size"] = Value::makeInt(static_cast<int64_t>(stack.size()));
-        (*o)["frame_count"] =
-            Value::makeInt(static_cast<int64_t>(frame_count_));
-        (*o)["globals_count"] =
-            Value::makeInt(static_cast<int64_t>(globals.size()));
-        (*o)["old_arrays"] =
-            Value::makeInt(static_cast<int64_t>(heap_.oldArrayCount()));
-        (*o)["old_objects"] =
-            Value::makeInt(static_cast<int64_t>(heap_.oldObjectCount()));
-        (*o)["old_closures"] =
-            Value::makeInt(static_cast<int64_t>(heap_.oldClosureCount()));
-        (*o)["total_closures"] =
-            Value::makeInt(static_cast<int64_t>(heap_.closures().size()));
-        return Value::makeObjectId(obj.id);
-      });
+  registerHostFunction("gc_stats", 0, [this](const std::vector<Value> &) -> Value {
+    auto s = heap_.stats();
+    auto obj = createHostObject();
+    auto *o = heap_.object(obj.id);
+    (*o)["heap_size"] = Value::makeInt(static_cast<int64_t>(s.heap_size));
+    (*o)["object_count"] = Value::makeInt(static_cast<int64_t>(s.object_count));
+    (*o)["collections"] = Value::makeInt(static_cast<int64_t>(s.collections));
+    (*o)["last_pause_ns"] = Value::makeInt(static_cast<int64_t>(s.last_pause_ns));
+    (*o)["total_recovered"] = Value::makeInt(static_cast<int64_t>(s.total_recovered));
+    (*o)["locals_size"] = Value::makeInt(static_cast<int64_t>(locals.size()));
+    (*o)["stack_size"] = Value::makeInt(static_cast<int64_t>(stack.size()));
+    (*o)["frame_count"] = Value::makeInt(static_cast<int64_t>(frame_count_));
+    (*o)["globals_count"] = Value::makeInt(static_cast<int64_t>(globals.size()));
+    (*o)["old_arrays"] = Value::makeInt(static_cast<int64_t>(heap_.oldArrayCount()));
+    (*o)["old_objects"] = Value::makeInt(static_cast<int64_t>(heap_.oldObjectCount()));
+    (*o)["old_closures"] = Value::makeInt(static_cast<int64_t>(heap_.oldClosureCount()));
+    (*o)["total_closures"] = Value::makeInt(static_cast<int64_t>(heap_.closures().size()));
+    return Value::makeObjectId(obj.id);
+  });
 
-  registerHostFunction(
-      "gc_external_root_count", 0, [this](const std::vector<Value> &) -> Value {
-        // Read-only observability for root-lifetime regression tests: a
-        // script can register/discard host-held objects (hotkey bindings,
-        // timers, callbacks), force a sweep, and assert the count returns
-        // to baseline. Leaked pins (e.g. a bridge dropping the unpin handle)
-        // are otherwise only visible as the shutdown warning.
-        return Value::makeInt(static_cast<int64_t>(heap_.externalRootCount()));
-      });
+  registerHostFunction("gc_external_root_count", 0, [this](const std::vector<Value> &) -> Value {
+    // Read-only observability for root-lifetime regression tests: a
+    // script can register/discard host-held objects (hotkey bindings,
+    // timers, callbacks), force a sweep, and assert the count returns
+    // to baseline. Leaked pins (e.g. a bridge dropping the unpin handle)
+    // are otherwise only visible as the shutdown warning.
+    return Value::makeInt(static_cast<int64_t>(heap_.externalRootCount()));
+  });
 
-  registerHostFunction(
-      "gc_validate", 0, [this](const std::vector<Value> &) -> Value {
-        int invalid = 0;
-        int checked = 0;
-        int deep_invalid = 0;
-        for (const auto &[id, closure] : heap_.closures()) {
-          for (const auto &cell : closure.upvalues) {
-            if (!cell)
-              continue;
-            checked++;
-            Value v;
-            if (cell->is_open) {
-              uint32_t abs_index = cell->locals_base + cell->open_index;
-              if (abs_index < locals.size()) {
-                v = locals[abs_index];
-              }
-            } else {
-              v = cell->closed_value;
-            }
-            if (v.isArrayId() && !heap_.arrayExists(v.asArrayId())) {
-              invalid++;
-            }
-            if (v.isObjectId() && !heap_.objectExists(v.asObjectId())) {
-              invalid++;
-            }
-            if (v.isClosureId() && !heap_.closureExists(v.asClosureId())) {
-              invalid++;
-            }
-            if (v.isSetId() && !heap_.setExists(v.asSetId())) {
-              invalid++;
-            }
-            // Deep check: values inside objects
-            if (v.isObjectId()) {
-              auto *obj = heap_.object(v.asObjectId());
-              if (obj) {
-                for (const auto &[k2, v2] : *obj) {
-                  checked++;
-                  if (v2.isArrayId() && !heap_.arrayExists(v2.asArrayId())) {
-                    deep_invalid++;
-                  }
-                  if (v2.isObjectId() && !heap_.objectExists(v2.asObjectId())) {
-                    deep_invalid++;
-                  }
-                  if (v2.isClosureId() &&
-                      !heap_.closureExists(v2.asClosureId())) {
-                    deep_invalid++;
-                  }
-                  if (v2.isSetId() && !heap_.setExists(v2.asSetId())) {
-                    deep_invalid++;
-                  }
-                }
-              }
-            }
-            if (v.isArrayId()) {
-              auto *arr = heap_.array(v.asArrayId());
-              if (arr) {
-                for (const auto &v2 : *arr) {
-                  checked++;
-                  if (v2.isArrayId() && !heap_.arrayExists(v2.asArrayId())) {
-                    deep_invalid++;
-                  }
-                  if (v2.isObjectId() && !heap_.objectExists(v2.asObjectId())) {
-                    deep_invalid++;
-                  }
-                  if (v2.isClosureId() &&
-                      !heap_.closureExists(v2.asClosureId())) {
-                    deep_invalid++;
-                  }
-                  if (v2.isSetId() && !heap_.setExists(v2.asSetId())) {
-                    deep_invalid++;
-                  }
-                }
-              }
-            }
+  registerHostFunction("gc_validate", 0, [this](const std::vector<Value> &) -> Value {
+    int invalid = 0;
+    int checked = 0;
+    int deep_invalid = 0;
+    for (const auto &[id, closure] : heap_.closures()) {
+      for (const auto &cell : closure.upvalues) {
+        if (!cell)
+          continue;
+        checked++;
+        Value v;
+        if (cell->is_open) {
+          uint32_t abs_index = cell->locals_base + cell->open_index;
+          if (abs_index < locals.size()) {
+            v = locals[abs_index];
           }
-          if (closure.module_globals) {
-            for (const auto &[gname, gv] : *closure.module_globals) {
+        } else {
+          v = cell->closed_value;
+        }
+        if (v.isArrayId() && !heap_.arrayExists(v.asArrayId())) {
+          invalid++;
+        }
+        if (v.isObjectId() && !heap_.objectExists(v.asObjectId())) {
+          invalid++;
+        }
+        if (v.isClosureId() && !heap_.closureExists(v.asClosureId())) {
+          invalid++;
+        }
+        if (v.isSetId() && !heap_.setExists(v.asSetId())) {
+          invalid++;
+        }
+        // Deep check: values inside objects
+        if (v.isObjectId()) {
+          auto *obj = heap_.object(v.asObjectId());
+          if (obj) {
+            for (const auto &[k2, v2] : *obj) {
               checked++;
-              if (gv.isArrayId() && !heap_.arrayExists(gv.asArrayId())) {
-                invalid++;
-                ::havel::warning(
-                    "[gc_validate] module_global '{}' has dangling array {}",
-                    gname, gv.asArrayId());
+              if (v2.isArrayId() && !heap_.arrayExists(v2.asArrayId())) {
+                deep_invalid++;
               }
-              if (gv.isObjectId() && !heap_.objectExists(gv.asObjectId())) {
-                invalid++;
-                ::havel::warning(
-                    "[gc_validate] module_global '{}' has dangling object {}",
-                    gname, gv.asObjectId());
+              if (v2.isObjectId() && !heap_.objectExists(v2.asObjectId())) {
+                deep_invalid++;
               }
-              if (gv.isClosureId() && !heap_.closureExists(gv.asClosureId())) {
-                invalid++;
-                ::havel::warning(
-                    "[gc_validate] module_global '{}' has dangling closure {}",
-                    gname, gv.asClosureId());
+              if (v2.isClosureId() && !heap_.closureExists(v2.asClosureId())) {
+                deep_invalid++;
               }
-              // Deep check module_global objects
-              if (gv.isObjectId()) {
-                auto *obj = heap_.object(gv.asObjectId());
-                if (obj) {
-                  for (const auto &[k2, v2] : *obj) {
-                    checked++;
-                    if (v2.isArrayId() && !heap_.arrayExists(v2.asArrayId())) {
-                      deep_invalid++;
-                      ::havel::warning(
-                          "[gc_validate] module_global '{}' object {} key '{}' "
-                          "has dangling array {}",
-                          gname, gv.asObjectId(), k2, v2.asArrayId());
-                    }
-                    if (v2.isObjectId() &&
-                        !heap_.objectExists(v2.asObjectId())) {
-                      deep_invalid++;
-                      ::havel::warning(
-                          "[gc_validate] module_global '{}' object {} key '{}' "
-                          "has dangling object {}",
-                          gname, gv.asObjectId(), k2, v2.asObjectId());
-                    }
-                    if (v2.isClosureId() &&
-                        !heap_.closureExists(v2.asClosureId())) {
-                      deep_invalid++;
-                      ::havel::warning(
-                          "[gc_validate] module_global '{}' object {} key '{}' "
-                          "has dangling closure {}",
-                          gname, gv.asObjectId(), k2, v2.asClosureId());
-                    }
-                  }
-                }
+              if (v2.isSetId() && !heap_.setExists(v2.asSetId())) {
+                deep_invalid++;
               }
             }
           }
         }
-        for (const auto &[gname, gv] : globals) {
+        if (v.isArrayId()) {
+          auto *arr = heap_.array(v.asArrayId());
+          if (arr) {
+            for (const auto &v2 : *arr) {
+              checked++;
+              if (v2.isArrayId() && !heap_.arrayExists(v2.asArrayId())) {
+                deep_invalid++;
+              }
+              if (v2.isObjectId() && !heap_.objectExists(v2.asObjectId())) {
+                deep_invalid++;
+              }
+              if (v2.isClosureId() && !heap_.closureExists(v2.asClosureId())) {
+                deep_invalid++;
+              }
+              if (v2.isSetId() && !heap_.setExists(v2.asSetId())) {
+                deep_invalid++;
+              }
+            }
+          }
+        }
+      }
+      if (closure.module_globals) {
+        for (const auto &[gname, gv] : *closure.module_globals) {
           checked++;
           if (gv.isArrayId() && !heap_.arrayExists(gv.asArrayId())) {
             invalid++;
-            ::havel::warning("[gc_validate] global '{}' has dangling array {}",
-                             gname, gv.asArrayId());
+            ::havel::warning("[gc_validate] module_global '{}' has dangling array {}", gname,
+                             gv.asArrayId());
           }
           if (gv.isObjectId() && !heap_.objectExists(gv.asObjectId())) {
             invalid++;
-            ::havel::warning("[gc_validate] global '{}' has dangling object {}",
-                             gname, gv.asObjectId());
+            ::havel::warning("[gc_validate] module_global '{}' has dangling object {}", gname,
+                             gv.asObjectId());
           }
           if (gv.isClosureId() && !heap_.closureExists(gv.asClosureId())) {
             invalid++;
-            ::havel::warning(
-                "[gc_validate] global '{}' has dangling closure {}", gname,
-                gv.asClosureId());
+            ::havel::warning("[gc_validate] module_global '{}' has dangling closure {}", gname,
+                             gv.asClosureId());
+          }
+          // Deep check module_global objects
+          if (gv.isObjectId()) {
+            auto *obj = heap_.object(gv.asObjectId());
+            if (obj) {
+              for (const auto &[k2, v2] : *obj) {
+                checked++;
+                if (v2.isArrayId() && !heap_.arrayExists(v2.asArrayId())) {
+                  deep_invalid++;
+                  ::havel::warning("[gc_validate] module_global '{}' object {} key '{}' "
+                                   "has dangling array {}",
+                                   gname, gv.asObjectId(), k2, v2.asArrayId());
+                }
+                if (v2.isObjectId() && !heap_.objectExists(v2.asObjectId())) {
+                  deep_invalid++;
+                  ::havel::warning("[gc_validate] module_global '{}' object {} key '{}' "
+                                   "has dangling object {}",
+                                   gname, gv.asObjectId(), k2, v2.asObjectId());
+                }
+                if (v2.isClosureId() && !heap_.closureExists(v2.asClosureId())) {
+                  deep_invalid++;
+                  ::havel::warning("[gc_validate] module_global '{}' object {} key '{}' "
+                                   "has dangling closure {}",
+                                   gname, gv.asObjectId(), k2, v2.asClosureId());
+                }
+              }
+            }
           }
         }
-        auto obj = createHostObject();
-        auto *o = heap_.object(obj.id);
-        (*o)["checked"] = Value::makeInt(checked);
-        (*o)["invalid"] = Value::makeInt(invalid);
-        (*o)["deep_invalid"] = Value::makeInt(deep_invalid);
-        return Value::makeObjectId(obj.id);
-      });
+      }
+    }
+    for (const auto &[gname, gv] : globals) {
+      checked++;
+      if (gv.isArrayId() && !heap_.arrayExists(gv.asArrayId())) {
+        invalid++;
+        ::havel::warning("[gc_validate] global '{}' has dangling array {}", gname, gv.asArrayId());
+      }
+      if (gv.isObjectId() && !heap_.objectExists(gv.asObjectId())) {
+        invalid++;
+        ::havel::warning("[gc_validate] global '{}' has dangling object {}", gname,
+                         gv.asObjectId());
+      }
+      if (gv.isClosureId() && !heap_.closureExists(gv.asClosureId())) {
+        invalid++;
+        ::havel::warning("[gc_validate] global '{}' has dangling closure {}", gname,
+                         gv.asClosureId());
+      }
+    }
+    auto obj = createHostObject();
+    auto *o = heap_.object(obj.id);
+    (*o)["checked"] = Value::makeInt(checked);
+    (*o)["invalid"] = Value::makeInt(invalid);
+    (*o)["deep_invalid"] = Value::makeInt(deep_invalid);
+    return Value::makeObjectId(obj.id);
+  });
 
-  registerHostFunction(
-      "gc_mark_check", 0, [this](const std::vector<Value> &) -> Value {
-        int unmarked = 0;
-        int total = 0;
-        for (const auto &[name, chunk] : module_chunks_) {
-          if (!chunk)
-            continue;
-          for (const auto &func : chunk->getAllFunctions()) {
-            for (const auto &constVal : func.constants) {
-              if (constVal.isArrayId()) {
-                total++;
-                if (!heap_.isMarkedArray(constVal.asArrayId())) {
-                  unmarked++;
-                  if (unmarked <= 5) {
-                    ::havel::warning("[gc_mark_check] unmarked array {} in "
-                                     "module {} func {}",
-                                     constVal.asArrayId(), name, func.name);
-                  }
-                }
+  registerHostFunction("gc_mark_check", 0, [this](const std::vector<Value> &) -> Value {
+    int unmarked = 0;
+    int total = 0;
+    for (const auto &[name, chunk] : module_chunks_) {
+      if (!chunk)
+        continue;
+      for (const auto &func : chunk->getAllFunctions()) {
+        for (const auto &constVal : func.constants) {
+          if (constVal.isArrayId()) {
+            total++;
+            if (!heap_.isMarkedArray(constVal.asArrayId())) {
+              unmarked++;
+              if (unmarked <= 5) {
+                ::havel::warning("[gc_mark_check] unmarked array {} in "
+                                 "module {} func {}",
+                                 constVal.asArrayId(), name, func.name);
               }
-              if (constVal.isObjectId()) {
-                total++;
-                if (!heap_.isMarkedObject(constVal.asObjectId())) {
-                  unmarked++;
-                  if (unmarked <= 5) {
-                    ::havel::warning("[gc_mark_check] unmarked object {} in "
-                                     "module {} func {}",
-                                     constVal.asObjectId(), name, func.name);
-                  }
-                }
+            }
+          }
+          if (constVal.isObjectId()) {
+            total++;
+            if (!heap_.isMarkedObject(constVal.asObjectId())) {
+              unmarked++;
+              if (unmarked <= 5) {
+                ::havel::warning("[gc_mark_check] unmarked object {} in "
+                                 "module {} func {}",
+                                 constVal.asObjectId(), name, func.name);
               }
-              if (constVal.isClosureId()) {
-                total++;
-                if (!heap_.isMarkedClosure(constVal.asClosureId())) {
-                  unmarked++;
-                  if (unmarked <= 5) {
-                    ::havel::warning("[gc_mark_check] unmarked closure {} in "
-                                     "module {} func {}",
-                                     constVal.asClosureId(), name, func.name);
-                  }
-                }
+            }
+          }
+          if (constVal.isClosureId()) {
+            total++;
+            if (!heap_.isMarkedClosure(constVal.asClosureId())) {
+              unmarked++;
+              if (unmarked <= 5) {
+                ::havel::warning("[gc_mark_check] unmarked closure {} in "
+                                 "module {} func {}",
+                                 constVal.asClosureId(), name, func.name);
               }
             }
           }
         }
-        for (const auto &chunk : persistent_chunks_) {
-          if (!chunk)
-            continue;
-          for (const auto &func : chunk->getAllFunctions()) {
-            for (const auto &constVal : func.constants) {
-              if (constVal.isArrayId()) {
-                total++;
-                if (!heap_.isMarkedArray(constVal.asArrayId())) {
-                  unmarked++;
-                  if (unmarked <= 5) {
-                    ::havel::warning("[gc_mark_check] unmarked array {} in "
-                                     "persistent func {}",
-                                     constVal.asArrayId(), func.name);
-                  }
-                }
+      }
+    }
+    for (const auto &chunk : persistent_chunks_) {
+      if (!chunk)
+        continue;
+      for (const auto &func : chunk->getAllFunctions()) {
+        for (const auto &constVal : func.constants) {
+          if (constVal.isArrayId()) {
+            total++;
+            if (!heap_.isMarkedArray(constVal.asArrayId())) {
+              unmarked++;
+              if (unmarked <= 5) {
+                ::havel::warning("[gc_mark_check] unmarked array {} in "
+                                 "persistent func {}",
+                                 constVal.asArrayId(), func.name);
               }
-              if (constVal.isObjectId()) {
-                total++;
-                if (!heap_.isMarkedObject(constVal.asObjectId())) {
-                  unmarked++;
-                  if (unmarked <= 5) {
-                    ::havel::warning("[gc_mark_check] unmarked object {} in "
-                                     "persistent func {}",
-                                     constVal.asObjectId(), func.name);
-                  }
-                }
+            }
+          }
+          if (constVal.isObjectId()) {
+            total++;
+            if (!heap_.isMarkedObject(constVal.asObjectId())) {
+              unmarked++;
+              if (unmarked <= 5) {
+                ::havel::warning("[gc_mark_check] unmarked object {} in "
+                                 "persistent func {}",
+                                 constVal.asObjectId(), func.name);
               }
             }
           }
         }
-        auto obj = createHostObject();
-        auto *o = heap_.object(obj.id);
-        (*o)["total"] = Value::makeInt(total);
-        (*o)["unmarked"] = Value::makeInt(unmarked);
-        return Value::makeObjectId(obj.id);
-      });
+      }
+    }
+    auto obj = createHostObject();
+    auto *o = heap_.object(obj.id);
+    (*o)["total"] = Value::makeInt(total);
+    (*o)["unmarked"] = Value::makeInt(unmarked);
+    return Value::makeObjectId(obj.id);
+  });
 
   // Debug builtins
 
-  registerHostFunction("debugBreak",
-                       [this](const std::vector<Value> &) -> Value {
-                         if (debugger_attached_ && debug_break_cb_) {
-                           debug_break_cb_();
-                         }
-                         return Value::makeNull();
-                       });
+  registerHostFunction("debugBreak", [this](const std::vector<Value> &) -> Value {
+    if (debugger_attached_ && debug_break_cb_) {
+      debug_break_cb_();
+    }
+    return Value::makeNull();
+  });
 
-  registerHostFunction(
-      "dumpStack", [this](const std::vector<Value> &) -> Value {
-        auto frames = getStackFrames();
-        for (auto &f : frames) {
-          std::cerr << "  #" << f.frame_depth << " " << f.function_name
-                    << " at " << f.source_file << ":" << f.line << std::endl;
-        }
-        return Value::makeNull();
-      });
+  registerHostFunction("dumpStack", [this](const std::vector<Value> &) -> Value {
+    auto frames = getStackFrames();
+    for (auto &f : frames) {
+      std::cerr << "  #" << f.frame_depth << " " << f.function_name << " at " << f.source_file
+                << ":" << f.line << std::endl;
+    }
+    return Value::makeNull();
+  });
 
-  registerHostFunction("dumpLocals",
-                       [this](const std::vector<Value> &) -> Value {
-                         auto vars = getLocals();
-                         for (auto &v : vars) {
-                           std::cerr << "  " << v.name << " : " << v.type
-                                     << " = " << v.value << std::endl;
-                         }
-                         return Value::makeNull();
-                       });
+  registerHostFunction("dumpLocals", [this](const std::vector<Value> &) -> Value {
+    auto vars = getLocals();
+    for (auto &v : vars) {
+      std::cerr << "  " << v.name << " : " << v.type << " = " << v.value << std::endl;
+    }
+    return Value::makeNull();
+  });
 
-  registerHostFunction("dumpGlobals",
-                       [this](const std::vector<Value> &) -> Value {
-                         auto vars = getDebugGlobals();
-                         size_t n = 0;
-                         for (auto &v : vars) {
-                           if (n++ >= 50) {
-                             std::cerr << "  ... (truncated)" << std::endl;
-                             break;
-                           }
-                           std::cerr << "  " << v.name << " : " << v.type
-                                     << " = " << v.value << std::endl;
-                         }
-                         return Value::makeNull();
-                       });
+  registerHostFunction("dumpGlobals", [this](const std::vector<Value> &) -> Value {
+    auto vars = getDebugGlobals();
+    size_t n = 0;
+    for (auto &v : vars) {
+      if (n++ >= 50) {
+        std::cerr << "  ... (truncated)" << std::endl;
+        break;
+      }
+      std::cerr << "  " << v.name << " : " << v.type << " = " << v.value << std::endl;
+    }
+    return Value::makeNull();
+  });
 
-  registerHostFunction(
-      "sourceLocation", [this](const std::vector<Value> &) -> Value {
-        if (frame_count_ == 0)
-          return Value::makeNull();
-        auto &frame = frame_arena_[frame_count_ - 1];
-        auto *func = frame.function;
-        if (!func)
-          return Value::makeNull();
-        auto loc = nearestSourceLocation(*func, frame.ip);
-        std::string result =
-            loc.filename.empty() ? func->source_file : loc.filename;
-        result += ":" + std::to_string(loc.line);
-        auto strId = heap_.allocateString(result);
-        return Value::makeStringId(strId.id);
-      });
+  registerHostFunction("sourceLocation", [this](const std::vector<Value> &) -> Value {
+    if (frame_count_ == 0)
+      return Value::makeNull();
+    auto &frame = frame_arena_[frame_count_ - 1];
+    auto *func = frame.function;
+    if (!func)
+      return Value::makeNull();
+    auto loc = nearestSourceLocation(*func, frame.ip);
+    std::string result = loc.filename.empty() ? func->source_file : loc.filename;
+    result += ":" + std::to_string(loc.line);
+    auto strId = heap_.allocateString(result);
+    return Value::makeStringId(strId.id);
+  });
 
-  registerHostFunction(
-      "frameCount", [this](const std::vector<Value> &) -> Value {
-        return Value::makeInt(static_cast<int64_t>(frame_count_));
-      });
+  registerHostFunction("frameCount", [this](const std::vector<Value> &) -> Value {
+    return Value::makeInt(static_cast<int64_t>(frame_count_));
+  });
 
-  auto makeGoroutineInfoObject =
-      [this](const Scheduler::GoroutineInfo &gi) -> Value {
+  auto makeGoroutineInfoObject = [this](const Scheduler::GoroutineInfo &gi) -> Value {
     auto objRef = heap_.allocateObject();
     auto *o = heap_.object(objRef.id);
     (*o)["id"] = Value::makeInt(static_cast<int64_t>(gi.id));
@@ -4211,15 +3984,13 @@ void VM::registerDefaultHostFunctions() {
       (*o)["hotkey_policy"] = Value::makeStringId(sid.id);
     }
     (*o)["parent_id"] = Value::makeInt(static_cast<int64_t>(gi.parent_id));
-    (*o)["instructions_executed"] =
-        Value::makeInt(static_cast<int64_t>(gi.instructions_executed));
+    (*o)["instructions_executed"] = Value::makeInt(static_cast<int64_t>(gi.instructions_executed));
     (*o)["ip"] = Value::makeInt(static_cast<int64_t>(gi.ip));
     {
       auto sid = heap_.allocateString(gi.wait_type);
       (*o)["wait_type"] = Value::makeStringId(sid.id);
     }
-    (*o)["wait_target_id"] =
-        Value::makeInt(static_cast<int64_t>(gi.wait_target_id));
+    (*o)["wait_target_id"] = Value::makeInt(static_cast<int64_t>(gi.wait_target_id));
     (*o)["has_fiber"] = Value::makeBool(gi.has_fiber);
     if (gi.has_fiber) {
       auto fiberRef = heap_.allocateObject();
@@ -4233,10 +4004,8 @@ void VM::registerDefaultHostFunctions() {
         auto sid = heap_.allocateString(gi.fiber_suspension_reason);
         (*f)["suspension_reason"] = Value::makeStringId(sid.id);
       }
-      (*f)["call_stack_depth"] =
-          Value::makeInt(static_cast<int64_t>(gi.fiber_call_stack_depth));
-      (*f)["stack_size"] =
-          Value::makeInt(static_cast<int64_t>(gi.fiber_stack_size));
+      (*f)["call_stack_depth"] = Value::makeInt(static_cast<int64_t>(gi.fiber_call_stack_depth));
+      (*f)["stack_size"] = Value::makeInt(static_cast<int64_t>(gi.fiber_stack_size));
       (*f)["had_error"] = Value::makeBool(gi.fiber_had_error);
       if (!gi.fiber_error_message.empty()) {
         auto sid = heap_.allocateString(gi.fiber_error_message);
@@ -4251,89 +4020,71 @@ void VM::registerDefaultHostFunctions() {
     return Value::makeObjectId(objRef.id);
   };
 
-  registerHostFunction(
-      "scheduler.info", 0,
-      [this](const std::vector<Value> &) -> Value {
-        auto *sched = scheduler_;
-        if (!sched)
-          return Value::makeNull();
-        auto s = sched->getSchedulerSummary();
-        auto objRef = heap_.allocateObject();
-        auto *o = heap_.object(objRef.id);
-        (*o)["running"] = Value::makeBool(s.running);
-        (*o)["goroutine_count"] =
-            Value::makeInt(static_cast<int64_t>(s.goroutine_count));
-        (*o)["runnable_count"] =
-            Value::makeInt(static_cast<int64_t>(s.runnable_count));
-        (*o)["suspended_count"] =
-            Value::makeInt(static_cast<int64_t>(s.suspended_count));
-        (*o)["done_count"] = Value::makeInt(static_cast<int64_t>(s.done_count));
-        (*o)["created_count"] =
-            Value::makeInt(static_cast<int64_t>(s.created_count));
-        (*o)["running_count"] =
-            Value::makeInt(static_cast<int64_t>(s.running_count));
-        (*o)["hotkey_count"] =
-            Value::makeInt(static_cast<int64_t>(s.hotkey_count));
-        (*o)["active_hotkey_count"] =
-            Value::makeInt(static_cast<int64_t>(s.active_hotkey_count));
-        (*o)["suspended_hotkey_count"] =
-            Value::makeInt(static_cast<int64_t>(s.suspended_hotkey_count));
-        (*o)["hotkey_queue_size"] =
-            Value::makeInt(static_cast<int64_t>(s.hotkey_queue_size));
-        (*o)["normal_queue_size"] =
-            Value::makeInt(static_cast<int64_t>(s.normal_queue_size));
-        (*o)["background_queue_size"] =
-            Value::makeInt(static_cast<int64_t>(s.background_queue_size));
-        (*o)["deferred_hotkey_count"] =
-            Value::makeInt(static_cast<int64_t>(s.deferred_hotkey_count));
-        (*o)["deferred_normal_count"] =
-            Value::makeInt(static_cast<int64_t>(s.deferred_normal_count));
-        (*o)["deferred_background_count"] =
-            Value::makeInt(static_cast<int64_t>(s.deferred_background_count));
-        (*o)["current_goroutine_id"] =
-            Value::makeInt(static_cast<int64_t>(s.current_goroutine_id));
-        (*o)["default_tick_instructions"] =
-            Value::makeInt(static_cast<int64_t>(s.default_tick_instructions));
-        (*o)["hotkey_tick_instructions"] =
-            Value::makeInt(static_cast<int64_t>(s.hotkey_tick_instructions));
-        return Value::makeObjectId(objRef.id);
-      });
+  registerHostFunction("scheduler.info", 0, [this](const std::vector<Value> &) -> Value {
+    auto *sched = scheduler_;
+    if (!sched)
+      return Value::makeNull();
+    auto s = sched->getSchedulerSummary();
+    auto objRef = heap_.allocateObject();
+    auto *o = heap_.object(objRef.id);
+    (*o)["running"] = Value::makeBool(s.running);
+    (*o)["goroutine_count"] = Value::makeInt(static_cast<int64_t>(s.goroutine_count));
+    (*o)["runnable_count"] = Value::makeInt(static_cast<int64_t>(s.runnable_count));
+    (*o)["suspended_count"] = Value::makeInt(static_cast<int64_t>(s.suspended_count));
+    (*o)["done_count"] = Value::makeInt(static_cast<int64_t>(s.done_count));
+    (*o)["created_count"] = Value::makeInt(static_cast<int64_t>(s.created_count));
+    (*o)["running_count"] = Value::makeInt(static_cast<int64_t>(s.running_count));
+    (*o)["hotkey_count"] = Value::makeInt(static_cast<int64_t>(s.hotkey_count));
+    (*o)["active_hotkey_count"] = Value::makeInt(static_cast<int64_t>(s.active_hotkey_count));
+    (*o)["suspended_hotkey_count"] = Value::makeInt(static_cast<int64_t>(s.suspended_hotkey_count));
+    (*o)["hotkey_queue_size"] = Value::makeInt(static_cast<int64_t>(s.hotkey_queue_size));
+    (*o)["normal_queue_size"] = Value::makeInt(static_cast<int64_t>(s.normal_queue_size));
+    (*o)["background_queue_size"] = Value::makeInt(static_cast<int64_t>(s.background_queue_size));
+    (*o)["deferred_hotkey_count"] = Value::makeInt(static_cast<int64_t>(s.deferred_hotkey_count));
+    (*o)["deferred_normal_count"] = Value::makeInt(static_cast<int64_t>(s.deferred_normal_count));
+    (*o)["deferred_background_count"] =
+        Value::makeInt(static_cast<int64_t>(s.deferred_background_count));
+    (*o)["current_goroutine_id"] = Value::makeInt(static_cast<int64_t>(s.current_goroutine_id));
+    (*o)["default_tick_instructions"] =
+        Value::makeInt(static_cast<int64_t>(s.default_tick_instructions));
+    (*o)["hotkey_tick_instructions"] =
+        Value::makeInt(static_cast<int64_t>(s.hotkey_tick_instructions));
+    return Value::makeObjectId(objRef.id);
+  });
 
-  registerHostFunction(
-      "scheduler.goroutines", 0,
-      [this, makeGoroutineInfoObject](const std::vector<Value> &) -> Value {
-        auto *sched = scheduler_;
-        if (!sched)
-          return Value::makeNull();
-        auto list = sched->getGoroutineList();
-        auto arrRef = heap_.allocateArray();
-        auto *arr = heap_.array(arrRef.id);
-        for (auto &gi : list) {
-          arr->push_back(makeGoroutineInfoObject(gi));
-        }
-        return Value::makeArrayId(arrRef.id);
-      });
+  registerHostFunction("scheduler.goroutines", 0,
+                       [this, makeGoroutineInfoObject](const std::vector<Value> &) -> Value {
+                         auto *sched = scheduler_;
+                         if (!sched)
+                           return Value::makeNull();
+                         auto list = sched->getGoroutineList();
+                         auto arrRef = heap_.allocateArray();
+                         auto *arr = heap_.array(arrRef.id);
+                         for (auto &gi : list) {
+                           arr->push_back(makeGoroutineInfoObject(gi));
+                         }
+                         return Value::makeArrayId(arrRef.id);
+                       });
 
-  registerHostFunction(
-      "scheduler.goroutine", 1,
-      [this, makeGoroutineInfoObject](const std::vector<Value> &args) -> Value {
-        auto *sched = scheduler_;
-        if (!sched)
-          return Value::makeNull();
-        if (args.empty())
-          return Value::makeNull();
-        uint32_t id = 0;
-        if (args[0].isInt())
-          id = static_cast<uint32_t>(args[0].asInt());
-        else
-          return Value::makeNull();
-        if (id == 0)
-          return Value::makeNull();
-        auto gi = sched->getGoroutineInfoById(id);
-        if (gi.id == 0)
-          return Value::makeNull();
-        return makeGoroutineInfoObject(gi);
-      });
+  registerHostFunction("scheduler.goroutine", 1,
+                       [this, makeGoroutineInfoObject](const std::vector<Value> &args) -> Value {
+                         auto *sched = scheduler_;
+                         if (!sched)
+                           return Value::makeNull();
+                         if (args.empty())
+                           return Value::makeNull();
+                         uint32_t id = 0;
+                         if (args[0].isInt())
+                           id = static_cast<uint32_t>(args[0].asInt());
+                         else
+                           return Value::makeNull();
+                         if (id == 0)
+                           return Value::makeNull();
+                         auto gi = sched->getGoroutineInfoById(id);
+                         if (gi.id == 0)
+                           return Value::makeNull();
+                         return makeGoroutineInfoObject(gi);
+                       });
 }
 
 void VM::registerDefaultHostGlobals() {
@@ -4347,22 +4098,18 @@ void VM::registerDefaultHostGlobals() {
   }
 
   auto system_obj = heap_.allocateObject();
-  setHostObjectField(system_obj, "gc",
-                     Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
-  setHostObjectField(
-      system_obj, "gcStats",
-      Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
+  setHostObjectField(system_obj, "gc", Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
+  setHostObjectField(system_obj, "gcStats",
+                     Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
   auto sysIt = globals.find("system");
   if (sysIt != globals.end() && sysIt->second.isObjectId()) {
     ObjectRef existingRef{sysIt->second.asObjectId(), true};
     auto *existingObj = heap_.object(existingRef.id);
     if (existingObj) {
-      setHostObjectField(
-          existingRef, "gc",
-          Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
-      setHostObjectField(
-          existingRef, "gcStats",
-          Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
+      setHostObjectField(existingRef, "gc",
+                         Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
+      setHostObjectField(existingRef, "gcStats",
+                         Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
     } else {
       setGlobal("system", Value::makeObjectId(system_obj.id));
     }
@@ -4371,69 +4118,49 @@ void VM::registerDefaultHostGlobals() {
   }
 
   auto struct_obj = heap_.allocateObject();
-  setHostObjectField(
-      struct_obj, "define",
-      Value::makeHostFuncId(getHostFunctionIndex("struct.define")));
-  setHostObjectField(struct_obj, "new",
-                     Value::makeHostFuncId(getHostFunctionIndex("struct.new")));
-  setHostObjectField(struct_obj, "get",
-                     Value::makeHostFuncId(getHostFunctionIndex("struct.get")));
-  setHostObjectField(struct_obj, "set",
-                     Value::makeHostFuncId(getHostFunctionIndex("struct.set")));
+  setHostObjectField(struct_obj, "define",
+                     Value::makeHostFuncId(getHostFunctionIndex("struct.define")));
+  setHostObjectField(struct_obj, "new", Value::makeHostFuncId(getHostFunctionIndex("struct.new")));
+  setHostObjectField(struct_obj, "get", Value::makeHostFuncId(getHostFunctionIndex("struct.get")));
+  setHostObjectField(struct_obj, "set", Value::makeHostFuncId(getHostFunctionIndex("struct.set")));
   setGlobal("struct", Value::makeObjectId(struct_obj.id));
   // Also register Struct (capital S) as alias for compatibility
   setGlobal("Struct", Value::makeObjectId(struct_obj.id));
 
   auto class_obj = heap_.allocateObject();
-  setHostObjectField(
-      class_obj, "define",
-      Value::makeHostFuncId(getHostFunctionIndex("class.define")));
-  setHostObjectField(class_obj, "new",
-                     Value::makeHostFuncId(getHostFunctionIndex("class.new")));
-  setHostObjectField(
-      class_obj, "method",
-      Value::makeHostFuncId(getHostFunctionIndex("class.method")));
-  setHostObjectField(class_obj, "get",
-                     Value::makeHostFuncId(getHostFunctionIndex("class.get")));
-  setHostObjectField(class_obj, "set",
-                     Value::makeHostFuncId(getHostFunctionIndex("class.set")));
+  setHostObjectField(class_obj, "define",
+                     Value::makeHostFuncId(getHostFunctionIndex("class.define")));
+  setHostObjectField(class_obj, "new", Value::makeHostFuncId(getHostFunctionIndex("class.new")));
+  setHostObjectField(class_obj, "method",
+                     Value::makeHostFuncId(getHostFunctionIndex("class.method")));
+  setHostObjectField(class_obj, "get", Value::makeHostFuncId(getHostFunctionIndex("class.get")));
+  setHostObjectField(class_obj, "set", Value::makeHostFuncId(getHostFunctionIndex("class.set")));
   setGlobal("class", Value::makeObjectId(class_obj.id));
   setGlobal("Class", Value::makeObjectId(class_obj.id));
 
   auto prot_obj = heap_.allocateObject();
-  setHostObjectField(
-      prot_obj, "register",
-      Value::makeHostFuncId(getHostFunctionIndex("prot.register")));
-  setHostObjectField(prot_obj, "impl",
-                     Value::makeHostFuncId(getHostFunctionIndex("prot.impl")));
+  setHostObjectField(prot_obj, "register",
+                     Value::makeHostFuncId(getHostFunctionIndex("prot.register")));
+  setHostObjectField(prot_obj, "impl", Value::makeHostFuncId(getHostFunctionIndex("prot.impl")));
   setGlobal("prot", Value::makeObjectId(prot_obj.id));
 
   auto fmt_obj = heap_.allocateObject();
-  setHostObjectField(fmt_obj, "format",
-                     Value::makeHostFuncId(getHostFunctionIndex("fmt.format")));
-  setHostObjectField(fmt_obj, "hex",
-                     Value::makeHostFuncId(getHostFunctionIndex("fmt.hex")));
-  setHostObjectField(fmt_obj, "oct",
-                     Value::makeHostFuncId(getHostFunctionIndex("fmt.oct")));
-  setHostObjectField(fmt_obj, "bin",
-                     Value::makeHostFuncId(getHostFunctionIndex("fmt.bin")));
-  setHostObjectField(fmt_obj, "b64",
-                     Value::makeHostFuncId(getHostFunctionIndex("fmt.b64")));
-  setHostObjectField(
-      fmt_obj, "b64decode",
-      Value::makeHostFuncId(getHostFunctionIndex("fmt.b64decode")));
+  setHostObjectField(fmt_obj, "format", Value::makeHostFuncId(getHostFunctionIndex("fmt.format")));
+  setHostObjectField(fmt_obj, "hex", Value::makeHostFuncId(getHostFunctionIndex("fmt.hex")));
+  setHostObjectField(fmt_obj, "oct", Value::makeHostFuncId(getHostFunctionIndex("fmt.oct")));
+  setHostObjectField(fmt_obj, "bin", Value::makeHostFuncId(getHostFunctionIndex("fmt.bin")));
+  setHostObjectField(fmt_obj, "b64", Value::makeHostFuncId(getHostFunctionIndex("fmt.b64")));
+  setHostObjectField(fmt_obj, "b64decode",
+                     Value::makeHostFuncId(getHostFunctionIndex("fmt.b64decode")));
   setGlobal("fmt", Value::makeObjectId(fmt_obj.id));
 
   auto scheduler_obj = heap_.allocateObject();
-  setHostObjectField(
-      scheduler_obj, "info",
-      Value::makeHostFuncId(getHostFunctionIndex("scheduler.info")));
-  setHostObjectField(
-      scheduler_obj, "goroutines",
-      Value::makeHostFuncId(getHostFunctionIndex("scheduler.goroutines")));
-  setHostObjectField(
-      scheduler_obj, "goroutine",
-      Value::makeHostFuncId(getHostFunctionIndex("scheduler.goroutine")));
+  setHostObjectField(scheduler_obj, "info",
+                     Value::makeHostFuncId(getHostFunctionIndex("scheduler.info")));
+  setHostObjectField(scheduler_obj, "goroutines",
+                     Value::makeHostFuncId(getHostFunctionIndex("scheduler.goroutines")));
+  setHostObjectField(scheduler_obj, "goroutine",
+                     Value::makeHostFuncId(getHostFunctionIndex("scheduler.goroutine")));
   setGlobal("scheduler", Value::makeObjectId(scheduler_obj.id));
 
   // load() - script-level file loading
@@ -4464,11 +4191,10 @@ void VM::registerDefaultHostGlobals() {
     if (wlen > 0)
       exePath = winBuf;
 #endif
-    Value pathVal = exePath.empty()
-                        ? Value::makeNull()
-                        : Value::makeStringId(createRuntimeString(exePath).id);
-    Value cwdVal = Value::makeStringId(
-        createRuntimeString(std::filesystem::current_path().string()).id);
+    Value pathVal =
+        exePath.empty() ? Value::makeNull() : Value::makeStringId(createRuntimeString(exePath).id);
+    Value cwdVal =
+        Value::makeStringId(createRuntimeString(std::filesystem::current_path().string()).id);
 
     auto appIt = globals.find("app");
     if (appIt != globals.end() && appIt->second.isObjectId()) {
@@ -4478,17 +4204,15 @@ void VM::registerDefaultHostGlobals() {
         setHostObjectField(existingRef, "args", argsVal);
         setHostObjectField(existingRef, "path", pathVal);
         setHostObjectField(existingRef, "cwd", cwdVal);
-        setHostObjectField(
-            existingRef, "restart",
-            Value::makeHostFuncId(getHostFunctionIndex("app.restart")));
+        setHostObjectField(existingRef, "restart",
+                           Value::makeHostFuncId(getHostFunctionIndex("app.restart")));
       } else {
         auto app_obj = heap_.allocateObject();
         setHostObjectField(app_obj, "args", argsVal);
         setHostObjectField(app_obj, "path", pathVal);
         setHostObjectField(app_obj, "cwd", cwdVal);
-        setHostObjectField(
-            app_obj, "restart",
-            Value::makeHostFuncId(getHostFunctionIndex("app.restart")));
+        setHostObjectField(app_obj, "restart",
+                           Value::makeHostFuncId(getHostFunctionIndex("app.restart")));
         setGlobal("app", Value::makeObjectId(app_obj.id));
       }
     } else {
@@ -4496,9 +4220,8 @@ void VM::registerDefaultHostGlobals() {
       setHostObjectField(app_obj, "args", argsVal);
       setHostObjectField(app_obj, "path", pathVal);
       setHostObjectField(app_obj, "cwd", cwdVal);
-      setHostObjectField(
-          app_obj, "restart",
-          Value::makeHostFuncId(getHostFunctionIndex("app.restart")));
+      setHostObjectField(app_obj, "restart",
+                         Value::makeHostFuncId(getHostFunctionIndex("app.restart")));
       setGlobal("app", Value::makeObjectId(app_obj.id));
     }
   }
@@ -4506,150 +4229,95 @@ void VM::registerDefaultHostGlobals() {
   // FFI module object
   if (hasHostFunction("ffi.open")) {
     auto ffi_obj = heap_.allocateObject();
-    setHostObjectField(ffi_obj, "open",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.open")));
-    setHostObjectField(
-        ffi_obj, "close",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.close")));
-    setHostObjectField(ffi_obj, "sym",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.sym")));
-    setHostObjectField(ffi_obj, "call",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.call")));
-    setHostObjectField(ffi_obj, "cdef",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.cdef")));
-    setHostObjectField(
-        ffi_obj, "alloc",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.alloc")));
-    setHostObjectField(
-        ffi_obj, "allocBytes",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.allocBytes")));
-    setHostObjectField(ffi_obj, "free",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.free")));
-    setHostObjectField(
-        ffi_obj, "sizeof",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.sizeof")));
-    setHostObjectField(
-        ffi_obj, "alignof",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.alignof")));
-    setHostObjectField(
-        ffi_obj, "string",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.string")));
-    setHostObjectField(
-        ffi_obj, "cstring",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.cstring")));
-    setHostObjectField(
-        ffi_obj, "array",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.array")));
-    setHostObjectField(ffi_obj, "cast",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.cast")));
-    setHostObjectField(
-        ffi_obj, "newStruct",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.newStruct")));
-    setHostObjectField(
-        ffi_obj, "field",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.field")));
-    setHostObjectField(
-        ffi_obj, "setField",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.setField")));
-    setHostObjectField(
-        ffi_obj, "callback",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.callback")));
-    setHostObjectField(
-        ffi_obj, "closure",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.closure")));
-    setHostObjectField(
-        ffi_obj, "memcpy",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.memcpy")));
-    setHostObjectField(
-        ffi_obj, "memset",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.memset")));
-    setHostObjectField(ffi_obj, "var",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.var")));
-    setHostObjectField(ffi_obj, "get",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get")));
-    setHostObjectField(ffi_obj, "set",
-                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set")));
-    setHostObjectField(
-        ffi_obj, "get_i8",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i8")));
-    setHostObjectField(
-        ffi_obj, "set_i8",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i8")));
-    setHostObjectField(
-        ffi_obj, "get_i16",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i16")));
-    setHostObjectField(
-        ffi_obj, "set_i16",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i16")));
-    setHostObjectField(
-        ffi_obj, "get_i32",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i32")));
-    setHostObjectField(
-        ffi_obj, "set_i32",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i32")));
-    setHostObjectField(
-        ffi_obj, "get_i64",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i64")));
-    setHostObjectField(
-        ffi_obj, "set_i64",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i64")));
-    setHostObjectField(
-        ffi_obj, "get_u8",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u8")));
-    setHostObjectField(
-        ffi_obj, "set_u8",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u8")));
-    setHostObjectField(
-        ffi_obj, "get_u16",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u16")));
-    setHostObjectField(
-        ffi_obj, "set_u16",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u16")));
-    setHostObjectField(
-        ffi_obj, "get_u32",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u32")));
-    setHostObjectField(
-        ffi_obj, "set_u32",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u32")));
-    setHostObjectField(
-        ffi_obj, "get_u64",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u64")));
-    setHostObjectField(
-        ffi_obj, "set_u64",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u64")));
-    setHostObjectField(
-        ffi_obj, "get_f32",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_f32")));
-    setHostObjectField(
-        ffi_obj, "set_f32",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_f32")));
-    setHostObjectField(
-        ffi_obj, "get_f64",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_f64")));
-    setHostObjectField(
-        ffi_obj, "set_f64",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_f64")));
-    setHostObjectField(
-        ffi_obj, "get_ptr",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.get_ptr")));
-    setHostObjectField(
-        ffi_obj, "set_ptr",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.set_ptr")));
-    setHostObjectField(
-        ffi_obj, "ptr_add",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.ptr_add")));
-    setHostObjectField(
-        ffi_obj, "ptr_sub",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.ptr_sub")));
-    setHostObjectField(
-        ffi_obj, "ptr_to_uint",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.ptr_to_uint")));
-    setHostObjectField(
-        ffi_obj, "lastError",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.lastError")));
-    setHostObjectField(
-        ffi_obj, "clearError",
-        Value::makeHostFuncId(getHostFunctionIndex("ffi.clearError")));
+    setHostObjectField(ffi_obj, "open", Value::makeHostFuncId(getHostFunctionIndex("ffi.open")));
+    setHostObjectField(ffi_obj, "close", Value::makeHostFuncId(getHostFunctionIndex("ffi.close")));
+    setHostObjectField(ffi_obj, "sym", Value::makeHostFuncId(getHostFunctionIndex("ffi.sym")));
+    setHostObjectField(ffi_obj, "call", Value::makeHostFuncId(getHostFunctionIndex("ffi.call")));
+    setHostObjectField(ffi_obj, "cdef", Value::makeHostFuncId(getHostFunctionIndex("ffi.cdef")));
+    setHostObjectField(ffi_obj, "alloc", Value::makeHostFuncId(getHostFunctionIndex("ffi.alloc")));
+    setHostObjectField(ffi_obj, "allocBytes",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.allocBytes")));
+    setHostObjectField(ffi_obj, "free", Value::makeHostFuncId(getHostFunctionIndex("ffi.free")));
+    setHostObjectField(ffi_obj, "sizeof",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.sizeof")));
+    setHostObjectField(ffi_obj, "alignof",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.alignof")));
+    setHostObjectField(ffi_obj, "string",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.string")));
+    setHostObjectField(ffi_obj, "cstring",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.cstring")));
+    setHostObjectField(ffi_obj, "array", Value::makeHostFuncId(getHostFunctionIndex("ffi.array")));
+    setHostObjectField(ffi_obj, "cast", Value::makeHostFuncId(getHostFunctionIndex("ffi.cast")));
+    setHostObjectField(ffi_obj, "newStruct",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.newStruct")));
+    setHostObjectField(ffi_obj, "field", Value::makeHostFuncId(getHostFunctionIndex("ffi.field")));
+    setHostObjectField(ffi_obj, "setField",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.setField")));
+    setHostObjectField(ffi_obj, "callback",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.callback")));
+    setHostObjectField(ffi_obj, "closure",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.closure")));
+    setHostObjectField(ffi_obj, "memcpy",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.memcpy")));
+    setHostObjectField(ffi_obj, "memset",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.memset")));
+    setHostObjectField(ffi_obj, "var", Value::makeHostFuncId(getHostFunctionIndex("ffi.var")));
+    setHostObjectField(ffi_obj, "get", Value::makeHostFuncId(getHostFunctionIndex("ffi.get")));
+    setHostObjectField(ffi_obj, "set", Value::makeHostFuncId(getHostFunctionIndex("ffi.set")));
+    setHostObjectField(ffi_obj, "get_i8",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i8")));
+    setHostObjectField(ffi_obj, "set_i8",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i8")));
+    setHostObjectField(ffi_obj, "get_i16",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i16")));
+    setHostObjectField(ffi_obj, "set_i16",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i16")));
+    setHostObjectField(ffi_obj, "get_i32",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i32")));
+    setHostObjectField(ffi_obj, "set_i32",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i32")));
+    setHostObjectField(ffi_obj, "get_i64",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_i64")));
+    setHostObjectField(ffi_obj, "set_i64",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_i64")));
+    setHostObjectField(ffi_obj, "get_u8",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u8")));
+    setHostObjectField(ffi_obj, "set_u8",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u8")));
+    setHostObjectField(ffi_obj, "get_u16",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u16")));
+    setHostObjectField(ffi_obj, "set_u16",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u16")));
+    setHostObjectField(ffi_obj, "get_u32",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u32")));
+    setHostObjectField(ffi_obj, "set_u32",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u32")));
+    setHostObjectField(ffi_obj, "get_u64",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_u64")));
+    setHostObjectField(ffi_obj, "set_u64",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_u64")));
+    setHostObjectField(ffi_obj, "get_f32",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_f32")));
+    setHostObjectField(ffi_obj, "set_f32",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_f32")));
+    setHostObjectField(ffi_obj, "get_f64",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_f64")));
+    setHostObjectField(ffi_obj, "set_f64",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_f64")));
+    setHostObjectField(ffi_obj, "get_ptr",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.get_ptr")));
+    setHostObjectField(ffi_obj, "set_ptr",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.set_ptr")));
+    setHostObjectField(ffi_obj, "ptr_add",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.ptr_add")));
+    setHostObjectField(ffi_obj, "ptr_sub",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.ptr_sub")));
+    setHostObjectField(ffi_obj, "ptr_to_uint",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.ptr_to_uint")));
+    setHostObjectField(ffi_obj, "lastError",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.lastError")));
+    setHostObjectField(ffi_obj, "clearError",
+                       Value::makeHostFuncId(getHostFunctionIndex("ffi.clearError")));
     setGlobal("ffi", Value::makeObjectId(ffi_obj.id));
   }
 
@@ -4670,9 +4338,7 @@ void VM::buildNamespaceGlobals() {
   // Bridges register functions with dotted names but nothing bound the
   // prefix as a callable object, leaving them reachable only through
   // _G["prefix.suffix"].
-  std::unordered_map<std::string,
-                     std::vector<std::pair<std::string, Value>>>
-      namespaces;
+  std::unordered_map<std::string, std::vector<std::pair<std::string, Value>>> namespaces;
   for (const auto &[name, value] : host_function_globals_) {
     if (name.empty() || name[0] == '$')
       continue; // internal wrappers ($module_closure_...)
@@ -4710,8 +4376,7 @@ void VM::buildNamespaceGlobals() {
         // reachable as a callable: expose it as __call on the namespace so
         // both mode() and mode.set() work.
         auto bareIt = host_function_globals_.find(prefix);
-        if (bareIt != host_function_globals_.end() &&
-            getHostObjectField(ref, "__call").isNull()) {
+        if (bareIt != host_function_globals_.end() && getHostObjectField(ref, "__call").isNull()) {
           setHostObjectField(ref, "__call", bareIt->second);
         }
         continue;
@@ -4779,8 +4444,7 @@ void VM::registerDefaultPrototypes() {
   // Register builtin type protocol conformance so PROT_CHECK/PROT_CAST
   // can use the generic protocol dispatch instead of hardcoded checks.
   // Iterable: array, str, set, range, object, iterator
-  for (const char *name :
-       {"array", "str", "set", "range", "object", "iterator"}) {
+  for (const char *name : {"array", "str", "set", "range", "object", "iterator"}) {
     registerProtocolImpl("Iterable", name);
   }
   // Indexable: array, str, set, object
@@ -4817,8 +4481,7 @@ Value VM::invokeHostFunction(const std::string &name, uint32_t arg_count) {
   return result;
 }
 
-Value VM::invokeHostFunctionDirect(const std::string &name,
-                                   const std::vector<Value> &args) {
+Value VM::invokeHostFunctionDirect(const std::string &name, const std::vector<Value> &args) {
   auto it = host_functions.find(name);
   if (it == host_functions.end()) {
     return Value::makeNull();

@@ -3245,6 +3245,11 @@ if(ENABLE_QT AND QT_BACKEND_AVAILABLE AND ENABLE_QT_UI_BACKEND)
   add_havel_module_plugin(screenshot_gui ${CMAKE_SOURCE_DIR}/src/modules/screenshot_gui/ScreenshotGuiModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   target_include_directories(havel_mod_screenshot PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
   target_include_directories(havel_mod_screenshot_gui PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
+  # The Qt screenshot backend symbols are weak inline definitions in Qt 6
+  # headers; link the imported Qt targets or the plugin loads with
+  # "undefined symbol: QCoreApplication::self".
+  target_link_libraries(havel_mod_screenshot PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+  target_link_libraries(havel_mod_screenshot_gui PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
   target_include_directories(havel_mod_clipboardmgr PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
   target_include_directories(havel_mod_ui PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
   target_include_directories(havel_mod_file_automator_gui PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})

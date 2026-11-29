@@ -52,24 +52,23 @@ fn _closeDisplay(dpy) {
 }
 
 fn _ximageData(img) {
-  _data_ptr_ptr = ffi.ptr_add(img, 88)
-  ffi.get_ptr(_data_ptr_ptr)
+  ffi.get_ptr(ffi.ptr_add(img, 16))
 }
 
 fn _ximageWidth(img) {
-  ffi.get_i32(ffi.ptr_add(img, 40))
+  ffi.get_i32(ffi.ptr_add(img, 0))
 }
 
 fn _ximageHeight(img) {
-  ffi.get_i32(ffi.ptr_add(img, 44))
+  ffi.get_i32(ffi.ptr_add(img, 4))
 }
 
 fn _ximageBpl(img) {
-  ffi.get_i32(ffi.ptr_add(img, 96))
+  ffi.get_i32(ffi.ptr_add(img, 44))
 }
 
 fn _ximageBpp(img) {
-  ffi.get_i32(ffi.ptr_add(img, 24))
+  ffi.get_i32(ffi.ptr_add(img, 48))
 }
 
 fn _bgraToRgba(buf, width, height) {
@@ -89,7 +88,7 @@ fn _bgraToRgba(buf, width, height) {
 }
 
 fn _capture(dpy, root, x, y, w, h) {
-  _img = ffi.call(_XGetImage, "pointer", ["pointer", "uint64", "int32", "int32", "uint32", "uint32", "uint64"], _dpy, _root, _x, _y, _w, _h, _ALLPLANES)
+  _img = ffi.call(_XGetImage, "pointer", ["pointer", "uint64", "int32", "int32", "uint32", "uint32", "uint64", "int32"], dpy, root, x, y, w, h, _ALLPLANES, 2)
   if _img == 0 { return null }
   _iw = _ximageWidth(_img)
   _ih = _ximageHeight(_img)
@@ -120,10 +119,10 @@ fn all() {
   _dpy = _openDisplay()
   if _dpy == 0 { return null }
   _root = _rootWindow(_dpy)
-  _attr = ffi.allocBytes(104)
+  _attr = ffi.allocBytes(136)
   ffi.call(_XGetWindowAttributes, "int32", ["pointer", "uint64", "pointer"], _dpy, _root, _attr)
-  _w = ffi.get_i32(ffi.ptr_add(_attr, 40))
-  _h = ffi.get_i32(ffi.ptr_add(_attr, 44))
+  _w = ffi.get_i32(ffi.ptr_add(_attr, 8))
+  _h = ffi.get_i32(ffi.ptr_add(_attr, 12))
   ffi.free(_attr)
   _result = _capture(_dpy, _root, 0, 0, _w, _h)
   _closeDisplay(_dpy)
@@ -148,23 +147,23 @@ fn monitors() {
     _closeDisplay(_dpy)
     return []
   }
-  _noutput = ffi.get_i32(ffi.ptr_add(_res, 8))
-  _outputs_base = ffi.ptr_add(_res, 16)
+  _noutput = ffi.get_i32(ffi.ptr_add(_res, 32))
+  _outputs_base = ffi.get_ptr(ffi.ptr_add(_res, 40))
   _mons = []
   for _i in range(0, _noutput) {
-    _output = ffi.get_u32(ffi.ptr_add(_outputs_base, _i * 4))
-    _oinfo = ffi.call(_XRRGetOutputInfo, "pointer", ["pointer", "pointer", "uint32"], _dpy, _res, _output)
+    _output = ffi.get_u64(ffi.ptr_add(_outputs_base, _i * 8))
+    _oinfo = ffi.call(_XRRGetOutputInfo, "pointer", ["pointer", "pointer", "uint64"], _dpy, _res, _output)
     if _oinfo != 0 {
-      _connection = ffi.get_i32(ffi.ptr_add(_oinfo, 32))
-      _crtc = ffi.get_u64(ffi.ptr_add(_oinfo, 40))
+      _connection = ffi.get_i32(ffi.ptr_add(_oinfo, 48))
+      _crtc = ffi.get_u64(ffi.ptr_add(_oinfo, 8))
       if _connection == 0 && _crtc != 0 {
         _cinfo = ffi.call(_XRRGetCrtcInfo, "pointer", ["pointer", "pointer", "uint64"], _dpy, _res, _crtc)
         if _cinfo != 0 {
-          _mx = ffi.get_i32(_cinfo)
-          _my = ffi.get_i32(ffi.ptr_add(_cinfo, 4))
-          _mw = ffi.get_u32(ffi.ptr_add(_cinfo, 8))
-          _mh = ffi.get_u32(ffi.ptr_add(_cinfo, 12))
-          _name_ptr = ffi.get_ptr(ffi.ptr_add(_oinfo, 8))
+          _mx = ffi.get_i32(ffi.ptr_add(_cinfo, 8))
+          _my = ffi.get_i32(ffi.ptr_add(_cinfo, 12))
+          _mw = ffi.get_u32(ffi.ptr_add(_cinfo, 16))
+          _mh = ffi.get_u32(ffi.ptr_add(_cinfo, 20))
+          _name_ptr = ffi.get_ptr(ffi.ptr_add(_oinfo, 16))
           _name = ""
           if _name_ptr != 0 { _name = ffi.string(_name_ptr) }
           _mons.push({x: _mx, y: _my, width: _mw, height: _mh, name: _name, id: _output})
@@ -195,7 +194,7 @@ fn pixel(x, y) {
   _dpy = _openDisplay()
   if _dpy == 0 { return null }
   _root = _rootWindow(_dpy)
-  _img = ffi.call(_XGetImage, "pointer", ["pointer", "uint64", "int32", "int32", "uint32", "uint32", "uint64"], _dpy, _root, x, y, 1, 1, _ALLPLANES)
+  _img = ffi.call(_XGetImage, "pointer", ["pointer", "uint64", "int32", "int32", "uint32", "uint32", "uint64", "int32"], _dpy, _root, x, y, 1, 1, _ALLPLANES, 2)
   _result = null
   if _img != 0 {
     _data = _ximageData(_img)

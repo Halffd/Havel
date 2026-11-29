@@ -39,18 +39,15 @@ UIService::~UIService() {
   widgets_.clear();
 }
 
-void UIService::setApplicationMetadata(const UIBackend::ApplicationMetadata& meta) {
+void UIService::setApplicationMetadata(const UIBackend::ApplicationMetadata &meta) {
   appMeta_ = meta;
   appMetaSet_ = true;
 
   if (QApplication::instance()) {
-    QApplication::setApplicationName(
-        QString::fromStdString(meta.applicationName));
-    QApplication::setOrganizationName(
-        QString::fromStdString(meta.organizationName));
+    QApplication::setApplicationName(QString::fromStdString(meta.applicationName));
+    QApplication::setOrganizationName(QString::fromStdString(meta.organizationName));
     if (!meta.applicationVersion.empty()) {
-      QApplication::setApplicationVersion(
-          QString::fromStdString(meta.applicationVersion));
+      QApplication::setApplicationVersion(QString::fromStdString(meta.applicationVersion));
     }
     QApplication::setQuitOnLastWindowClosed(meta.quitOnLastWindowClosed);
   }
@@ -74,7 +71,8 @@ void UIService::resetPerRunState() {
 void UIService::ensureApp() {
   // Qt aborts the process from the QApplication constructor when no display
   // server is reachable; sandboxed runs (hvtest/ctest) never construct one.
-  if (havel::qtRuntimeUnavailable()) return;
+  if (havel::qtRuntimeUnavailable())
+    return;
   if (!QApplication::instance()) {
     if (appMetaSet_ && appMeta_.argc && appMeta_.argv) {
       new QApplication(*appMeta_.argc, appMeta_.argv);
@@ -86,13 +84,10 @@ void UIService::ensureApp() {
     appOwned_ = true;
 
     if (appMetaSet_) {
-      QApplication::setApplicationName(
-          QString::fromStdString(appMeta_.applicationName));
-      QApplication::setOrganizationName(
-          QString::fromStdString(appMeta_.organizationName));
+      QApplication::setApplicationName(QString::fromStdString(appMeta_.applicationName));
+      QApplication::setOrganizationName(QString::fromStdString(appMeta_.organizationName));
       if (!appMeta_.applicationVersion.empty()) {
-        QApplication::setApplicationVersion(
-            QString::fromStdString(appMeta_.applicationVersion));
+        QApplication::setApplicationVersion(QString::fromStdString(appMeta_.applicationVersion));
       }
       QApplication::setQuitOnLastWindowClosed(appMeta_.quitOnLastWindowClosed);
     }
@@ -190,8 +185,7 @@ std::shared_ptr<ui::UIElement> UIService::btn(const std::string &label) {
   return elem;
 }
 
-std::shared_ptr<ui::UIElement>
-UIService::input(const std::string &placeholder) {
+std::shared_ptr<ui::UIElement> UIService::input(const std::string &placeholder) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::INPUT);
   elem->id = nextId_++;
   elem->set("placeholder", placeholder);
@@ -199,8 +193,7 @@ UIService::input(const std::string &placeholder) {
   return elem;
 }
 
-std::shared_ptr<ui::UIElement>
-UIService::textarea(const std::string &placeholder) {
+std::shared_ptr<ui::UIElement> UIService::textarea(const std::string &placeholder) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::TEXTAREA);
   elem->id = nextId_++;
   elem->set("placeholder", placeholder);
@@ -208,8 +201,7 @@ UIService::textarea(const std::string &placeholder) {
   return elem;
 }
 
-std::shared_ptr<ui::UIElement> UIService::checkbox(const std::string &label,
-                                                   bool checked) {
+std::shared_ptr<ui::UIElement> UIService::checkbox(const std::string &label, bool checked) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::CHECKBOX);
   elem->id = nextId_++;
   elem->set("label", label);
@@ -217,8 +209,7 @@ std::shared_ptr<ui::UIElement> UIService::checkbox(const std::string &label,
   return elem;
 }
 
-std::shared_ptr<ui::UIElement> UIService::toggle(const std::string &label,
-                                                 bool value) {
+std::shared_ptr<ui::UIElement> UIService::toggle(const std::string &label, bool value) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::TOGGLE);
   elem->id = nextId_++;
   elem->set("label", label);
@@ -235,8 +226,7 @@ std::shared_ptr<ui::UIElement> UIService::slider(int min, int max, int value) {
   return elem;
 }
 
-std::shared_ptr<ui::UIElement>
-UIService::dropdown(const std::vector<std::string> &options) {
+std::shared_ptr<ui::UIElement> UIService::dropdown(const std::vector<std::string> &options) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::DROPDOWN);
   elem->id = nextId_++;
   // Store options as comma-separated or in a custom prop
@@ -370,6 +360,16 @@ QMainWindow *UIService::createWindow(ui::UIElement *element) {
 
   window->setWindowTitle(QString::fromStdString(title));
   window->resize(width, height);
+
+  // Honor explicit position properties. element.set("x"/"y") was stored but
+  // never read here, so setPos before show silently left the window at
+  // Qt's default position.
+  if (element->props.find("x") != element->props.end() &&
+      element->props.find("y") != element->props.end()) {
+    const int x = element->getProp("x", 0);
+    const int y = element->getProp("y", 0);
+    window->move(x, y);
+  }
 
   if (!resizable) {
     window->setFixedSize(width, height);
@@ -555,8 +555,7 @@ QWidget *UIService::createDivider(ui::UIElement *element) {
 
 QWidget *UIService::createSpacer(ui::UIElement *element) {
   int size = element->getProp("size", 10);
-  auto *spacer = new QSpacerItem(size, size, QSizePolicy::Expanding,
-                                 QSizePolicy::Expanding);
+  auto *spacer = new QSpacerItem(size, size, QSizePolicy::Expanding, QSizePolicy::Expanding);
   // Note: QSpacerItem isn't a QWidget, so we wrap it
   auto *widget = new QWidget();
   widget->setFixedSize(size, size);
@@ -667,11 +666,10 @@ void UIService::wireInputEvents(QLineEdit *input, ui::UIElement *element) {
     auto &handler = it->second;
     if (std::holds_alternative<ui::UIEventCallbackWithValue>(handler)) {
       auto callback = std::get<ui::UIEventCallbackWithValue>(handler);
-      QObject::connect(input, &QLineEdit::textChanged,
-                       [callback](const QString &text) {
-                         if (callback)
-                           callback(text.toStdString());
-                       });
+      QObject::connect(input, &QLineEdit::textChanged, [callback](const QString &text) {
+        if (callback)
+          callback(text.toStdString());
+      });
     }
   }
 
@@ -688,34 +686,30 @@ void UIService::wireInputEvents(QLineEdit *input, ui::UIElement *element) {
   }
 }
 
-void UIService::wireTextEditEvents(QTextEdit *textEdit,
-                                   ui::UIElement *element) {
+void UIService::wireTextEditEvents(QTextEdit *textEdit, ui::UIElement *element) {
   auto it = element->events.find(ui::EventType::CHANGE);
   if (it != element->events.end()) {
     auto &handler = it->second;
     if (std::holds_alternative<ui::UIEventCallbackWithValue>(handler)) {
       auto callback = std::get<ui::UIEventCallbackWithValue>(handler);
-      QObject::connect(textEdit, &QTextEdit::textChanged,
-                       [callback, textEdit]() {
-                         if (callback)
-                           callback(textEdit->toPlainText().toStdString());
-                       });
+      QObject::connect(textEdit, &QTextEdit::textChanged, [callback, textEdit]() {
+        if (callback)
+          callback(textEdit->toPlainText().toStdString());
+      });
     }
   }
 }
 
-void UIService::wireCheckboxEvents(QCheckBox *checkbox,
-                                   ui::UIElement *element) {
+void UIService::wireCheckboxEvents(QCheckBox *checkbox, ui::UIElement *element) {
   auto it = element->events.find(ui::EventType::CHANGE);
   if (it != element->events.end()) {
     auto &handler = it->second;
     if (std::holds_alternative<ui::UIEventCallbackWithValue>(handler)) {
       auto callback = std::get<ui::UIEventCallbackWithValue>(handler);
-        QObject::connect(checkbox, &QCheckBox::checkStateChanged,
-                       [callback](int state) {
-                         if (callback)
-                           callback(state == Qt::Checked ? "true" : "false");
-                       });
+      QObject::connect(checkbox, &QCheckBox::checkStateChanged, [callback](int state) {
+        if (callback)
+          callback(state == Qt::Checked ? "true" : "false");
+      });
     }
   }
 }
@@ -734,15 +728,13 @@ void UIService::wireSliderEvents(QSlider *slider, ui::UIElement *element) {
   }
 }
 
-void UIService::wireDropdownEvents(QComboBox *dropdown,
-                                   ui::UIElement *element) {
+void UIService::wireDropdownEvents(QComboBox *dropdown, ui::UIElement *element) {
   auto it = element->events.find(ui::EventType::CHANGE);
   if (it != element->events.end()) {
     auto &handler = it->second;
     if (std::holds_alternative<ui::UIEventCallbackWithValue>(handler)) {
       auto callback = std::get<ui::UIEventCallbackWithValue>(handler);
-      QObject::connect(dropdown,
-                       QOverload<int>::of(&QComboBox::currentIndexChanged),
+      QObject::connect(dropdown, QOverload<int>::of(&QComboBox::currentIndexChanged),
                        [callback, dropdown](int) {
                          if (callback)
                            callback(dropdown->currentText().toStdString());
@@ -755,8 +747,7 @@ void UIService::wireDropdownEvents(QComboBox *dropdown,
     auto &handler = selectIt->second;
     if (std::holds_alternative<ui::UIEventCallbackWithValue>(handler)) {
       auto callback = std::get<ui::UIEventCallbackWithValue>(handler);
-      QObject::connect(dropdown,
-                       QOverload<int>::of(&QComboBox::currentIndexChanged),
+      QObject::connect(dropdown, QOverload<int>::of(&QComboBox::currentIndexChanged),
                        [callback](int index) {
                          if (callback)
                            callback(std::to_string(index));
@@ -788,9 +779,8 @@ void UIService::applyStylesheet(QWidget *widget, ui::UIElement *element) {
   // Background color
   if (auto it = element->props.find("background"); it != element->props.end()) {
     if (std::holds_alternative<std::string>(it->second)) {
-      style +=
-          QString("background-color: %1; ")
-              .arg(QString::fromStdString(std::get<std::string>(it->second)));
+      style += QString("background-color: %1; ")
+                   .arg(QString::fromStdString(std::get<std::string>(it->second)));
     }
   }
 
@@ -798,25 +788,22 @@ void UIService::applyStylesheet(QWidget *widget, ui::UIElement *element) {
   if (auto it = element->props.find("color"); it != element->props.end()) {
     if (std::holds_alternative<std::string>(it->second)) {
       style +=
-          QString("color: %1; ")
-              .arg(QString::fromStdString(std::get<std::string>(it->second)));
+          QString("color: %1; ").arg(QString::fromStdString(std::get<std::string>(it->second)));
     }
   }
 
   // Font size
   if (auto it = element->props.find("fontSize"); it != element->props.end()) {
     if (std::holds_alternative<int64_t>(it->second)) {
-      style += QString("font-size: %1px; ")
-                   .arg(static_cast<int>(std::get<int64_t>(it->second)));
+      style += QString("font-size: %1px; ").arg(static_cast<int>(std::get<int64_t>(it->second)));
     }
   }
 
   // Font family
   if (auto it = element->props.find("fontFamily"); it != element->props.end()) {
     if (std::holds_alternative<std::string>(it->second)) {
-      style +=
-          QString("font-family: %1; ")
-              .arg(QString::fromStdString(std::get<std::string>(it->second)));
+      style += QString("font-family: %1; ")
+                   .arg(QString::fromStdString(std::get<std::string>(it->second)));
     }
   }
 
@@ -887,23 +874,20 @@ void UIService::alert(const std::string &message) {
 
 bool UIService::confirm(const std::string &message) {
   ensureApp();
-  auto result =
-      QMessageBox::question(nullptr, "Confirm", QString::fromStdString(message),
-                            QMessageBox::Yes | QMessageBox::No);
+  auto result = QMessageBox::question(nullptr, "Confirm", QString::fromStdString(message),
+                                      QMessageBox::Yes | QMessageBox::No);
   return result == QMessageBox::Yes;
 }
 
 std::string UIService::filePicker(const std::string &title) {
   ensureApp();
-  QString path =
-      QFileDialog::getOpenFileName(nullptr, QString::fromStdString(title));
+  QString path = QFileDialog::getOpenFileName(nullptr, QString::fromStdString(title));
   return path.toStdString();
 }
 
 std::string UIService::dirPicker(const std::string &title) {
   ensureApp();
-  QString path =
-      QFileDialog::getExistingDirectory(nullptr, QString::fromStdString(title));
+  QString path = QFileDialog::getExistingDirectory(nullptr, QString::fromStdString(title));
   return path.toStdString();
 }
 
@@ -911,8 +895,7 @@ void UIService::notify(const std::string &message, const std::string &type) {
   (void)type;
   ensureApp();
   // Use a simple message box for now
-  QMessageBox::information(nullptr, "Notification",
-                           QString::fromStdString(message));
+  QMessageBox::information(nullptr, "Notification", QString::fromStdString(message));
 }
 
 // Event pumping
@@ -949,7 +932,9 @@ void UIService::quitEventLoop(int exitCode) {
   }
 }
 
-bool UIService::hasActiveWindows() const { return openWindowCount_ > 0; }
+bool UIService::hasActiveWindows() const {
+  return openWindowCount_ > 0;
+}
 
 void UIService::onAllWindowsClosed(std::function<void()> callback) {
   allWindowsClosedCallback_ = std::move(callback);
@@ -991,8 +976,7 @@ std::string UIService::getValue(std::shared_ptr<ui::UIElement> element) {
   return "";
 }
 
-void UIService::setValue(std::shared_ptr<ui::UIElement> element,
-                         const std::string &value) {
+void UIService::setValue(std::shared_ptr<ui::UIElement> element, const std::string &value) {
   if (!element)
     return;
 
@@ -1050,8 +1034,8 @@ std::shared_ptr<ui::UIElement> UIService::menu(const std::string &title) {
   return elem;
 }
 
-std::shared_ptr<ui::UIElement>
-UIService::menuItem(const std::string &label, const std::string &shortcut) {
+std::shared_ptr<ui::UIElement> UIService::menuItem(const std::string &label,
+                                                   const std::string &shortcut) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::MENU_ITEM);
   elem->set("label", label);
   if (!shortcut.empty()) {
@@ -1071,8 +1055,7 @@ std::shared_ptr<ui::UIElement> UIService::menuSeparator() {
 // System Tray
 // ============================================================================
 
-void UIService::trayIcon(const std::string &iconPath,
-                         const std::string &tooltip) {
+void UIService::trayIcon(const std::string &iconPath, const std::string &tooltip) {
   ensureApp();
 
   if (!trayIcon_) {
@@ -1151,8 +1134,8 @@ void UIService::trayNotify(const std::string &title, const std::string &message,
     icon = QSystemTrayIcon::Critical;
   }
 
-  trayIcon_->showMessage(QString::fromStdString(title),
-                         QString::fromStdString(message), icon, 5000);
+  trayIcon_->showMessage(QString::fromStdString(title), QString::fromStdString(message), icon,
+                         5000);
 }
 
 void UIService::trayShow() {
@@ -1172,9 +1155,8 @@ bool UIService::trayIsVisible() const {
 }
 
 // Apply style to element
-void UIService::applyStyle(std::shared_ptr<ui::UIElement> element,
-                            const std::string &key,
-                            const ui::PropValue &value) {
+void UIService::applyStyle(std::shared_ptr<ui::UIElement> element, const std::string &key,
+                           const ui::PropValue &value) {
   if (!element)
     return;
   element->set(key, value);
@@ -1287,11 +1269,13 @@ protected:
         auto si = cmd.params.find("start");
         auto spi = cmd.params.find("span");
         double startAngle = si != cmd.params.end() && std::holds_alternative<double>(si->second)
-                                ? std::get<double>(si->second) : 0.0;
+                                ? std::get<double>(si->second)
+                                : 0.0;
         double spanAngle = spi != cmd.params.end() && std::holds_alternative<double>(spi->second)
-                               ? std::get<double>(spi->second) : 360.0;
-        p.drawArc(cx - r, cy - r, r * 2, r * 2,
-                  static_cast<int>(startAngle * 16), static_cast<int>(spanAngle * 16));
+                               ? std::get<double>(spi->second)
+                               : 360.0;
+        p.drawArc(cx - r, cy - r, r * 2, r * 2, static_cast<int>(startAngle * 16),
+                  static_cast<int>(spanAngle * 16));
       } else if (cmd.type == ui::CanvasCmdType::TEXT) {
         int x = cmd.getParam("x", 0), y = cmd.getParam("y", 0);
         auto ti = cmd.params.find("text");
@@ -1332,10 +1316,10 @@ private:
 };
 
 QWidget *UIService::createCanvas(ui::UIElement *element) {
-auto shared = element->shared_from_this();
-auto *canvas = new CanvasWidget(shared);
-applyStylesheet(static_cast<QWidget*>(canvas), element);
-return static_cast<QWidget*>(canvas);
+  auto shared = element->shared_from_this();
+  auto *canvas = new CanvasWidget(shared);
+  applyStylesheet(static_cast<QWidget *>(canvas), element);
+  return static_cast<QWidget *>(canvas);
 }
 
 void UIService::canvasFlush(std::shared_ptr<ui::UIElement> canvas) {
@@ -1357,186 +1341,235 @@ void UIService::canvasClear(std::shared_ptr<ui::UIElement> canvas) {
   canvasFlush(canvas);
 }
 
-
-void UIService::canvasDrawLine(std::shared_ptr<ui::UIElement> canvasEl, int x1, int y1, int x2, int y2) {
-    if (!canvasEl) return;
-    canvasEl->canvasCommands.push_back({ui::CanvasCmdType::LINE, {{"x1", static_cast<int64_t>(x1)}, {"y1", static_cast<int64_t>(y1)}, {"x2", static_cast<int64_t>(x2)}, {"y2", static_cast<int64_t>(y2)}}});
-    canvasFlush(canvasEl);
+void UIService::canvasDrawLine(std::shared_ptr<ui::UIElement> canvasEl, int x1, int y1, int x2,
+                               int y2) {
+  if (!canvasEl)
+    return;
+  canvasEl->canvasCommands.push_back({ui::CanvasCmdType::LINE,
+                                      {{"x1", static_cast<int64_t>(x1)},
+                                       {"y1", static_cast<int64_t>(y1)},
+                                       {"x2", static_cast<int64_t>(x2)},
+                                       {"y2", static_cast<int64_t>(y2)}}});
+  canvasFlush(canvasEl);
 }
 
-void UIService::canvasDrawRect(std::shared_ptr<ui::UIElement> canvasEl, int x, int y, int w, int h) {
-    if (!canvasEl) return;
-    canvasEl->canvasCommands.push_back({ui::CanvasCmdType::RECT, {{"x", static_cast<int64_t>(x)}, {"y", static_cast<int64_t>(y)}, {"w", static_cast<int64_t>(w)}, {"h", static_cast<int64_t>(h)}}});
-    canvasFlush(canvasEl);
+void UIService::canvasDrawRect(std::shared_ptr<ui::UIElement> canvasEl, int x, int y, int w,
+                               int h) {
+  if (!canvasEl)
+    return;
+  canvasEl->canvasCommands.push_back({ui::CanvasCmdType::RECT,
+                                      {{"x", static_cast<int64_t>(x)},
+                                       {"y", static_cast<int64_t>(y)},
+                                       {"w", static_cast<int64_t>(w)},
+                                       {"h", static_cast<int64_t>(h)}}});
+  canvasFlush(canvasEl);
 }
 
 void UIService::canvasDrawCircle(std::shared_ptr<ui::UIElement> canvasEl, int cx, int cy, int r) {
-    if (!canvasEl) return;
-    canvasEl->canvasCommands.push_back({ui::CanvasCmdType::CIRCLE, {{"cx", static_cast<int64_t>(cx)}, {"cy", static_cast<int64_t>(cy)}, {"r", static_cast<int64_t>(r)}}});
-    canvasFlush(canvasEl);
+  if (!canvasEl)
+    return;
+  canvasEl->canvasCommands.push_back({ui::CanvasCmdType::CIRCLE,
+                                      {{"cx", static_cast<int64_t>(cx)},
+                                       {"cy", static_cast<int64_t>(cy)},
+                                       {"r", static_cast<int64_t>(r)}}});
+  canvasFlush(canvasEl);
 }
 
-void UIService::canvasSetPen(std::shared_ptr<ui::UIElement> canvasEl, int r, int g, int b, int width) {
-    if (!canvasEl) return;
-    canvasEl->canvasCommands.push_back({ui::CanvasCmdType::SET_STROKE, {{"r", static_cast<int64_t>(r)}, {"g", static_cast<int64_t>(g)}, {"b", static_cast<int64_t>(b)}, {"width", static_cast<int64_t>(width)}}});
+void UIService::canvasSetPen(std::shared_ptr<ui::UIElement> canvasEl, int r, int g, int b,
+                             int width) {
+  if (!canvasEl)
+    return;
+  canvasEl->canvasCommands.push_back({ui::CanvasCmdType::SET_STROKE,
+                                      {{"r", static_cast<int64_t>(r)},
+                                       {"g", static_cast<int64_t>(g)},
+                                       {"b", static_cast<int64_t>(b)},
+                                       {"width", static_cast<int64_t>(width)}}});
 }
 
 void UIService::canvasFill(std::shared_ptr<ui::UIElement> canvasEl, int x, int y) {
-    if (!canvasEl) return;
-    canvasEl->canvasCommands.push_back({ui::CanvasCmdType::FILL_RECT, {{"x", static_cast<int64_t>(x)}, {"y", static_cast<int64_t>(y)}}});
-    canvasFlush(canvasEl);
+  if (!canvasEl)
+    return;
+  canvasEl->canvasCommands.push_back(
+      {ui::CanvasCmdType::FILL_RECT,
+       {{"x", static_cast<int64_t>(x)}, {"y", static_cast<int64_t>(y)}}});
+  canvasFlush(canvasEl);
 }
 
 void UIService::canvasBeginStroke(std::shared_ptr<ui::UIElement> canvasEl) {
-    if (!canvasEl) return;
-    canvasEl->canvasCommands.push_back({ui::CanvasCmdType::SET_STROKE, {}});
+  if (!canvasEl)
+    return;
+  canvasEl->canvasCommands.push_back({ui::CanvasCmdType::SET_STROKE, {}});
 }
 
 void UIService::canvasEndStroke(std::shared_ptr<ui::UIElement> canvasEl) {
-    if (!canvasEl) return;
-    canvasEl->canvasCommands.push_back({ui::CanvasCmdType::SET_FILL, {}});
-    canvasFlush(canvasEl);
+  if (!canvasEl)
+    return;
+  canvasEl->canvasCommands.push_back({ui::CanvasCmdType::SET_FILL, {}});
+  canvasFlush(canvasEl);
 }
 
 bool UIService::canvasUndo(std::shared_ptr<ui::UIElement> canvasEl) {
-    if (!canvasEl) return false;
+  if (!canvasEl)
     return false;
+  return false;
 }
 
-std::vector<int> UIService::canvasLassoSelect(std::shared_ptr<ui::UIElement> canvasEl, int x, int y) {
-    (void)canvasEl; (void)x; (void)y;
-    return {};
+std::vector<int> UIService::canvasLassoSelect(std::shared_ptr<ui::UIElement> canvasEl, int x,
+                                              int y) {
+  (void)canvasEl;
+  (void)x;
+  (void)y;
+  return {};
 }
 
 int64_t UIService::timerCreate(int intervalMs, bool singleShot, UIBackend::TimerCallback cb) {
-    ensureApp();
-    auto *timer = new QTimer();
-    timer->setInterval(intervalMs);
-    timer->setSingleShot(singleShot);
-    if (cb) {
-        QObject::connect(timer, &QTimer::timeout, [cb]() { cb(); });
-    }
-    int64_t id = nextTimerId_++;
-    timers_[id] = timer;
-    return id;
+  ensureApp();
+  auto *timer = new QTimer();
+  timer->setInterval(intervalMs);
+  timer->setSingleShot(singleShot);
+  if (cb) {
+    QObject::connect(timer, &QTimer::timeout, [cb]() { cb(); });
+  }
+  int64_t id = nextTimerId_++;
+  timers_[id] = timer;
+  return id;
 }
 
 void UIService::timerStart(int64_t timerId) {
-    auto it = timers_.find(timerId);
-    if (it != timers_.end()) it->second->start();
+  auto it = timers_.find(timerId);
+  if (it != timers_.end())
+    it->second->start();
 }
 
 void UIService::timerStop(int64_t timerId) {
-    auto it = timers_.find(timerId);
-    if (it != timers_.end()) it->second->stop();
+  auto it = timers_.find(timerId);
+  if (it != timers_.end())
+    it->second->stop();
 }
 
 bool UIService::timerIsActive(int64_t timerId) const {
-    auto it = timers_.find(timerId);
-    if (it != timers_.end()) return it->second->isActive();
-    return false;
+  auto it = timers_.find(timerId);
+  if (it != timers_.end())
+    return it->second->isActive();
+  return false;
 }
 
 void UIService::timerSetInterval(int64_t timerId, int intervalMs) {
-    auto it = timers_.find(timerId);
-    if (it != timers_.end()) it->second->setInterval(intervalMs);
+  auto it = timers_.find(timerId);
+  if (it != timers_.end())
+    it->second->setInterval(intervalMs);
 }
 
 void UIService::timerSetSingleShot(int64_t timerId, bool singleShot) {
-    auto it = timers_.find(timerId);
-    if (it != timers_.end()) it->second->setSingleShot(singleShot);
+  auto it = timers_.find(timerId);
+  if (it != timers_.end())
+    it->second->setSingleShot(singleShot);
 }
 
 void UIService::timerDestroy(int64_t timerId) {
-    auto it = timers_.find(timerId);
-    if (it != timers_.end()) {
-        it->second->deleteLater();
-        timers_.erase(it);
-    }
+  auto it = timers_.find(timerId);
+  if (it != timers_.end()) {
+    it->second->deleteLater();
+    timers_.erase(it);
+  }
 }
 
 void *UIService::settingsCreate(const std::string &org, const std::string &app) {
-    return new QSettings(QString::fromStdString(org), QString::fromStdString(app));
+  return new QSettings(QString::fromStdString(org), QString::fromStdString(app));
 }
 
 void UIService::settingsDestroy(void *settings) {
-    static_cast<QSettings*>(settings)->deleteLater();
+  static_cast<QSettings *>(settings)->deleteLater();
 }
 
 void UIService::settingsSetValue(void *settings, const std::string &key, const std::string &value) {
-    auto *s = static_cast<QSettings*>(settings);
-    if (s) s->setValue(QString::fromStdString(key), QString::fromStdString(value));
+  auto *s = static_cast<QSettings *>(settings);
+  if (s)
+    s->setValue(QString::fromStdString(key), QString::fromStdString(value));
 }
 
-std::string UIService::settingsValue(void *settings, const std::string &key, const std::string &defaultValue) {
-    auto *s = static_cast<QSettings*>(settings);
-    if (!s) return defaultValue;
-    QVariant v = s->value(QString::fromStdString(key), QString::fromStdString(defaultValue));
-    return v.toString().toStdString();
+std::string UIService::settingsValue(void *settings, const std::string &key,
+                                     const std::string &defaultValue) {
+  auto *s = static_cast<QSettings *>(settings);
+  if (!s)
+    return defaultValue;
+  QVariant v = s->value(QString::fromStdString(key), QString::fromStdString(defaultValue));
+  return v.toString().toStdString();
 }
 
 bool UIService::settingsContains(void *settings, const std::string &key) {
-    auto *s = static_cast<QSettings*>(settings);
-    if (!s) return false;
-    return s->contains(QString::fromStdString(key));
+  auto *s = static_cast<QSettings *>(settings);
+  if (!s)
+    return false;
+  return s->contains(QString::fromStdString(key));
 }
 
 void UIService::settingsRemove(void *settings, const std::string &key) {
-    auto *s = static_cast<QSettings*>(settings);
-    if (s) s->remove(QString::fromStdString(key));
+  auto *s = static_cast<QSettings *>(settings);
+  if (s)
+    s->remove(QString::fromStdString(key));
 }
 
 void UIService::settingsSync(void *settings) {
-    auto *s = static_cast<QSettings*>(settings);
-    if (s) s->sync();
+  auto *s = static_cast<QSettings *>(settings);
+  if (s)
+    s->sync();
 }
 
 std::string UIService::colorPicker(const std::string &initialColor) {
-    QColor initial = QColor(QString::fromStdString(initialColor));
-    QColor color = QColorDialog::getColor(initial, nullptr, "Select Color");
-    if (color.isValid()) return color.name().toStdString();
-    return "";
+  QColor initial = QColor(QString::fromStdString(initialColor));
+  QColor color = QColorDialog::getColor(initial, nullptr, "Select Color");
+  if (color.isValid())
+    return color.name().toStdString();
+  return "";
 }
 
 std::string UIService::fontPicker(const std::string &initialFont) {
-    bool ok = false;
-    QFont initial;
-    if (!initialFont.empty()) initial.fromString(QString::fromStdString(initialFont));
-    QFont font = QFontDialog::getFont(&ok, initial, nullptr, "Select Font");
-    if (ok) return font.toString().toStdString();
-    return "";
+  bool ok = false;
+  QFont initial;
+  if (!initialFont.empty())
+    initial.fromString(QString::fromStdString(initialFont));
+  QFont font = QFontDialog::getFont(&ok, initial, nullptr, "Select Font");
+  if (ok)
+    return font.toString().toStdString();
+  return "";
 }
 
-std::string UIService::inputText(const std::string &title, const std::string &label, const std::string &defaultValue) {
-    bool ok = false;
-    QString text = QInputDialog::getText(nullptr, QString::fromStdString(title),
-        QString::fromStdString(label), QLineEdit::Normal,
-        QString::fromStdString(defaultValue), &ok);
-    if (ok) return text.toStdString();
-    return "";
+std::string UIService::inputText(const std::string &title, const std::string &label,
+                                 const std::string &defaultValue) {
+  bool ok = false;
+  QString text =
+      QInputDialog::getText(nullptr, QString::fromStdString(title), QString::fromStdString(label),
+                            QLineEdit::Normal, QString::fromStdString(defaultValue), &ok);
+  if (ok)
+    return text.toStdString();
+  return "";
 }
 
-int64_t UIService::inputInt(const std::string &title, const std::string &label, int defaultValue, int min, int max, int step) {
-    bool ok = false;
-    (void)step;
-    int value = QInputDialog::getInt(nullptr, QString::fromStdString(title),
-        QString::fromStdString(label), defaultValue, min, max, step, &ok);
-    if (ok) return static_cast<int64_t>(value);
-    return static_cast<int64_t>(defaultValue);
+int64_t UIService::inputInt(const std::string &title, const std::string &label, int defaultValue,
+                            int min, int max, int step) {
+  bool ok = false;
+  (void)step;
+  int value =
+      QInputDialog::getInt(nullptr, QString::fromStdString(title), QString::fromStdString(label),
+                           defaultValue, min, max, step, &ok);
+  if (ok)
+    return static_cast<int64_t>(value);
+  return static_cast<int64_t>(defaultValue);
 }
 
 ScreenshotManager *UIService::getScreenshotManager() {
-    if (!screenshotManager_) {
-        // Only create ScreenshotManager if QApplication exists AND display is available
-        if (QApplication::instance()) {
-            // Check if we have a display connection
-            QGuiApplication* guiApp = qobject_cast<QGuiApplication*>(QApplication::instance());
-            if (guiApp && !guiApp->screens().isEmpty()) {
-                screenshotManager_ = std::make_unique<ScreenshotManager>(nullptr);
-            }
-        }
+  if (!screenshotManager_) {
+    // Only create ScreenshotManager if QApplication exists AND display is available
+    if (QApplication::instance()) {
+      // Check if we have a display connection
+      QGuiApplication *guiApp = qobject_cast<QGuiApplication *>(QApplication::instance());
+      if (guiApp && !guiApp->screens().isEmpty()) {
+        screenshotManager_ = std::make_unique<ScreenshotManager>(nullptr);
+      }
     }
-    return screenshotManager_.get();
+  }
+  return screenshotManager_.get();
 }
 
 } // namespace havel::host

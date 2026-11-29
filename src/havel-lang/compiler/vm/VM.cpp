@@ -2189,8 +2189,8 @@ bool VM::hotkeyConditionAllows(Scheduler::Goroutine *g) {
   // read inside this eval (gate said true but window had changed) or a
   // grab/ungrab ordering gap (gate false, OS still routing keys to us).
   if (debugging::debug_hotkeys) {
-    ::havel::debug("[VM] gate gid={} key='{}' t={}us allow={} (prev={})",
-                   g->id, g->hotkey_condition_alias,
+    ::havel::debug("[VM] gate gid={} key='{}' t={}us allow={} (prev={})", g->id,
+                   g->hotkey_condition_alias,
                    std::chrono::duration_cast<std::chrono::microseconds>(
                        std::chrono::steady_clock::now().time_since_epoch())
                        .count(),
@@ -2256,8 +2256,7 @@ void VM::runDispatchLoop(size_t stop_frame_depth) {
   // scheduling behaviour - the fast path observes a suspension request
   // every 8192 instructions, the slow path every instruction - and that
   // difference is load-bearing for the conditional-hotkey yield pump.
-  const bool use_fast_path =
-      !debugger_attached_ && !has_profiling && !has_tracing;
+  const bool use_fast_path = !debugger_attached_ && !has_profiling && !has_tracing;
 
   if (g_sleep_trace) {
     // fprintf(stderr, "[SLEEPDBG] runDispatchLoop enter stop=%zu frames=%zu last=%d susp=%d\n",

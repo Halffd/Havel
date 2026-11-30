@@ -260,6 +260,18 @@ bool WindowService::toggleFullscreen(uint64_t id) {
   return wm_ && wm_->toggleFullscreen(id);
 }
 
+bool WindowService::isFullscreen(uint64_t id) const {
+  return wm_ && id != 0 && wm_->IsWindowFullscreen(static_cast<wID>(id));
+}
+
+bool WindowService::setFullscreen(uint64_t id, bool enable) {
+  if (!wm_ || id == 0)
+    return false;
+  if (wm_->IsWindowFullscreen(static_cast<wID>(id)) == enable)
+    return true;
+  return wm_->toggleFullscreen(id);
+}
+
 bool WindowService::setFloating(uint64_t id, bool floating) {
   return wm_ && wm_->setFloating(id, floating);
 }

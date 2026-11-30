@@ -1776,38 +1776,63 @@ Value UIBridge::handleWindowMove(const std::vector<Value> &args,
 }
 
 
-Value UIBridge::handleWindowMoveRel(const std::vector<Value> &args,
-                                     const HostContext *ctx) {
-  // moveRel(dx, dy, dw, dh) - relative move+resize on active window
-  // moveRel(winId, dx, dy, dw, dh) - same on specific window
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowMoveRel(const std::vector<Value> &args, const HostContext *ctx) {
+  // Supported signatures:
+  //   moveRel(dx, dy)                    - move active window
+  //   moveRel(winId, dx, dy)             - move specific window
+  //   moveRel(dx, dy, dw, dh)            - move+resize active window
+  //   moveRel(winId, dx, dy, dw, dh)     - move+resize specific window
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
+  auto *vm = static_cast<VM *>(ctx->vm);
+
   uint64_t wid = 0;
-  int dIdx = 0;
-  if (args.size() >= 5) {  // first arg is window ID
-    wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
+  size_t dIdx = 0;
+  bool resize = false;
+  if (args.size() == 2 || args.size() == 4) {
+    // Active-window forms. Four arguments are the move+resize variant.
+    resize = args.size() == 4;
+  } else if (args.size() == 3 || args.size() >= 5) {
+    // Explicit-window forms. The first argument is the id/object/selector.
+    wid = resolveWindowId(args[0], winService, vm);
     dIdx = 1;
-  } else if (args.size() >= 4) {  // use active window, all 4 are deltas
-    auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
-    wid = info.id;
+    resize = args.size() >= 5;
   } else {
     return Value::makeBool(false);
   }
-  if (wid == 0 || args.size() < static_cast<size_t>(dIdx + 4))
+
+  if (wid == 0) {
+    auto info = winService.getActiveWindowInfo();
+    if (!info.valid)
+      return Value::makeBool(false);
+    wid = info.id;
+  }
+  if (wid == 0)
+    return Value::makeBool(false);
+  if (args.size() < dIdx + (resize ? 4 : 2))
     return Value::makeBool(false);
 
+  auto number = [](const Value &v) -> int {
+    if (v.isInt())
+      return static_cast<int>(v.asInt());
+    if (v.isDouble())
+      return static_cast<int>(v.asDouble());
+    return 0;
+  };
   auto cur = winService.getWindowInfo(wid);
-  if (!cur.valid) return Value::makeBool(false);
+  if (!cur.valid)
+    return Value::makeBool(false);
 
-  int dx = 0, dy = 0, dw = 0, dh = 0;
-  if (auto *v = (args[dIdx].isInt() ? &args[dIdx] : nullptr)) dx = static_cast<int>(v->asInt());
-  if (auto *v = (args[dIdx + 1].isInt() ? &args[dIdx + 1] : nullptr)) dy = static_cast<int>(v->asInt());
-  if (auto *v = (args[dIdx + 2].isInt() ? &args[dIdx + 2] : nullptr)) dw = static_cast<int>(v->asInt());
-  if (auto *v = (args[dIdx + 3].isInt() ? &args[dIdx + 3] : nullptr)) dh = static_cast<int>(v->asInt());
-
-  return Value(winService.moveResizeWindow(wid, cur.x + dx, cur.y + dy,
-                                            cur.width + dw, cur.height + dh));
+  int dx = number(args[dIdx]);
+  int dy = number(args[dIdx + 1]);
+  if (!resize) {
+    return Value(winService.moveWindow(wid, cur.x + dx, cur.y + dy));
+  }
+  int dw = number(args[dIdx + 2]);
+  int dh = number(args[dIdx + 3]);
+  return Value(
+      winService.moveResizeWindow(wid, cur.x + dx, cur.y + dy, cur.width + dw, cur.height + dh));
 }
 
 
@@ -2170,22 +2195,34 @@ UIBridge::handleWindowCenter(const std::vector<Value> &args,
 }
 
 
-Value UIBridge::handleWindowFullscreen(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowFullscreen(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
+  auto *vm = static_cast<VM *>(ctx->vm);
+
   uint64_t wid = 0;
-  if (!args.empty()) {
-    wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
-  } else {
+  bool haveEnable = false;
+  bool enable = true;
+  for (const auto &arg : args) {
+    if (arg.isBool()) {
+      enable = arg.asBool();
+      haveEnable = true;
+    } else if (wid == 0) {
+      wid = resolveWindowId(arg, winService, vm);
+    }
+  }
+  if (wid == 0) {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
     return Value::makeBool(false);
-  return Value::makeBool(winService.toggleFullscreen(wid));
+  if (!haveEnable)
+    return Value::makeBool(winService.toggleFullscreen(wid));
+  return Value::makeBool(winService.setFullscreen(wid, enable));
 }
 
 

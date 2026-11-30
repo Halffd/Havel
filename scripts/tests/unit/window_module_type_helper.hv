@@ -1,0 +1,15 @@
+// What: window module uses the runtime type() helper in id resolution.
+// Why: typeof is not a callable in the C++ pipeline; module-level helpers
+//      raised "Undefined variable: 'typeof'" before reaching any backend.
+// Expected: modules/app/window.hv uses type() and contains no typeof() calls.
+
+use fs
+
+src = fs.read("modules/app/window.hv")
+
+assert(!src.includes("typeof("), "no unresolvable typeof calls remain")
+assert(src.includes("type(x) == \"int\""), "integer ids use type()")
+assert(src.includes("type(x) == \"object\""), "window objects use type()")
+assert(src.includes("type(target) == \"int\""), "target ids use type()")
+
+println("PASS window_module_type_helper")

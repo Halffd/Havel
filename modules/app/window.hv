@@ -1267,7 +1267,7 @@ fn findAllBySpec(spec) {
 // ============================================================
 
 fn _resolveTarget(target) {
-	if typeof(target) == "int" { return Window(target) }
+	if type(target) == "int" { return Window(target) }
 	_w = findBySpec(target)
 	_w
 }
@@ -1806,9 +1806,9 @@ fn wlCurrentDesktop() { getInterface().currentDesktop() }
 
 fn _resolveId(x) {
     if x == 0 || x == null { return activeId() }
-    if typeof(x) == "int" { return x }
+    if type(x) == "int" { return x }
     // Window instance / snapshot — both have .id
-    if typeof(x) == "object" && x.id != null { return x.id }
+    if type(x) == "object" && x.id != null { return x.id }
     0
 }
 

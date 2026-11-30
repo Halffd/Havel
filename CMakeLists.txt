@@ -3010,6 +3010,19 @@ function(add_havel_module_plugin MODULE_NAME MODULE_SOURCE)
     C_STANDARD_REQUIRED ON
     POSITION_INDEPENDENT_CODE ON
     INTERPROCEDURAL_OPTIMIZATION OFF
+    # Plugins are dlopen'd, and glibc resolves a dlopen'd object's OWN
+    # dependencies from that object's RUNPATH - the executable's RUNPATH
+    # does not propagate to it. havel_mod_ffi needs libhavel_ffi_types.so,
+    # which lives in the build root and in <prefix>/lib, i.e. one and two
+    # levels above the plugin in every layout (build: <build>/modules;
+    # toolchain copy: <tc>/modules; install: <prefix>/lib/havel/modules).
+    # Without this, the plugin loads only where an ld.so cache entry or
+    # LD_LIBRARY_PATH happens to mask the gap (observed: a stale
+    # /usr/lib/libhavel_ffi_types.so from an earlier `build.sh install`
+    # made the build tree look healthy while a copied toolchain failed
+    # with "libhavel_ffi_types.so: cannot open shared object file").
+    BUILD_RPATH "$ORIGIN:$ORIGIN/.."
+    INSTALL_RPATH "$ORIGIN:$ORIGIN/..:$ORIGIN/../.."
   )
   target_compile_options(${MODULE_TARGET} PRIVATE ${HAVEL_NO_LTO_FLAG})
   target_link_options(${MODULE_TARGET} PRIVATE ${HAVEL_NO_LTO_FLAG})
@@ -3726,6 +3739,33 @@ if(ENABLE_TESTS AND GTest_FOUND)
         ${HAVEL_LINK_GROUP_END}
     )
     add_test(NAME io_x11_state_mask_test COMMAND io_x11_state_mask_test)
+
+    # havel::X11IOBackend::Cleanup - the exit-cleanup ordering guard. Exit
+    # cleanup runs DisplayManager::Close() (XCloseDisplay) BEFORE
+    # IO::cleanup() reaches the backend, which still held the freed Display*
+    # and died in XSync <- _XReply (coredump 3006494, REPL exit). The guard
+    # skips all X protocol traffic once DisplayManager no longer owns a
+    # display. The test runs that post-close state with a deliberately bogus
+    # Display*: the pre-fix code faults, the guarded code is a no-op.
+    add_executable(io_x11_exit_cleanup_order_test
+        tests/io_x11_exit_cleanup_order_ut.cpp
+    )
+    target_include_directories(io_x11_exit_cleanup_order_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(io_x11_exit_cleanup_order_test PRIVATE cxx_std_23)
+    target_link_libraries(io_x11_exit_cleanup_order_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME io_x11_exit_cleanup_order_test COMMAND io_x11_exit_cleanup_order_test)
 
     # havel::ShouldRetrySelectInput - the rule that decides whether the X11
     # adapter re-requests the root window event subscription. The X server

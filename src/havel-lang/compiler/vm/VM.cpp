@@ -8745,6 +8745,22 @@ bool VM::isModuleNamespace(const Value &value) const {
   return false;
 }
 
+std::string VM::moduleNamespaceName(const Value &value) const {
+  if (!value.isObjectId())
+    return "";
+  if (module_namespace_names_.empty())
+    return "";
+  const uint32_t objId = value.asObjectId();
+  Value bound;
+  for (const auto &name : module_namespace_names_) {
+    if (!findGlobalValueByName(name, &bound))
+      continue;
+    if (bound.isObjectId() && bound.asObjectId() == objId)
+      return name;
+  }
+  return "";
+}
+
 std::optional<Value> VM::getGlobalThreadSafe(const std::string &name) const {
   std::shared_lock lock(globals_mutex_);
   auto it = globals.find(name);

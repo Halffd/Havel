@@ -566,7 +566,6 @@ bool VM::execControlFlowOp(const Instruction &instruction) {
             if (git != globals.end() && git->second.isObjectId()) {
               receiver = git->second;
               instanceObj = heap_.object(receiver.asObjectId());
-
             } else {
               std::string capModName = modName;
               capModName[0] = static_cast<char>(toupper(static_cast<unsigned char>(capModName[0])));
@@ -842,8 +841,8 @@ bool VM::execControlFlowOp(const Instruction &instruction) {
       if (isPipeCall && arg_count == 0) {
         auto defIt = globals.find(method_name);
         if (defIt != globals.end() && !defIt->second.isFunctionObjId() &&
-            !defIt->second.isClosureId() && !defIt->second.isHostFuncId() &&
-            receiver.isInt() && defIt->second.isInt()) {
+            !defIt->second.isClosureId() && !defIt->second.isHostFuncId() && receiver.isInt() &&
+            defIt->second.isInt()) {
           pushStack(Value(static_cast<int64_t>(receiver.asInt()) |
                           static_cast<int64_t>(defIt->second.asInt())));
           break;
@@ -852,18 +851,22 @@ bool VM::execControlFlowOp(const Instruction &instruction) {
       // A module namespace has a closed member set: every function and
       // constant it publishes is a field of the namespace object. A name
       // that is not among them is a typo or a removed API, not a missing
-      // key - so raise instead of resolving to null.
+      // key - so raise instead of resolving to null. Plain-object receivers
+      // (and pipe stages) keep null-valued lookup.
       //
       // Resolving to null was actively harmful: `window.getPid()` returned
       // null, and the error surfaced later in whatever consumed it
       // ("__proc.kill() requires a number PID"), naming the consumer
       // instead of the typo. See
       // docs/known-issues/unknown-member-silently-null.md.
-      if (isModuleNamespace(recv)) {
-        throw ScriptThrow{Value::makeStringId(
-            heap_.allocateString("Unknown member '" + method_name +
-                                 "' on module namespace")
-                .id)};
+      // isModuleNamespace consults the name registry populated at
+      // publication (markModuleNamespace), not a hand-maintained list.
+      if (!isPipeCall && receiver.isObjectId() && isModuleNamespace(receiver)) {
+        std::string ns = moduleNamespaceName(receiver);
+        throwError(ns.empty()
+                       ? "Unknown member '" + method_name + "' on module namespace"
+                       : "Unknown member '" + method_name + "' on module namespace '" + ns +
+                             "' (no such host function or module member)");
       }
       pushStack(Value::makeNull());
       break;

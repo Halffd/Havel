@@ -3,8 +3,8 @@
 ## Status
 
 Fixed. An unknown member CALL on a module namespace now raises
-`Unknown member '<name>' on module namespace` at the call site, in both
-the interpreter and the JIT.
+`Unknown member '<name>' on module namespace '<ns>'` at the call site, in
+both the interpreter and the JIT.
 
 Scope: member CALLS (`window.getPid()`). A bare property READ
 (`window.getPid`, without parentheses) still yields null - that path is
@@ -123,3 +123,86 @@ object read in the language and is a separate decision.
 
 - `docs/reference/host-functions.md` - the list of real window/process
   host functions.
+
+## Resolution (2026-11-28)
+
+Language decision: **error on the call site**, the strictest option. Scope
+is the enumerable set - receivers bound to a global whose name owns
+registered host functions (window.*, fs.*, config.*, string.*, ...). A
+plain object keeps null-valued lookup, and so does a local .hv module
+namespace (its members are closures, not host-registered names).
+
+Implementation, identical in both dispatch paths so interpreted and tiered
+runs agree:
+
+- VM::namespaceNameForObjectId (VM.hpp): classifies the receiver by
+  global binding plus a host-function-name prefix ("<name>.*"). Markers
+  (__module__/__lazy__) were tried first and abandoned: namespace objects
+  are built in several places (host bridges such as UIBridge, lazy-module
+  vivification, the .hv wrapper path) and most carry no marker.
+- VMControlFlow.cpp unresolved arm: namespace receiver -> throwError
+  "Unknown member 'getPid' on module namespace 'window' (no such host
+  function or module member)"; plain objects keep the pipe-stage/
+  null-valued path.
+- JitRuntimeBridges.cpp havel_vm_call_method: same classifier, same message.
+
+Fallout the strictness exposed (all silently-nulling before, all fixed):
+fs.remove and fs.remove_all never existed - the real API is fs.delete
+(files) and fs.rmdir(path, true) (recursive trees). Twelve cleanup call
+sites in scripts/smoke were deleting nothing and leaking fixtures; the
+known issue's "the null is the only signal, and it is a weak one" case
+study just paid out within one gate run.
+
+Regression: scripts/smoke/test_unknown_module_member_errors.hv (both
+namespaces raise, plain objects and local modules stay null, known
+members still resolve); mutation-verified by disabling the classifier.
+
+## Merge with the havel-3 implementation (2026-11-29)
+
+havel-3 had independently implemented the same feature (commit 4765949a4,
+"vm: raise on an unknown member of a module namespace; refuse self-signals").
+This main-side implementation was merged into havel-3 in
+/home/void/repos/havel, conflicts resolved as follows:
+
+- Kept THEIR classifier (markModuleNamespace / isModuleNamespace): a registry
+  populated at publication sites, no hand-maintained name list, follows the
+  LOAD_GLOBAL lookup chain. This main-side scan-based classifier
+  (namespaceNameForObjectId, prefix-matching against host_function_names_)
+  was REMOVED - the registry approach subsumes it.
+- Kept MY error mechanics (throwError, uncatchable) and the extended message
+  naming the namespace.
+- Bridge side: one consolidated block calling the same classifier.
+- Their fs.remove/fs.remove_all registrations coexist with this side's
+  fs.delete/fs.rmdir call-site corrections - all four names now resolve.
+
+### Defect exposed by the merge: bit namespace loses its sidecar
+
+After the merge, `hvtest --unit` in the merged tree failed 5 bit tests
+(bit_arshift, bit_clear, bit_count, bit_getfield, bit_lsb) with
+`bit.count(15) == 12` instead of 4 - the field count of the namespace
+object, i.e. the object-proto `count` resolving instead of the sidecar's
+popcount wrapper.
+
+Observed mechanism (instrumented build, both trees bound):
+
+- The bit plugin (HAVEL_MODULE_PLUGIN_EAGER) registers during startup.
+  Its registerBitModule calls vm.loadModule("bit/bit"), which throws
+  "Module not found" at that moment (3 attempts, all throw), swallowed by
+  the try/catch - so the namespace object gets only the native fields.
+- Later, a direct `use { count } from "bit/bit"` succeeds in BOTH trees
+  (returns 4), but its exports land in the module cache, not in the
+  already-published `bit` namespace object - so bit.count stays 12.
+- In the pre-merge main tree the same startup call resolves. The difference
+  is which search paths the registering VM carries at plugin-registration
+  time (install_paths::modulesRoot() is exe-relative; the merged build dir
+  /builddir/havel-mrg resolves modules through the /builddir/modules
+  symlink, which points at the other tree).
+
+STATUS: UNRESOLVED at handoff. Two approaches tried and reverted:
+a bounded retry loop in registerBitModule (did not change the behavior,
+bit.count still 12) and debug instrumentation (removed). A correct fix
+likely needs the bit plugin to bind its sidecar at RESOLUTION time rather
+than plugin-registration time (e.g. bind the sidecar exports when the
+namespace is first imported, after search paths exist), or to make
+modulesRoot() prefer the source tree of the running binary. The regression
+tests in scripts/tests/unit/bit_*.hv are the check.

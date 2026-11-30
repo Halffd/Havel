@@ -1,0 +1,50 @@
+// What: CSS tokenizer/parser helpers and rule construction in ui/css.
+// Why: ui.addStylesheet feeds these rules to style resolution; a lexer or
+//      !important regression changes computed styles everywhere.
+// Expected: comments, ident/string reads, selector lists, declarations and
+//           specificity all match the documented syntax.
+
+use "ui/css" as css
+
+p = css.Parser.new("  /* note */ width: 12px")
+assert(p.at() == " ", "at() reads current character")
+assert(p.peek(1) == " ", "peek() looks ahead")
+p.skipWSAndComments()
+assert(p.at() == "w", "skipWSAndComments removes spaces and comment")
+assert(p.isIdentStart("a") && p.isIdentStart("_") && p.isIdentStart("-"), "ident starts")
+assert(!p.isIdentStart("1") && !p.isIdentStart(null), "digits cannot start ident")
+assert(p.isIdent("9") && !p.isIdent(null), "ident continuation")
+assert(p.readIdent() == "width", "readIdent reads full identifier")
+assert(p.at() == ":", "readIdent stops at colon")
+
+q = css.Parser.new("\"abc\" rest")
+assert(q.readString("\"") == "abc", "readString handles quoted value")
+assert(q.at() == " ", "readString consumes closing quote")
+
+r = css.Parser.new("a { b: c }")
+rule = r.parseRule()
+assert(rule != null, "parseRule builds a rule")
+assert(#rule.selectors == 1 && rule.selectors[0].parts[0].value == "a", "parseRule reads type selector")
+assert(rule.declarations[0].property == "b" && rule.declarations[0].value == "c", "parseRule reads declaration")
+
+rules = css.parse(".box { color: red; padding: 4px !important } #main, button.primary { display: none }")
+assert(#rules == 2, "parse returns both rules")
+assert(rules[0].selectors[0].parts[0].type == "class", "leading class selector")
+assert(rules[0].selectors[0].parts[0].value == "box", "class name survives")
+assert(rules[0].declarations[0].property == "color", "first property")
+assert(rules[0].declarations[0].value == "red", "first value")
+assert(!rules[0].declarations[0].important, "plain declaration is not important")
+assert(rules[0].declarations[1].value == "4px", "!important marker is removed from value")
+assert(rules[0].declarations[1].important, "!important marker is recorded")
+assert(#rules[1].selectors == 2, "selector list is split on comma")
+assert(rules[1].selectors[0].parts[0].type == "id", "id selector")
+assert(rules[1].selectors[0].parts[0].value == "main", "id name survives")
+assert(rules[1].selectors[1].parts[0].value == "button", "compound selector type")
+assert(rules[1].selectors[1].parts[1].value == "primary", "compound selector class")
+
+parts = [{"type": "id", "value": "x"}, {"type": "class", "value": "c"}, {"type": "type", "value": "div"}]
+sp = css.computeSpecificity(parts)
+assert(sp[0] == 1 && sp[1] == 1 && sp[2] == 1, "specificity counts id/class/type")
+assert(css.selectorPartsToText(parts) == "#x .c div", "parts serialize to selector text")
+sel = css.Selector.new(parts, "#x .c div")
+assert(css.specificity(sel)[0] == 1, "specificity() exposes computed value")

@@ -514,7 +514,7 @@ fn _matchPart(part, node) {
       return #sval >= vl && sval[el:] == part.value
     }
     if o == "*=" { return sval.includes(part.value) }
-    true
+    return true
   }
   if t == "pseudo" {
     if part.value == "first-child" { return true }
@@ -523,7 +523,7 @@ fn _matchPart(part, node) {
       n = int(part.args)
       return n > 0
     }
-    true
+    return true
   }
   if t == "pseudo_element" { return false }
   if t == "combinator" { return true }

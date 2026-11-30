@@ -1,0 +1,42 @@
+// What: EventEmitter listen/emit, token removal, unlisten, once and _removeById.
+// Why: Element-style event handlers rely on the emitter; a stale handler after
+//      removal would fire callbacks on destroyed widgets.
+// Expected: emit calls only live handlers; every removal form drops its target.
+
+use "ui/events" as events
+
+em = events.EventEmitter.new()
+hits = []
+first = fn(data) { hits.push(data["n"]) }
+second = fn(data) { hits.push(100 + data["n"]) }
+
+token = em.listen("go", first)
+em.listen("go", second)
+em.emit("go", {"n": 1})
+assert(#hits == 2 && hits[0] == 1 && hits[1] == 101, "emit calls all live handlers in order")
+
+em.unlistenByToken(token)
+hits = []
+em.emit("go", {"n": 2})
+assert(#hits == 1 && hits[0] == 102, "unlistenByToken removes only its handler")
+
+em.unlisten("go", second)
+hits = []
+em.emit("go", {"n": 3})
+assert(#hits == 0, "unlisten removes matching handler")
+
+byId = em.listen("byId", first)
+em._removeById("byId", byId.id)
+hits = []
+em.emit("byId", {"n": 4})
+assert(#hits == 0, "_removeById drops the given id")
+
+onceHits = []
+em.once("once", fn(data) { onceHits.push(data["n"]) })
+em.emit("once", {"n": 5})
+em.emit("once", {"n": 6})
+assert(#onceHits == 1 && onceHits[0] == 5, "once fires exactly one time")
+
+hits = []
+em.emit("unknown", {"n": 7})
+assert(#hits == 0, "emit on unknown event is a no-op")

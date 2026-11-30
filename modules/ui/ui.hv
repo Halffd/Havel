@@ -6,6 +6,9 @@ use "ui/_backend" as _backend_mod
 use "ui/markup" as markup
 use "ui/css" as css
 use "ui/style" as style
+use "ui/components" as components
+use "ui/styling" as styling
+use "env" as env
 
 class UIState {
   backend, rules, styles, pendingEvents, initAttempted
@@ -23,6 +26,7 @@ _state = UIState.new()
 // Returns true only when a real UIBackend exists. A failed toolkit load must not
 // report success, otherwise every widget call runs against a null backend pointer.
 fn init(toolkitName) {
+  if env.get("HAVEL_HEADLESS") == "1" { return false }
   name = toolkitName != null ? toolkitName : _backend_mod.detectToolkit()
   if name == "" {
     print("ui: no UI toolkit available (set HAVEL_BUILD_DIR or HAVEL_TOOLKIT_DIR)")
@@ -595,6 +599,73 @@ fn resolveStyles(element) {
   style.compute(element, _state.rules)
 }
 
+fn context() {
+  components.Context.new()
+}
+
+fn component(compFn, props, children) {
+  components.el(compFn, props, children)
+}
+
+fn widget(widgetClass, props, children) {
+  components.widget(widgetClass, props, children)
+}
+
+fn defineStyle(name, base, variants) {
+  styling.define(name, base, variants)
+}
+
+// Apply declarative VNode props to a native Element. Kept public so tests can
+// drive it with a recording element without loading a toolkit.
+fn applyProps(el, node) {
+  if el == null { return null }
+  if node == null { return el }
+  props = node.props
+  if props == null { return el }
+
+  if props.has("class") {
+    el.style("css-class", str(props["class"]))
+  }
+
+  if props.has("style") {
+    styleText = str(props["style"])
+    native = styling.nativeProps(styleText)
+    keys = native.keys()
+    i = 0
+    n = #keys
+    while i < n {
+      el.style(keys[i], native[keys[i]])
+      i += 1
+    }
+  }
+
+  if props.has("value") {
+    el.value(props["value"])
+  }
+
+  keys = props.keys()
+  i = 0
+  n = #keys
+  while i < n {
+    key = keys[i]
+    if #key > 2 && key[0:2] == "on" {
+      eventName = key[2:3].lower() + key[3:#key]
+      el.listen(eventName, props[key])
+    }
+    i += 1
+  }
+  el
+}
+
+fn mount(descriptor, ctx) {
+  tree = components.expand(descriptor, ctx)
+  root = render(tree)
+  if root != null && root._element != null {
+    root._element.show()
+  }
+  root
+}
+
 fn render(vdom) {
   root = vdom
   if markup.isVNode(root) {
@@ -609,6 +680,7 @@ fn _renderNode(node, parentId) {
   el = _createElementFromVNode(node)
   if el == null { return }
   node._element = el
+  applyProps(el, node)
   if parentId != null && _state.backend != null {
     _state.backend.addChild(parentId, el.id)
   }

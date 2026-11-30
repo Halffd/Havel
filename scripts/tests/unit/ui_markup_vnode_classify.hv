@@ -1,0 +1,30 @@
+// What: VNode construction and node classification in ui/markup.
+// Why: ui.render and css/style rely on tag/key/ref extraction and on telling
+//      text nodes from VNodes. A regression here silently breaks vdom trees.
+// Expected: h() extracts key/ref out of props; classifiers agree with node type.
+
+use "ui/markup" as markup
+
+v = markup.h("div", {"class": "box", "key": "k1", "ref": "r1"}, ["hello"])
+assert(markup.isVNode(v), "VNode must be recognized")
+assert(!markup.isVNode(null), "null is not a VNode")
+assert(!markup.isVNode("text"), "string is not a VNode")
+assert(v.tag == "div", "tag must be preserved")
+assert(v.key == "k1" && v.ref == "r1", "key/ref must come from props")
+assert(!v.props.has("key") && !v.props.has("ref"), "key/ref must leave props")
+assert(v.props["class"] == "box", "other props must survive")
+assert(#v.children == 1 && v.children[0] == "hello", "children must survive")
+assert(!v._element, "new VNode has no element")
+
+assert(markup.isTextNode("x"), "string is text")
+assert(markup.isTextNode(7), "int is text")
+assert(markup.isTextNode(1.5), "float is text")
+assert(markup.isTextNode(true), "bool is text")
+assert(!markup.isTextNode(v), "VNode is not text")
+assert(!markup.isTextNode(null), "null is not text")
+assert(markup.text("abc") == "abc", "text() returns its content")
+
+plain = markup.h("span", null, null)
+assert(#plain.props == 0, "null props become empty object")
+assert(#plain.children == 0, "null children become empty array")
+assert(plain.key == null && plain.ref == null, "absent key/ref stay null")

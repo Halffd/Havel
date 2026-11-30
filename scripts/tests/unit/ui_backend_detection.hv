@@ -1,0 +1,15 @@
+// What: ui/_backend toolkit detection and failed backend construction.
+// Why: init() trusts detectToolkit and Backend.ok(); a false positive here
+//      makes every widget call run against a null backend pointer.
+// Expected: detection returns one of the known names or empty string; a
+//           nonexistent toolkit never yields a usable backend.
+
+use "ui/_backend" as backend_mod
+
+detected = backend_mod.detectToolkit()
+assert(detected == "" || detected == "qt" || detected == "gtk" || detected == "imgui",
+       "detectToolkit returns a known toolkit name or empty string")
+
+bad = backend_mod.Backend.new("no-such-toolkit-for-tests")
+assert(!bad.ok(), "missing toolkit is not usable")
+bad.destroy()

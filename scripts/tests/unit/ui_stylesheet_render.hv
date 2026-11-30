@@ -1,0 +1,39 @@
+// What: stylesheet accumulation, resolveStyles and render fallback.
+// Why: stylesheets are module state independent of any toolkit, while render
+//      must not attach elements when no backend exists. Both are exercised
+//      on the side-effect-free headless path.
+// Expected: rules from multiple stylesheets apply; render returns the vdom
+//           unchanged and leaves _element unset when no backend is present.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+use "ui/markup" as markup
+
+ui.addStylesheet(".btn { color: red }")
+ui.addStylesheet(".btn { padding: 4px }")
+buttonNode = markup.h("button", {"class": "btn"}, ["Save"])
+styled = ui.resolveStyles(buttonNode)
+assert(styled["color"] == "red", "first stylesheet applies")
+assert(styled["padding"] == "4px", "second stylesheet accumulates")
+
+tree = markup.h("window", {"title": "Root"}, [
+  markup.h("row", null, [
+    markup.h("button", {"class": "btn", "label": "Go"}, null),
+    markup.h("text", null, ["Hi"])
+  ])
+])
+rowNode = tree.children[0]
+buttonChild = rowNode.children[0]
+textChild = rowNode.children[1]
+
+returned = ui.render(tree)
+assert(returned == tree, "render returns the vdom root")
+assert(tree._element == null, "no element is attached without a backend")
+assert(rowNode._element == null, "nested nodes are left unattached")
+assert(ui.resolveStyles(buttonChild)["color"] == "red", "rendered node still resolves styles")
+assert(ui.render("not a vdom") == "not a vdom", "render passes non-VNode through")
+assert(ui.render(null) == null, "render passes null through")

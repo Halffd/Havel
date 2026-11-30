@@ -1,0 +1,28 @@
+// What: Element.listen and Element.unlisten handler bookkeeping.
+// Why: declarative UI attaches callbacks through these methods; a lost or
+//      stale handler changes click behavior without any backend call.
+// Expected: listen stores the handler under its event type and unlisten drops
+//           it; both methods return self.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+el = ui.Element.new("btn-1", "btn")
+clicked = fn(evt) { 1 }
+pressed = fn(evt) { 2 }
+
+assert(el.listen("click", clicked) == el, "listen returns self")
+assert(el.listen("press", pressed) == el, "second listen returns self")
+assert(#el._eventHandlers == 2, "handlers are stored by event type")
+assert(el._eventHandlers["click"](null) == 1, "click handler is stored")
+assert(el._eventHandlers["press"](null) == 2, "press handler is stored")
+
+assert(el.unlisten("click") == el, "unlisten returns self")
+assert(!el._eventHandlers.has("click"), "unlisten removes the named event")
+assert(el._eventHandlers["press"](null) == 2, "other handlers survive")
+assert(el.unlisten("missing") == el, "unlisten of absent event is safe")
+assert(el.id == "btn-1" && el._type == "btn", "handler calls leave identity intact")

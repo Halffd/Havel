@@ -1,0 +1,184 @@
+// components.hv - React-like function components with hooks, plus a thin
+// class-widget wrapper. Component descriptors are VNodes with an internal tag;
+// expand() replaces them with ordinary markup VNodes that ui.render/mount can
+// send to the native backend. All mutable state lives in a Context instance.
+// A Context belongs to one component tree: begin() restarts hook indices on
+// every expand, so re-render the same tree shape with the same Context.
+
+use "ui/markup" as markup
+
+class Signal {
+  ctx, index
+
+  fn @(ctx, index) {
+    @ctx = ctx
+    @index = index
+  }
+
+  fn get() {
+    @ctx.getValue(@index)
+  }
+
+  fn set(value) {
+    @ctx.setValue(@index, value)
+    value
+  }
+
+  fn update(transform) {
+    next = transform(@ctx.getValue(@index))
+    @ctx.setValue(@index, next)
+    next
+  }
+}
+
+fn copyProps(source) {
+  result = {}
+  if source == null { return result }
+  keys = source.keys()
+  i = 0
+  n = #keys
+  while i < n {
+    result[keys[i]] = source[keys[i]]
+    i += 1
+  }
+  result
+}
+
+fn copyDeps(deps) {
+  result = []
+  if deps == null { return result }
+  i = 0
+  n = #deps
+  while i < n {
+    result.push(deps[i])
+    i += 1
+  }
+  result
+}
+
+fn sameDeps(a, b) {
+  if a == null || b == null { return false }
+  if #a != #b { return false }
+  i = 0
+  n = #a
+  while i < n {
+    if a[i] != b[i] { return false }
+    i += 1
+  }
+  true
+}
+
+class Context {
+  states, effects, index, effectIndex
+
+  fn @() {
+    @states = []
+    @effects = []
+    @index = 0
+    @effectIndex = 0
+  }
+
+  fn begin() {
+    @index = 0
+    @effectIndex = 0
+  }
+
+  fn state(initial) {
+    idx = @index
+    @index += 1
+    states = @states
+    if idx < #states {
+      return Signal.new(self, idx)
+    }
+    // State slots are plain records. Storing class instances inside arrays
+    // owned by a module crosses the module-wrapper boundary badly: the next
+    // wrapper call trips the execution-depth guard.
+    states.push({"value": initial})
+    Signal.new(self, idx)
+  }
+
+  fn getValue(index) {
+    @states[index]["value"]
+  }
+
+  fn setValue(index, value) {
+    @states[index]["value"] = value
+    value
+  }
+
+  fn effect(callback, deps) {
+    idx = @effectIndex
+    @effectIndex += 1
+    effects = @effects
+    entry = null
+    if idx < #effects {
+      entry = effects[idx]
+    } else {
+      entry = {"deps": [], "ran": false}
+      effects.push(entry)
+    }
+    changed = !entry["ran"] || !sameDeps(entry["deps"], deps)
+    entry["deps"] = copyDeps(deps)
+    if !changed { return false }
+    entry["ran"] = true
+    // Effects receive their dependency list explicitly. Closures that capture
+    // component locals cross nested module wrappers unsafely.
+    callback(copyDeps(deps))
+    true
+  }
+}
+
+fn el(compFn, props, children) {
+  p = copyProps(props)
+  p["__component"] = compFn
+  markup.h("@component", p, children)
+}
+
+fn widget(widgetClass, props, children) {
+  p = copyProps(props)
+  p["__widget"] = widgetClass
+  markup.h("@widget", p, children)
+}
+
+fn _expand(node, ctx) {
+  if node == null { return null }
+  if !markup.isVNode(node) { return node }
+
+  tag = node.tag
+  if tag == "@component" {
+    compFn = node.props["__component"]
+    p = copyProps(node.props)
+    p.delete("__component")
+    p["children"] = node.children
+    rendered = compFn(p, ctx)
+    return _expand(rendered, ctx)
+  }
+
+  if tag == "@widget" {
+    WidgetType = node.props["__widget"]
+    p = copyProps(node.props)
+    p.delete("__widget")
+    p["children"] = node.children
+    instance = WidgetType.new(p)
+    rendered = instance.build(p, ctx)
+    return _expand(rendered, ctx)
+  }
+
+  children = []
+  i = 0
+  n = #node.children
+  while i < n {
+    children.push(_expand(node.children[i], ctx))
+    i += 1
+  }
+  result = markup.h(tag, node.props, children)
+  result.key = node.key
+  result.ref = node.ref
+  result
+}
+
+fn expand(root, ctx) {
+  context = ctx != null ? ctx : Context.new()
+  context.begin()
+  _expand(root, context)
+}

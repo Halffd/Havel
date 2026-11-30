@@ -1,0 +1,31 @@
+// What: Context.effect dependency tracking.
+// Why: effects must run on first render and on dependency changes, but not on
+//      an unchanged re-render.
+// Expected: first expand records one run; changed state records a second run;
+//      a third identical expand records nothing.
+
+use "ui/markup" as markup
+use "ui/components" as components
+
+runs = []
+slot = {}
+
+fn counter(props, ctx) {
+  count = ctx.state(1)
+  slot["count"] = count
+  ctx.effect(fn(values) { values[1].push(str(values[0])) }, [count.get(), runs])
+  markup.h("text", null, [str(count.get())])
+}
+
+ctx = components.Context.new()
+components.expand(components.el(counter, null, null), ctx)
+assert(#runs == 1, "effect runs on first render")
+assert(runs[0] == "1", "effect receives dependency values")
+
+slot["count"].set(3)
+components.expand(components.el(counter, null, null), ctx)
+assert(#runs == 2, "effect runs when a dependency changes")
+assert(runs[1] == "3", "effect sees the changed value")
+
+components.expand(components.el(counter, null, null), ctx)
+assert(#runs == 2, "effect does not rerun for identical dependencies")

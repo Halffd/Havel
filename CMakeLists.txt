@@ -177,6 +177,12 @@ option(ENABLE_IMGUI "Enable Dear ImGui native backend" OFF)
 option(ENABLE_QT "Enable Qt6 native backend (default)" ON)
 option(ENABLE_QT_UI_BACKEND "Build in-process Qt6 UI backend (fallback to dynamic extension)" ON)
 option(ENABLE_HEADLESS "Build without any GUI backend (server/headless mode)" OFF)
+# Headless builds must drop Qt-only host modules before the source glob at
+# line 1078; the later auto-select block runs too late and left *_gui sources
+# in havel_modules while skipping the havel_gui target.
+if(ENABLE_HEADLESS)
+  set(ENABLE_QT_UI_BACKEND OFF)
+endif()
 option(ENABLE_MODULE_PLUGINS "Build stdlib/host modules as .so plugins" OFF)
 option(PORTABLE_BUILD "Produce portable binaries (omit -march=native; for distro packaging)" OFF)
 
@@ -1194,6 +1200,15 @@ else()
     message(STATUS "Minizip:         ✗ NOT FOUND (zip module stubbed)")
     set(MINIZIP_LIBRARIES "")
     set(MINIZIP_INCLUDE_DIRS "")
+    # The fallback libzip is optional. Linking -lzip unconditionally breaks
+    # hosts that have neither minizip nor libzip even though no source uses
+    # zip symbols when the module is stubbed.
+    find_library(ZIP_LIBRARY NAMES zip)
+    if(ZIP_LIBRARY)
+        message(STATUS "libzip:          ✓ FOUND (${ZIP_LIBRARY})")
+    else()
+        message(STATUS "libzip:          ✗ NOT FOUND (not linked)")
+    endif()
 endif()
 
 # OCR libraries (optional)
@@ -1439,8 +1454,8 @@ list(APPEND COMMON_LIBS
     $<$<BOOL:${MINIZIP_FOUND}>:${MINIZIP_LIBRARIES}>
     # Note: Qt6 is loaded dynamically as an extension, not linked here
 )
-if(NOT WINDOWS AND NOT MINIZIP_FOUND)
-    list(APPEND COMMON_LIBS zip)
+if(NOT WINDOWS AND NOT MINIZIP_FOUND AND ZIP_LIBRARY)
+    list(APPEND COMMON_LIBS ${ZIP_LIBRARY})
 endif()
 
 # Append backend libs to common libs
@@ -3090,21 +3105,45 @@ target_link_libraries(havel_mod_http PRIVATE ${CURL_LIBRARIES})
 # module wants; find_package(Development.Module) provides no usable
 # Python3_LIBRARIES (it links the interpreter's own symbols instead), so it is
 # only a fallback, via Development.Embed.
+# A .pc file alone is not enough: some distros ship a stale python3-embed.pc
+# or lua5.4.pc after removing the -dev headers, and a plugin target created
+# from that metadata fails at compile time with "Python.h not found" (or
+# "lauxlib.h not found"). Check the reported include dirs before creating a
+# target; the bridge tests skip cleanly when the plugin is absent.
+function(_havel_has_headers _out)
+    cmake_parse_arguments(ARG "" "" "DIRS;NAMES" ${ARGN})
+    set(${_out} FALSE PARENT_SCOPE)
+    foreach(_name ${ARG_NAMES})
+        set(_found FALSE)
+        foreach(_dir ${ARG_DIRS})
+            if(EXISTS "${_dir}/${_name}")
+                set(_found TRUE)
+            endif()
+        endforeach()
+        if(NOT _found)
+            return()
+        endif()
+    endforeach()
+    set(${_out} TRUE PARENT_SCOPE)
+endfunction()
+
 find_package(PkgConfig QUIET)
 if(PKG_CONFIG_FOUND)
     pkg_check_modules(PYEMBED python3-embed)
 endif()
-if(PYEMBED_FOUND)
+_havel_has_headers(_PYEMBED_HEADERS DIRS "${PYEMBED_INCLUDE_DIRS};${PYEMBED_INCLUDEDIR}" NAMES Python.h)
+if(PYEMBED_FOUND AND _PYEMBED_HEADERS)
     add_havel_module_plugin(python ${CMAKE_SOURCE_DIR}/src/modules/python/PythonModule.cpp)
     target_include_directories(havel_mod_python PRIVATE ${PYEMBED_INCLUDE_DIRS})
     target_link_libraries(havel_mod_python PRIVATE ${PYEMBED_LIBRARIES})
 else()
     find_package(Python3 COMPONENTS Development.Embed QUIET)
-    if(Python3_Development.Embed_FOUND)
+    _havel_has_headers(_PYTHON3_HEADERS DIRS "${Python3_INCLUDE_DIRS};${Python3_INCLUDE_DIR}" NAMES Python.h)
+    if(Python3_Development.Embed_FOUND AND _PYTHON3_HEADERS)
         add_havel_module_plugin(python ${CMAKE_SOURCE_DIR}/src/modules/python/PythonModule.cpp)
         target_link_libraries(havel_mod_python PRIVATE Python3::Python)
     else()
-        message(STATUS "no embeddable libpython found: py.* bridge plugin not built")
+        message(STATUS "no embeddable libpython headers found: py.* bridge plugin not built")
     endif()
 endif()
 
@@ -3112,13 +3151,14 @@ endif()
 find_package(PkgConfig QUIET)
 if(PKG_CONFIG_FOUND)
     pkg_check_modules(LUA54 lua5.4)
-    if(LUA54_FOUND)
-        add_havel_module_plugin(lua ${CMAKE_SOURCE_DIR}/src/modules/lua/LuaModule.cpp)
-        target_include_directories(havel_mod_lua PRIVATE ${LUA54_INCLUDE_DIRS})
-        target_link_libraries(havel_mod_lua PRIVATE ${LUA54_LIBRARIES})
-    else()
-        message(STATUS "lua5.4 not found: lua.* bridge plugin not built")
-    endif()
+endif()
+_havel_has_headers(_LUA54_HEADERS DIRS "${LUA54_INCLUDE_DIRS};${LUA54_INCLUDEDIR}" NAMES lua.h lauxlib.h lualib.h)
+if(LUA54_FOUND AND _LUA54_HEADERS)
+    add_havel_module_plugin(lua ${CMAKE_SOURCE_DIR}/src/modules/lua/LuaModule.cpp)
+    target_include_directories(havel_mod_lua PRIVATE ${LUA54_INCLUDE_DIRS})
+    target_link_libraries(havel_mod_lua PRIVATE ${LUA54_LIBRARIES})
+else()
+    message(STATUS "lua5.4 headers not found: lua.* bridge plugin not built")
 endif()
 # HotkeyModule stays in main binary — host bridges use its C++ class directly
 # MathModule is in the static lib (registered eagerly by
@@ -3271,6 +3311,11 @@ if(ENABLE_QT AND QT_BACKEND_AVAILABLE AND ENABLE_QT_UI_BACKEND)
   add_havel_module_plugin(screenshot_gui ${CMAKE_SOURCE_DIR}/src/modules/screenshot_gui/ScreenshotGuiModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   target_include_directories(havel_mod_screenshot PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
   target_include_directories(havel_mod_screenshot_gui PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
+  # The Qt screenshot backend symbols are weak inline definitions in Qt 6
+  # headers; link the imported Qt targets or the plugin loads with
+  # "undefined symbol: QCoreApplication::self".
+  target_link_libraries(havel_mod_screenshot PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+  target_link_libraries(havel_mod_screenshot_gui PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
   target_include_directories(havel_mod_clipboardmgr PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
   target_include_directories(havel_mod_ui PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})
   target_include_directories(havel_mod_file_automator_gui PRIVATE ${_qt_core_inc} ${_qt_gui_inc} ${_qt_widgets_inc})

@@ -1,0 +1,32 @@
+// What: style objects, variants and class/style prop generation.
+// Why: declarative styling needs reusable definitions with variant overrides.
+// Expected: variants merge over base declarations and generate VNode props.
+
+use "ui/markup" as markup
+use "ui/styling" as styling
+
+button = styling.define("ui-button", {"backgroundColor": "blue", "padding": 8}, {
+  "primary": {"color": "white"},
+  "large": {"padding": 16}
+})
+
+resolved = button.resolve(["primary", "large"])
+assert(resolved["color"] == "white", "variant declaration is present")
+assert(resolved["backgroundColor"] == "blue", "base declaration is present")
+assert(resolved["padding"] == 16, "later variant overrides base declaration")
+
+css = button.css(["primary", "large"])
+assert(css.indexOf("color: white") >= 0, "css contains variant color")
+assert(css.indexOf("background-color: blue") >= 0, "css converts camelCase keys")
+assert(css.indexOf("padding: 16") >= 0, "css contains overridden padding")
+
+assert(button.classes(["primary", "large"]) == "ui-button primary large", "classes include base and variants")
+
+props = button.props(["primary"])
+assert(props["class"] == "ui-button primary", "props include class names")
+assert(str(props["style"]).indexOf("color: white") >= 0, "props include generated css")
+
+node = button.node("button", ["Save"], ["primary"], {"id": "save"})
+assert(markup.isVNode(node) && node.tag == "button", "node helper returns a VNode")
+assert(node.props["id"] == "save", "extra props reach the node")
+assert(node.children[0] == "Save", "children reach the node")

@@ -1,0 +1,48 @@
+// What: ui.applyProps forwards declarative VNode props to a native Element.
+// Why: this is the bridge between style objects/components and the existing
+//      toolkit backend. It must handle classes, styles, values and handlers
+//      without opening a real display.
+// Expected: a recording element sees native style keys, value and event name.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+use "ui/markup" as markup
+
+class Recorder {
+  styles, values, listeners
+  fn @() {
+    @styles = []
+    @values = []
+    @listeners = []
+  }
+  fn style(key, value) {
+    @styles.push(key + "=" + str(value))
+  }
+  fn value(newVal) {
+    @values.push(str(newVal))
+  }
+  fn listen(eventName, handler) {
+    @listeners.push(eventName)
+  }
+}
+
+button = ui.defineStyle("ui-button", {"backgroundColor": "blue", "fontSize": 12}, {"primary": {"color": "white"}})
+props = button.props(["primary"])
+props["value"] = "text"
+props["onClick"] = fn() { 1 }
+node = markup.h("button", props, [])
+
+recorder = Recorder.new()
+result = ui.applyProps(recorder, node)
+assert(result == recorder, "applyProps returns the element")
+assert(recorder.styles.indexOf("css-class=ui-button primary") >= 0, "class reaches native css-class prop")
+assert(recorder.styles.indexOf("color=white") >= 0, "variant color reaches native style")
+assert(recorder.styles.indexOf("background=blue") >= 0, "background-color maps to native background")
+assert(recorder.styles.indexOf("fontSize=12") >= 0, "font-size maps to integer native prop")
+assert(recorder.values[0] == "text", "value prop reaches native value")
+assert(recorder.listeners[0] == "click", "onClick prop becomes a click listener")

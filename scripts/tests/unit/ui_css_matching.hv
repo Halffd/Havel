@@ -1,0 +1,53 @@
+// What: selector matching and specificity ordering in ui/css.
+// Why: style.compute depends on matchSelector/matchAny; a broken attribute or
+//      combinator branch drops styles for whole classes of widgets.
+// Expected: each selector type matches its documented node shape and more
+//           specific selectors sort first in matchAny results.
+
+use "ui/css" as css
+use "ui/markup" as markup
+
+stylesheet = css.parse("div { probe: 1 } .a { probe: 1 } .c { probe: 1 } .missing { probe: 1 } #main { probe: 1 } #other { probe: 1 } * { probe: 1 } [data-x] { probe: 1 } [data-x=one] { probe: 1 } [data-x~=two] { probe: 1 } [data-x^=one] { probe: 1 } [data-x\$=three] { probe: 1 } [data-x*=two] { probe: 1 } :first-child { probe: 1 } :last-child { probe: 1 } :nth-child(2) { probe: 1 } :hover { probe: 1 } ::before { probe: 1 } div > span { probe: 1 } div + span { probe: 1 } div ~ span { probe: 1 }")
+missingSel = css.parse("[missing] { probe: 1 }")[0].selectors[0]
+
+fn pick(text) {
+  if text == "[missing]" { return missingSel }
+  i = 0
+  while i < #stylesheet {
+    if stylesheet[i].selectors[0].text == text { return stylesheet[i].selectors[0] }
+    i += 1
+  }
+  null
+}
+
+divNode = markup.h("div", {"id": "main", "class": "a c", "data-x": "one two three"}, null)
+spanNode = markup.h("span", {"data-x": "one"}, null)
+spanNode._parent = divNode
+
+assert(css.matchSelector(pick("div"), divNode), "type selector matches same tag")
+assert(!css.matchSelector(pick("div"), spanNode), "type selector rejects other tag")
+assert(css.matchSelector(pick(".a"), divNode), "class selector matches class list")
+assert(css.matchSelector(pick(".c"), divNode), "class selector matches later class")
+assert(!css.matchSelector(pick(".missing"), divNode), "class selector rejects absent class")
+assert(css.matchSelector(pick("#main"), divNode), "id selector matches")
+assert(!css.matchSelector(pick("#other"), divNode), "id selector rejects other id")
+assert(css.matchSelector(pick("*"), divNode), "universal selector matches")
+assert(css.matchSelector(pick("[data-x]"), divNode), "attribute presence matches")
+assert(!css.matchSelector(pick("[missing]"), divNode), "absent attribute rejects")
+assert(css.matchSelector(pick("[data-x=one]"), spanNode), "exact attribute value matches")
+assert(!css.matchSelector(pick("[data-x=one]"), divNode), "exact attribute value rejects")
+assert(css.matchSelector(pick("[data-x~=two]"), divNode), "word attribute match")
+assert(css.matchSelector(pick("[data-x^=one]"), divNode), "prefix attribute match")
+assert(css.matchSelector(pick("[data-x\$=three]"), divNode), "suffix attribute match")
+assert(css.matchSelector(pick("[data-x*=two]"), divNode), "substring attribute match")
+assert(css.matchSelector(pick(":first-child"), divNode), "first-child pseudo matches")
+assert(css.matchSelector(pick(":last-child"), divNode), "last-child pseudo matches")
+assert(css.matchSelector(pick(":nth-child(2)"), divNode), "nth-child pseudo matches")
+assert(css.matchSelector(pick(":hover"), divNode), "unknown pseudo is permissive")
+assert(!css.matchSelector(pick("::before"), divNode), "pseudo-element never matches")
+assert(css.matchSelector(pick("div > span"), spanNode), "child combinator uses parent")
+assert(!css.matchSelector(pick("div > span"), divNode), "child combinator rejects parent")
+assert(css.matchSelector(pick("div + span"), spanNode), "adjacent sibling combinator")
+assert(css.matchSelector(pick("div ~ span"), spanNode), "general sibling combinator")
+
+orderedRules = css.parse(".a { p: 1 } #main { p: 2 } div { p: 3 }")

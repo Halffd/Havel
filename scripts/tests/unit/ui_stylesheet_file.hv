@@ -1,0 +1,17 @@
+// What: ui.addStylesheetFile loads CSS into the module rule list.
+// Why: this public entry point is how scripts install stylesheets from disk;
+//      a broken file read leaves resolveStyles with no rules.
+// Expected: rules from the checked-in fixture (path relative to repo root)
+//           apply to a matching node.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+use "ui/markup" as markup
+
+ui.addStylesheetFile("scripts/tests/ui/fixtures/basic.css")
+node = markup.h("div", {"class": "fixture"}, null)
+assert(ui.resolveStyles(node)["color"] == "green", "stylesheet file rules are applied")

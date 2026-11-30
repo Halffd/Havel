@@ -1,0 +1,42 @@
+// What: tree queries, cloning and HTML serialization in ui/markup.
+// Why: findByKey/findByRef drive component lookup; clone and toHTML are used
+//      when moving vdom between roots. Wrong results break declarative UI.
+// Expected: queries traverse depth-first, clone is independent, toHTML emits
+//           boolean attrs, skips false/null and closes self-closing tags.
+
+use "ui/markup" as markup
+
+leaf = markup.h("btn", {"key": "save", "ref": "saveRef"}, ["Save"])
+mid = markup.h("row", null, [leaf])
+root = markup.h("col", null, [mid])
+
+assert(markup.findByKey(root, "save") == leaf, "findByKey reaches nested node")
+assert(markup.findByRef(root, "saveRef") == leaf, "findByRef reaches nested node")
+assert(markup.findByTag(root, "btn") == leaf, "findByTag reaches nested node")
+assert(markup.findByTag(root, "missing") == null, "missing tag returns null")
+assert(markup.find(null, fn(n) { true }) == null, "find on null returns null")
+
+isBtn = fn(n) { n.tag == "btn" }
+always = fn(n) { true }
+allBtns = markup.findAll(root, isBtn)
+assert(#allBtns == 1 && allBtns[0] == leaf, "findAll collects matching nodes")
+assert(#markup.findAll(root, always) == 3, "findAll visits every VNode")
+
+copy = markup.clone(root)
+assert(copy != root, "clone creates a new root")
+assert(markup.findByTag(copy, "btn") != leaf, "clone creates new children")
+assert(markup.findByTag(copy, "btn").tag == "btn", "clone preserves tags")
+copy.children[0].children[0].props["label"] = "changed"
+assert(!leaf.props.has("label"), "clone props must be independent")
+assert(markup.clone("text") == "text", "clone keeps text nodes")
+assert(markup.clone(null) == null, "clone keeps null")
+
+html = markup.toHTML(markup.h("input", {"type": "text", "disabled": true, "hidden": false, "title": null}, null))
+assert(html.startsWith("<input ") && html.endsWith(" />"), "toHTML handles self-closing tags")
+assert(html.includes("type=\"text\"") && html.includes(" disabled"), "toHTML emits set attributes")
+assert(!html.includes("hidden") && !html.includes("title"), "toHTML skips false and null attrs")
+
+nested = markup.toHTML(markup.h("div", {"id": "a"}, ["hi", markup.h("span", null, ["!"])]))
+assert(nested == "<div id=\"a\">hi<span>!</span></div>", "toHTML nests children")
+assert(markup.toHTML("plain") == "plain", "toHTML passes text through")
+assert(markup.toHTML(null) == "", "toHTML maps null to empty string")

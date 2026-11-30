@@ -1,0 +1,15 @@
+// What: ui.shutdown is safe when no backend was ever created.
+// Why: shutdown is the public teardown path; a double destroy on a null
+//      backend would crash at process exit in headless automation.
+// Expected: repeated calls are no-ops and leave the module usable.
+
+exe = sys.argv()[0]
+if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
+parts = exe.split("/")
+parts.pop()
+parts.pop()
+ui = load(parts.join("/") + "/modules/ui/ui.hv")
+
+assert(ui.shutdown() == null, "first shutdown is a no-op without backend")
+assert(ui.shutdown() == null, "second shutdown is also a no-op")
+assert(ui.getApi() == "", "module still answers queries after shutdown")

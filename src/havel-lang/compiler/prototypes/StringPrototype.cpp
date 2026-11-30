@@ -53,6 +53,11 @@ static Value makeArray(VM& vm, const std::vector<Value>& items) {
   return Value::makeArrayId(arrRef.id);
 }
 
+static const std::string& trimWhitespace() {
+  static const std::string ws = " \t\n\r\f\v";
+  return ws;
+}
+
 void registerStringPrototype(VM& vm) {
   auto regProto = [&vm](const std::string& method, size_t arity, BytecodeHostFunction fn) {
     vm.registerHostFunction("string." + method, arity, std::move(fn));
@@ -84,7 +89,7 @@ void registerStringPrototype(VM& vm) {
   regProto("upper", 1, [&vm](const std::vector<Value>& args) {
     if (args.empty()) return Value::makeNull();
     std::string s = extractString(vm, args[0]);
-    if (s.empty()) return Value::makeNull();
+    if (s.empty()) return makeString(vm, "");
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     auto ref = vm.getHeap().allocateString(std::move(s));
     return Value::makeStringId(ref.id);
@@ -93,7 +98,7 @@ void registerStringPrototype(VM& vm) {
   regProto("lower", 1, [&vm](const std::vector<Value>& args) {
     if (args.empty()) return Value::makeNull();
     std::string s = extractString(vm, args[0]);
-    if (s.empty()) return Value::makeNull();
+    if (s.empty()) return makeString(vm, "");
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     auto ref = vm.getHeap().allocateString(std::move(s));
     return Value::makeStringId(ref.id);
@@ -194,13 +199,28 @@ void registerStringPrototype(VM& vm) {
   });
 
   regProto("trim", 1, [&vm](const std::vector<Value>& args) {
-    if (args.empty()) return Value::makeNull();
+    if (args.empty()) return makeString(vm, "");
     std::string s = extractString(vm, args[0]);
-    size_t start = s.find_first_not_of(" \t\n\r");
-    if (start == std::string::npos) { auto ref = vm.getHeap().allocateString(""); return Value::makeStringId(ref.id); }
-    size_t end = s.find_last_not_of(" \t\n\r");
-    auto ref = vm.getHeap().allocateString(s.substr(start, end - start + 1));
-    return Value::makeStringId(ref.id);
+    size_t start = s.find_first_not_of(trimWhitespace());
+    if (start == std::string::npos) return makeString(vm, "");
+    size_t end = s.find_last_not_of(trimWhitespace());
+    return makeString(vm, s.substr(start, end - start + 1));
+  });
+
+  regProto("trimStart", 1, [&vm](const std::vector<Value>& args) {
+    if (args.empty()) return makeString(vm, "");
+    std::string s = extractString(vm, args[0]);
+    size_t start = s.find_first_not_of(trimWhitespace());
+    if (start == std::string::npos) return makeString(vm, "");
+    return makeString(vm, s.substr(start));
+  });
+
+  regProto("trimEnd", 1, [&vm](const std::vector<Value>& args) {
+    if (args.empty()) return makeString(vm, "");
+    std::string s = extractString(vm, args[0]);
+    size_t end = s.find_last_not_of(trimWhitespace());
+    if (end == std::string::npos) return makeString(vm, "");
+    return makeString(vm, s.substr(0, end + 1));
   });
 
   regProto("capital", 1, [&vm](const std::vector<Value>& args) {

@@ -1,0 +1,56 @@
+// What: ui/scss Compiler helpers and top-level compile().
+// Why: the SCSS compiler emits CSS consumed by ui.addStylesheet; bugs in
+//      variable, mixin or block handling silently change widget styling.
+// Expected: helpers classify lines, parse variables/mixins, expand includes,
+//           record extends and compile a small source document.
+
+use "ui/scss" as scss
+
+c = scss.Compiler.new()
+
+lines = c.splitLines("a\nb\n\nc")
+assert(#lines == 3 && lines[0] == "a" && lines[2] == "c", "splitLines drops blank lines")
+assert(c.isVarDecl("\$color: red") && !c.isVarDecl(".btn"), "variable line detection")
+assert(c.isMixinDecl("@mixin round(\$r)") && !c.isMixinDecl(".btn"), "mixin line detection")
+assert(c.isInclude("@include round;") && !c.isInclude(".btn"), "include line detection")
+assert(c.isExtend("@extend .base;") && !c.isExtend(".btn"), "extend line detection")
+assert(c.isComment("// note") && !c.isComment("color: red"), "comment line detection")
+
+c.parseVarDecl("\$color: red")
+assert(c.vars["color"] == "red", "parseVarDecl stores variable")
+assert(c.resolveVars("color: \$color") == "color: red", "resolveVars replaces variables")
+assert(c.findOpenBrace(["a", ".b {", "x", "}"], 0, 4) == 1, "findOpenBrace finds block start")
+assert(c.findOpenBrace(["a", "b"], 0, 2) == -1, "findOpenBrace returns -1 when absent")
+assert(c.findBlockEnd(["a", ".b {", "x", "}"], 1) == 4, "findBlockEnd finds matching brace")
+assert(c.extractSelector(".btn { color: red }") == ".btn", "extractSelector strips inline body")
+assert(c.extractInlineBody(".btn { color: red }") == "color: red", "extractInlineBody returns body")
+assert(c.extractInlineBody(".btn") == "", "extractInlineBody returns empty when no braces")
+
+mixinLines = ["@mixin round(\$r) {", "border-radius: \$r;", "}"]
+next = c.parseMixinDecl(mixinLines, 0)
+assert(next == 3, "parseMixinDecl consumes its block")
+assert(c.mixins["round"].params[0] == "\$r", "mixin params are recorded")
+assert(c.mixins["round"].body[0] == "border-radius: \$r;", "mixin body is recorded")
+
+c.processInclude("@include round(8px)", ".btn")
+assert(c.output.includes("border-radius: 8px"), "include substitutes mixin arguments")
+c.processExtend("@extend .base;", ".child")
+assert(#c.extends[".base"] == 1, "extend records selector")
+c.emitLine("x: y", ".btn")
+assert(c.output.includes("x: y\n"), "emitLine appends output")
+
+c.reset()
+c.parseVarDecl("\$color: red")
+c.processInlineDeclarations("color: \$color; // note", ".btn")
+assert(c.output.includes("color: red;"), "inline declarations resolve variables")
+c.reset()
+c.processBlock([".a {", "b: c", "}"], 0, 3, "")
+assert(c.output.includes(".a {\n"), "processBlock opens selector")
+assert(c.output.includes("b: c\n"), "processBlock emits declarations")
+c.processExtend("@extend .base;", ".child")
+c.resolveExtends()
+assert(c.output.includes(".base, .child {}"), "resolveExtends emits grouped selector")
+
+compiled = scss.compile("\$color: red\n.btn { color: \$color }")
+assert(compiled.includes(".btn {\n"), "compile emits selector")
+assert(compiled.includes("color: red"), "compile resolves variables")

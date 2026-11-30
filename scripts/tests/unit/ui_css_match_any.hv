@@ -1,0 +1,16 @@
+// What: specificity ordering in css.matchAny.
+// Why: style.cascade relies on the most specific rule winning; a broken sort
+//      applies base styles over targeted ones.
+// Expected: id rule first, class rule second, type rule last.
+
+use "ui/css" as css
+use "ui/markup" as markup
+
+node = markup.h("div", {"id": "main", "class": "a"}, null)
+rules = css.parse(".a { p: 1 } #main { p: 2 } div { p: 3 }")
+ordered = css.matchAny(rules, node)
+
+assert(#ordered == 3, "all matching rules are returned")
+assert(ordered[0].selector.specificity[0] == 1, "id rule sorts before class and type")
+assert(ordered[1].selector.specificity[1] == 1, "class rule sorts before type")
+assert(ordered[2].selector.specificity[2] == 1, "type rule sorts last")

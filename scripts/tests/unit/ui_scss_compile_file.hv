@@ -1,0 +1,12 @@
+// What: ui/scss.compileFile reads a SCSS file and compiles it.
+// Why: compileFile is the public file-entry point; an unresolved Compiler
+//      method makes every file-based stylesheet fail at runtime.
+// Expected: the checked-in fixture (path relative to repo root) compiles to
+//           CSS with its variable expanded.
+
+use "ui/scss" as scss
+
+out = scss.compileFile("scripts/tests/ui/fixtures/basic.scss")
+assert(out.includes(".card {"), "compileFile emits selector from file")
+assert(out.includes("color: blue"), "compileFile expands variable from file")
+assert(scss.compileFile("scripts/tests/ui/fixtures/no-such-file.scss") == "", "missing file compiles empty")

@@ -2249,6 +2249,9 @@ public:
 
   // True when the value is an object published as a module namespace.
   bool isModuleNamespace(const Value &value) const;
+  // Name of the module namespace this value is published under, or "" when
+  // the value is not a namespace. Same lookup chain as isModuleNamespace.
+  std::string moduleNamespaceName(const Value &value) const;
 
   // Module-globals persistence for the Runtime ABI global_set bridge
   // (CoreRuntimeExports): the interpreter's STORE_GLOBAL, when running in
@@ -2378,46 +2381,6 @@ public:
   // alone no longer contains the namespace objects. The ambient "this"
   // self-binding never classifies (class-instance methods store the
   // receiver there — see havel_vm_call_method).
-  // CALL_METHOD's unresolved arm needs to know whether the receiver is a
-  // module namespace ("window", "config", a user module). Markers do not
-  // answer it: namespace objects are built in several places (host bridges,
-  // lazy-module vivification, the .hv wrapper path) and most carry no
-  // marker. The signal that holds everywhere: the object is bound to a
-  // global name AND that name owns registered host functions ("window.*").
-  // A user global object ("cache = {}", "conf") owns none, so its unknown
-  // members stay ordinary null lookups; a namespace's member set is
-  // enumerable, so a miss is an authoring error.
-  std::string namespaceNameForObjectId(uint32_t obj_id) const {
-    auto is_ns_name = [&](const std::string &name) {
-      if (name == "this")
-        return false;
-      std::string prefix = name + ".";
-      for (const auto &fn : host_function_names_) {
-        if (fn.rfind(prefix, 0) == 0)
-          return true;
-      }
-      return false;
-    };
-    auto scan = [&](const std::unordered_map<std::string, Value> &m) -> std::string {
-      for (const auto &[name, val] : m) {
-        if (val.isObjectId() && val.asObjectId() == obj_id && is_ns_name(name))
-          return name;
-      }
-      return "";
-    };
-    if (auto hit = scan(globals); !hit.empty())
-      return hit;
-    if (baseModuleGlobals_) {
-      if (auto hit = scan(*baseModuleGlobals_); !hit.empty())
-        return hit;
-    }
-    for (auto frameIt = globals_stack_.rbegin(); frameIt != globals_stack_.rend(); ++frameIt) {
-      if (auto hit = scan(frameIt->first); !hit.empty())
-        return hit;
-    }
-    return "";
-  }
-
 bool isNamespaceObjectGlobal(uint32_t obj_id) const {
     for (const auto &g : globals) {
       if (g.first == "this")

@@ -2111,24 +2111,19 @@ uint64_t havel_vm_call_method(void *vm_ptr, uint64_t receiver_bits, uint32_t met
     if (!methodValue.isNull()) {
       return dispatchField(methodValue, callArgs);
     }
-    // Parity with the interpreter's unresolved arm (VMControlFlow.cpp): an
-    // unknown member of a module namespace is an authoring error, not a
-    // null lookup. Same error text so interpreted and tiered runs agree.
-    std::string ns = vm->namespaceNameForObjectId(receiver.asObjectId());
-    if (!ns.empty()) {
-      std::string msg = "Unknown member '" + method_name + "' on module namespace '" + ns +
-                        "' (no such host function or module member)";
+    // Parity with the interpreter's unresolved arm (VMControlFlow.cpp): a
+    // module namespace has a closed member set, so an unknown member is an
+    // authoring error and must raise rather than resolve to null. A
+    // one-sided fix would diverge interpreted and tiered runs, which is
+    // exactly what scripts/ci/jit-parity-test.sh checks.
+    if (vm->isModuleNamespace(receiver)) {
+      std::string ns = vm->moduleNamespaceName(receiver);
+      std::string msg = ns.empty()
+                            ? "Unknown member '" + method_name + "' on module namespace"
+                            : "Unknown member '" + method_name + "' on module namespace '" + ns +
+                                  "' (no such host function or module member)";
       havel_vm_throw_error(vm_ptr, msg.c_str());
     }
-  }
-
-  // Parity with the interpreter's CALL_METHOD unresolved arm
-  // (VMControlFlow.cpp): a module namespace has a closed member set, so an
-  // unknown member is an authoring error and must raise rather than
-  // resolve to null. A one-sided fix would diverge interpreted and tiered
-  // runs, which is exactly what scripts/ci/jit-parity-test.sh checks.
-  if (vm->isModuleNamespace(receiver)) {
-    vm->throwError("Unknown member '" + method_name + "' on module namespace");
   }
 
   return Value::makeNull().rawBits();

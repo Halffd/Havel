@@ -59,6 +59,10 @@ public:
   UIService();
   ~UIService();
 
+  // Allocate the next non-zero element id for backend-side elements that are
+  // not created through one of the service creation helpers.
+  ui::ElementId allocateId() { return nextId_++; }
+
   // Element creation (builds UIElement tree, not Qt widgets yet)
   std::shared_ptr<ui::UIElement> window(const std::string &title);
   std::shared_ptr<ui::UIElement> panel(const std::string &side = "center");
@@ -78,14 +82,10 @@ public:
   std::shared_ptr<ui::UIElement> btn(const std::string &label);
   std::shared_ptr<ui::UIElement> input(const std::string &placeholder = "");
   std::shared_ptr<ui::UIElement> textarea(const std::string &placeholder = "");
-  std::shared_ptr<ui::UIElement> checkbox(const std::string &label,
-                                          bool checked = false);
-  std::shared_ptr<ui::UIElement> toggle(const std::string &label,
-                                        bool value = false);
-  std::shared_ptr<ui::UIElement> slider(int min = 0, int max = 100,
-                                        int value = 0);
-  std::shared_ptr<ui::UIElement>
-  dropdown(const std::vector<std::string> &options = {});
+  std::shared_ptr<ui::UIElement> checkbox(const std::string &label, bool checked = false);
+  std::shared_ptr<ui::UIElement> toggle(const std::string &label, bool value = false);
+  std::shared_ptr<ui::UIElement> slider(int min = 0, int max = 100, int value = 0);
+  std::shared_ptr<ui::UIElement> dropdown(const std::vector<std::string> &options = {});
 
   // Layout containers
   std::shared_ptr<ui::UIElement> row();
@@ -125,12 +125,12 @@ public:
   // runEventLoop() - runs the Qt event loop until quit() is called
   // returns the exit code passed to quit()
   int runEventLoop();
-  
+
   // quitEventLoop(exitCode) - quits the event loop with given exit code
   void quitEventLoop(int exitCode = 0);
 
   // Application metadata
-  void setApplicationMetadata(const UIBackend::ApplicationMetadata& meta);
+  void setApplicationMetadata(const UIBackend::ApplicationMetadata &meta);
   void resetPerRunState();
 
   // Check if any windows are still open
@@ -141,8 +141,7 @@ public:
 
   // Get/set element value
   std::string getValue(std::shared_ptr<ui::UIElement> element);
-  void setValue(std::shared_ptr<ui::UIElement> element,
-                const std::string &value);
+  void setValue(std::shared_ptr<ui::UIElement> element, const std::string &value);
 
   // System Tray
   void trayIcon(const std::string &iconPath, const std::string &tooltip = "");
@@ -154,54 +153,57 @@ public:
   bool trayIsVisible() const;
 
   // Style helpers
-  void applyStyle(std::shared_ptr<ui::UIElement> element,
-                  const std::string &key, const ui::PropValue &value);
+  void applyStyle(std::shared_ptr<ui::UIElement> element, const std::string &key,
+                  const ui::PropValue &value);
 
   // Canvas drawing
   void canvasFlush(std::shared_ptr<ui::UIElement> canvas);
   void canvasClear(std::shared_ptr<ui::UIElement> canvas);
 
-    // Canvas drawing extras
-    void canvasDrawLine(std::shared_ptr<ui::UIElement> canvasEl, int x1, int y1, int x2, int y2);
-    void canvasDrawRect(std::shared_ptr<ui::UIElement> canvasEl, int x, int y, int w, int h);
-    void canvasDrawCircle(std::shared_ptr<ui::UIElement> canvasEl, int cx, int cy, int r);
-    void canvasSetPen(std::shared_ptr<ui::UIElement> canvasEl, int r, int g, int b, int width);
-    void canvasFill(std::shared_ptr<ui::UIElement> canvasEl, int x, int y);
-    void canvasBeginStroke(std::shared_ptr<ui::UIElement> canvasEl);
-    void canvasEndStroke(std::shared_ptr<ui::UIElement> canvasEl);
-    bool canvasUndo(std::shared_ptr<ui::UIElement> canvasEl);
-    std::vector<int> canvasLassoSelect(std::shared_ptr<ui::UIElement> canvasEl, int x, int y);
+  // Canvas drawing extras
+  void canvasDrawLine(std::shared_ptr<ui::UIElement> canvasEl, int x1, int y1, int x2, int y2);
+  void canvasDrawRect(std::shared_ptr<ui::UIElement> canvasEl, int x, int y, int w, int h);
+  void canvasDrawCircle(std::shared_ptr<ui::UIElement> canvasEl, int cx, int cy, int r);
+  void canvasSetPen(std::shared_ptr<ui::UIElement> canvasEl, int r, int g, int b, int width);
+  void canvasFill(std::shared_ptr<ui::UIElement> canvasEl, int x, int y);
+  void canvasBeginStroke(std::shared_ptr<ui::UIElement> canvasEl);
+  void canvasEndStroke(std::shared_ptr<ui::UIElement> canvasEl);
+  bool canvasUndo(std::shared_ptr<ui::UIElement> canvasEl);
+  std::vector<int> canvasLassoSelect(std::shared_ptr<ui::UIElement> canvasEl, int x, int y);
 
-    // Timer
-    int64_t timerCreate(int intervalMs, bool singleShot, UIBackend::TimerCallback cb);
-    void timerStart(int64_t timerId);
-    void timerStop(int64_t timerId);
-    bool timerIsActive(int64_t timerId) const;
-    void timerSetInterval(int64_t timerId, int intervalMs);
-    void timerSetSingleShot(int64_t timerId, bool singleShot);
-    void timerDestroy(int64_t timerId);
+  // Timer
+  int64_t timerCreate(int intervalMs, bool singleShot, UIBackend::TimerCallback cb);
+  void timerStart(int64_t timerId);
+  void timerStop(int64_t timerId);
+  bool timerIsActive(int64_t timerId) const;
+  void timerSetInterval(int64_t timerId, int intervalMs);
+  void timerSetSingleShot(int64_t timerId, bool singleShot);
+  void timerDestroy(int64_t timerId);
 
-    // Settings
-    void *settingsCreate(const std::string &org, const std::string &app);
-    void settingsDestroy(void *settings);
-    void settingsSetValue(void *settings, const std::string &key, const std::string &value);
-    std::string settingsValue(void *settings, const std::string &key, const std::string &defaultValue);
-    bool settingsContains(void *settings, const std::string &key);
-    void settingsRemove(void *settings, const std::string &key);
-    void settingsSync(void *settings);
+  // Settings
+  void *settingsCreate(const std::string &org, const std::string &app);
+  void settingsDestroy(void *settings);
+  void settingsSetValue(void *settings, const std::string &key, const std::string &value);
+  std::string settingsValue(void *settings, const std::string &key,
+                            const std::string &defaultValue);
+  bool settingsContains(void *settings, const std::string &key);
+  void settingsRemove(void *settings, const std::string &key);
+  void settingsSync(void *settings);
 
-    // Extra dialogs
-    std::string colorPicker(const std::string &initialColor);
-    std::string fontPicker(const std::string &initialFont);
-    std::string inputText(const std::string &title, const std::string &label, const std::string &defaultValue);
-    int64_t inputInt(const std::string &title, const std::string &label, int defaultValue, int min, int max, int step);
+  // Extra dialogs
+  std::string colorPicker(const std::string &initialColor);
+  std::string fontPicker(const std::string &initialFont);
+  std::string inputText(const std::string &title, const std::string &label,
+                        const std::string &defaultValue);
+  int64_t inputInt(const std::string &title, const std::string &label, int defaultValue, int min,
+                   int max, int step);
 
-    // Screenshot Manager access
-    ScreenshotManager *getScreenshotManager();
+  // Screenshot Manager access
+  ScreenshotManager *getScreenshotManager();
 
 private:
-    std::map<int64_t, QTimer*> timers_;
-    int64_t nextTimerId_ = 1;
+  std::map<int64_t, QTimer *> timers_;
+  int64_t nextTimerId_ = 1;
   // Qt widget creation for each element type
   QWidget *createWidget(ui::UIElement *element);
   QMainWindow *createWindow(ui::UIElement *element);

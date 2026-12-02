@@ -69,6 +69,8 @@ public:
     bool hideWindow(uint64_t id);
     bool showWindow(uint64_t id);
     bool toggleFullscreen(uint64_t id);
+  bool isFullscreen(uint64_t id) const;
+  bool setFullscreen(uint64_t id, bool enable);
     bool setFloating(uint64_t id, bool floating);
     bool centerWindow(uint64_t id);
     bool snapWindow(uint64_t id, int position);

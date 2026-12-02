@@ -25,6 +25,7 @@
 
 namespace havel::host {
 
+
 QtBackend::QtBackend() = default;
 QtBackend::~QtBackend() = default;
 
@@ -143,6 +144,7 @@ std::shared_ptr<ui::UIElement> QtBackend::grid(int cols) {
 
 std::shared_ptr<ui::UIElement> QtBackend::table(int rows, int cols) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::TABLE);
+  elem->id = service_->allocateId();
   elem->set("rows", static_cast<int64_t>(rows));
   elem->set("cols", static_cast<int64_t>(cols));
   return remember(elem);
@@ -150,6 +152,7 @@ std::shared_ptr<ui::UIElement> QtBackend::table(int rows, int cols) {
 
 std::shared_ptr<ui::UIElement> QtBackend::flex(const std::string &direction) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::FLEX);
+  elem->id = service_->allocateId();
   elem->set("direction", direction);
   return remember(elem);
 }
@@ -160,6 +163,7 @@ std::shared_ptr<ui::UIElement> QtBackend::scroll() {
 
 std::shared_ptr<ui::UIElement> QtBackend::canvas(int width, int height) {
   auto elem = std::make_shared<ui::UIElement>(ui::ElementType::CANVAS);
+  elem->id = service_->allocateId();
   elem->set("width", static_cast<int64_t>(width));
   elem->set("height", static_cast<int64_t>(height));
   elem->set("background", std::string("white"));

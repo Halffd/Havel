@@ -1,0 +1,18 @@
+// What: direct X11 move/resize leaves fullscreen first.
+// Why: WindowManager::MoveWindowToNextMonitor already drops fullscreen before
+//      moving; native move/moveMonitor entry points did not, which can make a
+//      fullscreen game lose its GL context.
+// Expected: X11Backend::moveResizeWindow queries fullscreen and toggles it off
+//           before issuing any move/resize client message.
+
+use fs
+
+src = fs.read("src/core/window/backends/X11Backend.cpp")
+start = string.find(src, "bool X11Backend::moveResizeWindow")
+assert(start >= 0, "moveResizeWindow exists")
+
+body = src[start:start + 1200]
+assert(body.includes("isWindowFullscreen(id)"), "move path checks fullscreen state")
+assert(body.includes("toggleWindowFullscreen(id)"), "move path leaves fullscreen before moving")
+
+println("PASS window_move_guard_fullscreen")

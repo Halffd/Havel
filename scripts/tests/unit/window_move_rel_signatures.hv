@@ -1,0 +1,22 @@
+// What: window.moveRel argument forms.
+// Why: the guide documents moveRel(winId, dx, dy), but the native handler
+//      accepted only four deltas, so the documented form did nothing.
+// Expected: handler accepts two-delta move and four-delta move+resize forms,
+//           both with and without an explicit window id.
+
+use fs
+
+src = fs.read("src/host/module/bridges/UIBridge.cpp")
+
+assert(src.includes("moveRel(dx, dy)"), "two-delta active-window form is documented")
+assert(src.includes("moveRel(winId, dx, dy)"), "two-delta explicit-window form is documented")
+assert(src.includes("moveRel(dx, dy, dw, dh)"), "four-delta active-window form is documented")
+assert(src.includes("moveRel(winId, dx, dy, dw, dh)"), "four-delta explicit-window form is documented")
+assert(src.includes("args.size() == 2"), "two-delta active form is dispatched")
+assert(src.includes("args.size() == 3"), "two-delta explicit-window form is dispatched")
+assert(src.includes("args.size() == 4"), "four-delta active form is dispatched")
+assert(src.includes("args.size() >= 5"), "four-delta explicit-window form is dispatched")
+assert(src.includes("winService.moveWindow(wid, cur.x + dx, cur.y + dy)"),
+       "move-only form does not resize")
+
+println("PASS window_move_rel_signatures")

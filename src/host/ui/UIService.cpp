@@ -22,6 +22,22 @@
 
 namespace havel::host {
 
+namespace {
+// Widgets created while the top-level window is still hidden keep their
+// explicitly hidden state. A parent show does not necessarily clear it for
+// children attached through layouts, so walk the tree and show it explicitly.
+void showWidgetTree(QWidget *widget) {
+  if (!widget)
+    return;
+  widget->show();
+  for (QObject *child : widget->children()) {
+    if (auto *childWidget = qobject_cast<QWidget *>(child)) {
+      showWidgetTree(childWidget);
+    }
+  }
+}
+} // namespace
+
 UIService::UIService() = default;
 
 UIService::~UIService() {
@@ -291,14 +307,25 @@ void UIService::realize(std::shared_ptr<ui::UIElement> element) {
   // Wire events
   wireEvents(element.get(), widget);
 
+  // QMainWindow owns its layout on the central widget. Adding children to the
+  // main window itself emits "QMainWindowLayout::addItem: Please use the public
+  // QMainWindow API" and leaves the central area empty, so route window children
+  // through the central widget's layout.
+  QWidget *layoutHost = widget;
+  if (auto *mainWindow = qobject_cast<QMainWindow *>(widget)) {
+    layoutHost = mainWindow->centralWidget();
+  }
+
   // Recursively realize children
   for (auto &child : element->children) {
     realize(child);
 
     // Add child widget to parent layout
     if (auto *childWidget = widgets_[child->id]) {
-      if (auto *layout = widget->layout()) {
-        layout->addWidget(childWidget);
+      if (layoutHost) {
+        if (auto *layout = layoutHost->layout()) {
+          layout->addWidget(childWidget);
+        }
       }
     }
   }
@@ -833,6 +860,7 @@ void UIService::show(std::shared_ptr<ui::UIElement> element) {
   auto it = windows_.find(element->id);
   if (it != windows_.end()) {
     it->second->show();
+    showWidgetTree(it->second);
     element->visible = true;
   }
 }

@@ -803,6 +803,13 @@ bool X11Backend::moveResizeWindow(wID id, int x, int y, int width, int height) {
   XWindowAttributes attrs;
   if (!XGetWindowAttributes(display, id, &attrs)) return false;
 
+  // Moving or resizing a fullscreen game window while it still owns the
+  // fullscreen state is what makes some games drop their GL context or exit.
+  // WindowManager::MoveWindowToNextMonitor already leaves fullscreen before a
+  // move; do the same for every direct move/resize entry point.
+  if (isWindowFullscreen(id))
+    toggleWindowFullscreen(id);
+
   int finalX = (x == -1) ? attrs.x : x;
   int finalY = (y == -1) ? attrs.y : y;
   int finalW = (width == -1) ? attrs.width : (width > 0 ? width : 1);

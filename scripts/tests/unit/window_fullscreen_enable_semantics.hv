@@ -1,0 +1,22 @@
+// What: window.fullscreen boolean argument handling.
+// Why: the native handler ignored true/false and always toggled, so asking
+//      to enable fullscreen on an already-fullscreen game disabled it.
+// Expected: explicit booleans select the desired state and a no-op when the
+//           window already has that state; omitting the boolean toggles.
+
+use fs
+
+bridge = fs.read("src/host/module/bridges/UIBridge.cpp")
+service_hpp = fs.read("src/host/window/WindowService.hpp")
+service_cpp = fs.read("src/host/window/WindowService.cpp")
+
+assert(bridge.includes("bool haveEnable"), "handler tracks whether enable was supplied")
+assert(bridge.includes("winService.setFullscreen(wid, enable)"), "handler requests a specific state")
+assert(bridge.includes("winService.toggleFullscreen(wid)"), "handler keeps toggle compatibility")
+assert(service_hpp.includes("bool isFullscreen(uint64_t id) const"), "service exposes state query")
+assert(service_hpp.includes("bool setFullscreen(uint64_t id, bool enable)"), "service exposes state setter")
+assert(service_cpp.includes("wm_->IsWindowFullscreen"), "state setter checks current state")
+assert(service_cpp.includes("== enable)"), "state setter compares current state")
+assert(service_cpp.includes("return true;"), "state setter avoids redundant toggles")
+
+println("PASS window_fullscreen_enable_semantics")

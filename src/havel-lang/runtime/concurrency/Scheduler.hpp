@@ -115,6 +115,32 @@ struct WaitHandle {
 
     // State machine transitions
     bool is_waiting() const { return type != AwaitableType::NONE; }
+
+    // True when this goroutine's resume arrives as an EVENT (not a
+    // deadline): a completion/channel/thread/timer/coroutine notification
+    // pushed from another thread. The single source of truth for
+    // "does skipping a scheduler tick risk eating this waiter's
+    // delivery?" — every wait-state check (hasPendingWork,
+    // suspendedAwaitingResume) must derive from this predicate instead
+    // of hand-maintaining the enum list. An incomplete hand-written list
+    // was the root cause of the pump-starvation bug (dbe9f3a99: SLEEP
+    // counted, EXTERNAL not) and the queued-fire bug (c5ccbf0f:
+    // timer_id ignored).
+    bool awaiting_event() const {
+        switch (type) {
+        case AwaitableType::EXTERNAL:
+        case AwaitableType::CHANNEL_RECV:
+        case AwaitableType::CHANNEL_SEND:
+        case AwaitableType::THREAD_JOIN:
+        case AwaitableType::TIMER_WAIT:
+        case AwaitableType::COROUTINE:
+            return true;
+        case AwaitableType::SLEEP:
+        case AwaitableType::NONE:
+            return false;
+        }
+        return false; // unreachable; default-safe for new enum values
+    }
     
     void set_sleep(uint32_t timer_id, std::chrono::steady_clock::time_point dl) {
         type = AwaitableType::SLEEP;

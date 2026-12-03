@@ -482,23 +482,13 @@ size_t Scheduler::suspendedAwaitingResume() const {
       continue;
     if (g->persistent)
       continue; // hotkey/update: parked by design
-    AwaitableType t;
+    bool awaiting;
     {
       std::lock_guard wm(g->wait_handle_mutex_);
-      t = g->wait_handle.type;
+      awaiting = g->wait_handle.awaiting_event();
     }
-    switch (t) {
-    case AwaitableType::EXTERNAL:
-    case AwaitableType::CHANNEL_RECV:
-    case AwaitableType::CHANNEL_SEND:
-    case AwaitableType::THREAD_JOIN:
-    case AwaitableType::TIMER_WAIT:
-    case AwaitableType::COROUTINE:
+    if (awaiting)
       ++count;
-      break;
-    default:
-      break;
-    }
   }
   return count;
 }

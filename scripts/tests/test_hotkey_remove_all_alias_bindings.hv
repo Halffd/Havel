@@ -1,0 +1,47 @@
+// Regression test: HotkeyManager::RemoveHotkey(alias) must remove every OS
+// binding registered for that alias.
+//
+// why: the alias table is keyed by OS id, not alias. Re-registering the same
+// key string leaves several entries with the same alias; removing only the
+// first left older OS callbacks armed. A late wake could then invoke a
+// persistent goroutine whose VM-side hotkey pins had already been released,
+// which surfaces as "OBJECT_GET unknown object id" and a SIGSEGV at shutdown.
+//
+// how: register three bindings for alias F24 (distinct callbacks so the
+// manager keeps all three ids), remove the alias once, and assert the alias
+// no longer resolves to any remaining binding. hotkey.trigger is not used,
+// so this test injects no OS input.
+before = hotkey.list()
+beforeCount = 0
+i = 0
+while i < #before {
+    if before[i].alias == "F24" { beforeCount = beforeCount + 1 }
+    i += 1
+}
+
+h1 = hotkey.register("F24", fn() { return 1 })
+h2 = hotkey.register("F24", fn() { return 2 })
+h3 = hotkey.register("F24", fn() { return 3 })
+if h1 == null || h2 == null || h3 == null {
+    print("FAIL: F24 registration returned null")
+    process.exit(1)
+}
+
+removed = hotkey.remove("F24")
+if !removed {
+    print("FAIL: hotkey.remove(\"F24\") reported no removal")
+    process.exit(1)
+}
+
+after = hotkey.list()
+i = 0
+while i < #after {
+    if after[i].alias == "F24" {
+        print("FAIL: alias F24 still registered after remove: " + str(after[i]))
+        process.exit(1)
+    }
+    i += 1
+}
+
+print("PASS: remove(alias) drops every F24 binding (baseline_count=" + str(beforeCount) + ")")
+process.exit(0)

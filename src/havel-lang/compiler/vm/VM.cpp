@@ -817,8 +817,7 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
           // Mirrors the HavelEngine resume path.
           {
             std::lock_guard wlock(cur->wait_handle_mutex_);
-            if (cur->wait_handle.type == Scheduler::AwaitableType::EXTERNAL ||
-                cur->wait_handle.type == Scheduler::AwaitableType::CHANNEL_RECV) {
+            if (cur->wait_handle.awaiting_event()) {
               deliverResumeValue(cur->wait_handle.type, cur->wait_handle.resume_value,
                                  cur->wait_handle.target_id, cur->channel_iter_pending);
               cur->wait_handle.clear();
@@ -884,6 +883,51 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
           cur->wait_handle.deadline =
               std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         }
+        // Record WHAT the goroutine is waiting for, not just that it is
+        // waiting. The wait_handle is the resume key: the completion path
+        // finds a joiner by matching wait_handle.target_id against the id
+        // of the goroutine that finished. Without this the waiter's
+        // wait_handle stayed NONE, no completion could ever match it, and
+        // the joiner stayed suspended forever.
+        //
+        // Mirrors the equivalent block in ExecutionEngine::processGoroutinesInline.
+        {
+          std::lock_guard wlock(cur->wait_handle_mutex_);
+          switch (static_cast<F>(lastReason)) {
+          case F::THREAD_JOIN: {
+            uint32_t tid = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::THREAD_JOIN;
+            cur->wait_handle.target_id = tid;
+            break;
+          }
+          case F::CHANNEL_RECV: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::CHANNEL_RECV;
+            cur->wait_handle.target_id = ch_id;
+            break;
+          }
+          case F::CHANNEL_SEND: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::CHANNEL_SEND;
+            cur->wait_handle.target_id = ch_id;
+            break;
+          }
+          case F::COROUTINE_WAIT: {
+            uint32_t co_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::COROUTINE;
+            cur->wait_handle.target_id = co_id;
+            break;
+          }
+          case F::TIMER: {
+            uint32_t timer_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::TIMER_WAIT;
+            cur->wait_handle.target_id = timer_id;
+            break;
+          }
+          default:
+            break;
+          }
+        }
         if (scheduler_->current() == cur)
           scheduler_->clearCurrent();
       } else if (cur->update_interval_ms > 0) {
@@ -914,6 +958,18 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
         cur->state = Scheduler::GoroutineState::Done;
         if (cur->fiber)
           cur->fiber->state = FiberState::DONE;
+        // Publish the result and wake anyone parked on a join of this
+        // goroutine. execute() drives goroutines through this path, not
+        // ExecutionEngine::handleReturned, so without this a joiner stayed
+        // suspended forever.
+        //
+        // The goroutine's return value is the top of the VM operand stack:
+        // doReturn() pops it there and nothing else consumes it before this
+        // point.
+        {
+          Value result = stack.empty() ? Value::makeNull() : stack.back();
+          scheduler_->publishCompletion(cur, result);
+        }
         // Main script completed: unwound the execute() scheduler loop here
         // instead of idling below. Live goroutines the script left behind
         // (timers, worker loops, hotkey handlers) are exactly the things a
@@ -1788,7 +1844,8 @@ static std::vector<Value> jitCallArgs(const BytecodeFunction &func, const std::v
 }
 
 VM::GoroutineCallResult VM::startGoroutineCall(const Value &callable,
-                                               const std::vector<Value> &args) {
+                                               const std::vector<Value> &args,
+                                               Value *out_result) {
   // Clear VM state for fresh goroutine context
   while (!stack.empty())
     stack.pop_back();
@@ -1939,6 +1996,12 @@ VM::GoroutineCallResult VM::startGoroutineCall(const Value &callable,
       const std::vector<Value> jit_args = jitCallArgs(*func, args, heap_);
       if (backend_->execute(this, func->name, jit_args, &jit_result)) {
         setJITActiveClosurePublic(prev_jit_closure);
+        // Hand the return value back so a goroutine parked on a join of
+        // this one can deliver it. Without this the JIT path dropped the
+        // result and the joiner saw null.
+        if (out_result) {
+          *out_result = jit_result;
+        }
         return GoroutineCallResult::JITExecuted;
       }
       setJITActiveClosurePublic(prev_jit_closure);
@@ -5233,8 +5296,7 @@ void VM::tickScheduler(bool wait_for_sleepers) {
       // Resumed goroutine (unparked from await/sleep)
       if (g->fiber) {
         loadFiberStatePublic(g->fiber);
-        if (g->wait_handle.type != Scheduler::AwaitableType::NONE &&
-            g->wait_handle.type != Scheduler::AwaitableType::SLEEP) {
+        if (g->wait_handle.awaiting_event()) {
           deliverResumeValue(g->wait_handle.type, g->wait_handle.resume_value,
                              g->wait_handle.target_id, g->channel_iter_pending);
           g->wait_handle.clear();
@@ -5317,6 +5379,51 @@ void VM::tickScheduler(bool wait_for_sleepers) {
       g->wait_handle.type = Scheduler::AwaitableType::SLEEP;
       g->wait_handle.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     }
+    // Record WHAT the goroutine is waiting for, not just that it is
+    // waiting. The wait_handle is the resume key: the completion path
+    // finds a joiner by matching wait_handle.target_id against the id of
+    // the goroutine that finished. Without this the waiter's wait_handle
+    // stayed NONE, no completion could ever match it, and the joiner
+    // stayed suspended forever.
+    //
+    // Mirrors the equivalent block in ExecutionEngine::processGoroutinesInline.
+    {
+      std::lock_guard wlock(g->wait_handle_mutex_);
+      switch (static_cast<F>(lastReason)) {
+      case F::THREAD_JOIN: {
+        uint32_t tid = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::THREAD_JOIN;
+        g->wait_handle.target_id = tid;
+        break;
+      }
+      case F::CHANNEL_RECV: {
+        uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::CHANNEL_RECV;
+        g->wait_handle.target_id = ch_id;
+        break;
+      }
+      case F::CHANNEL_SEND: {
+        uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::CHANNEL_SEND;
+        g->wait_handle.target_id = ch_id;
+        break;
+      }
+      case F::COROUTINE_WAIT: {
+        uint32_t co_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::COROUTINE;
+        g->wait_handle.target_id = co_id;
+        break;
+      }
+      case F::TIMER: {
+        uint32_t timer_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::TIMER_WAIT;
+        g->wait_handle.target_id = timer_id;
+        break;
+      }
+      default:
+        break;
+      }
+    }
     if (sched->current() == g)
       sched->clearCurrent();
   } else if (g->update_interval_ms > 0) {
@@ -5349,6 +5456,19 @@ void VM::tickScheduler(bool wait_for_sleepers) {
     if (g->update_callback_id != 0) {
       releaseCallback(g->update_callback_id);
       g->update_callback_id = 0;
+    }
+    // Publish the result and wake anyone parked on a join of this
+    // goroutine. bc.tick() drives goroutines through this path, not
+    // ExecutionEngine::handleReturned, so without this a joiner stayed
+    // suspended forever under bc.tick().
+    //
+    // The goroutine's return value is the top of the VM operand stack:
+    // doReturn() pops it there and nothing else consumes it before this
+    // point. The fiber's own stack is NOT authoritative here - this path
+    // never saves the fiber back before the completion branch.
+    if (sched) {
+      Value result = stack.empty() ? Value::makeNull() : stack.back();
+      sched->publishCompletion(g, result);
     }
   }
 

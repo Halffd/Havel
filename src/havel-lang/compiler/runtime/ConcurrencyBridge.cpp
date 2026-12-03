@@ -202,11 +202,19 @@ Value ConcurrencyBridge::threadJoin(const std::vector<Value> &args) {
   if (vm_ && vm_->scheduler_) {
     auto *sched = vm_->scheduler_;
     auto *g = sched->get(thread_id);
-    if (!g || g->state == Scheduler::GoroutineState::Done) {
+    if (!g) {
       return Value::makeNull();
     }
 
-    
+    // Already finished: hand back the published result.
+    if (g->state == Scheduler::GoroutineState::Done) {
+      Value result;
+      if (sched->readCompletion(g, result)) {
+        return result;
+      }
+      return Value::makeNull();
+    }
+
     // If we're inside a goroutine (ExecutionEngine mode), request fiber suspension
     // The ExecutionEngine will unpark when goroutine completes
     if (sched->current() != nullptr) {
@@ -217,11 +225,14 @@ Value ConcurrencyBridge::threadJoin(const std::vector<Value> &args) {
       // Main script (headless or full mode): execute goroutine synchronously
       // This drives the goroutine to completion via vm_->call()
       if (g->state == Scheduler::GoroutineState::Created) {
-        vm_->call(g->callable, g->locals);
+        Value result = vm_->call(g->callable, g->locals);
         g->state = Scheduler::GoroutineState::Done;
         if (g->fiber) {
           g->fiber->state = FiberState::DONE;
         }
+        // Publish so a later join of the same target sees the same value.
+        sched->publishCompletion(g, result);
+        return result;
       }
     }
   }

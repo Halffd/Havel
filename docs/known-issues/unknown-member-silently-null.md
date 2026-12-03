@@ -198,11 +198,39 @@ Observed mechanism (instrumented build, both trees bound):
   /builddir/havel-mrg resolves modules through the /builddir/modules
   symlink, which points at the other tree).
 
-STATUS: UNRESOLVED at handoff. Two approaches tried and reverted:
-a bounded retry loop in registerBitModule (did not change the behavior,
-bit.count still 12) and debug instrumentation (removed). A correct fix
-likely needs the bit plugin to bind its sidecar at RESOLUTION time rather
-than plugin-registration time (e.g. bind the sidecar exports when the
-namespace is first imported, after search paths exist), or to make
-modulesRoot() prefer the source tree of the running binary. The regression
-tests in scripts/tests/unit/bit_*.hv are the check.
+STATUS: RESOLVED (verified 2026-12-03). The defect was an artifact of a
+STALE BUILD TREE, not a defect in the namespace classifier. The host binary
+and the `havel_mod_bit.so` plugin each carried a different build identity, so
+the plugin was rejected/replaced by a mismatched one from another tree; the
+sidecar never bound, and `bit.count` fell through to the namespace object's
+own `count` field (12).
+
+The mechanism that makes this class of mismatch impossible now ships:
+`e3bcc17f4` ("build: reject module plugins with mismatched build identity")
+hashes the ABI-critical headers into `HAVEL_MODULE_BUILD_ID`, stamps it into
+every plugin, and rejects a mismatch at load time with an actionable error.
+`30991825d` / `bc9fc82f8` additionally prune plugin `.so` files whose target
+is no longer configured.
+
+Verified on the havel-3 tree (host and plugin both build id `0xd7ea8939`):
+
+```
+/host/havel-3/build-debug/havel --headless --run --minimal scripts/tests/unit/bit_count.hv
+  -> exit 0        (asserts bit.count(15) == 4)
+
+probe:
+  bit.count(15)  = 4
+  bit.count(255) = 8
+```
+
+The regression tests are `scripts/tests/unit/bit_*.hv` (20 files: bit_and,
+bit_arshift, bit_clear, bit_count, bit_getfield, bit_lsb, bit_lshift,
+bit_msb, bit_not, bit_or, bit_parity, bit_rol, bit_ror, bit_rshift,
+bit_set, bit_setfield, bit_test, bit_test_false, bit_toggle, bit_xor).
+
+Note when a namespace member resolves to the WRONG thing (a field of the
+namespace object instead of a module export): check the plugin build id
+against the host's before suspecting the classifier. A stale
+`havel_mod_*.so` from another tree produces exactly this shape, and it looks
+like a resolution-order bug because the direct `use { count } from "bit/bit"`
+still works while the namespace's own member does not.

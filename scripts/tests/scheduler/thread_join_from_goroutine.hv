@@ -1,0 +1,42 @@
+// Regression: a join issued FROM a goroutine must resume and deliver the
+// joined goroutine's result.
+//
+// This is the path that actually suspends. When the main script joins, the
+// join runs the target synchronously and never parks, so it cannot catch
+// the missing-unpark defect. Joining from inside a goroutine parks the
+// joining goroutine on THREAD_JOIN and only completes when something
+// unparks it.
+//
+// Before the fix the suspension never RECORDED what it was waiting for:
+// the joiner's wait_handle stayed NONE, so no completion could match it
+// and nothing ever unparked a THREAD_JOIN waiter. The joining goroutine
+// stayed suspended forever and the script never printed the result.
+//
+// Manual-run (scripts/tests/ is not auto-collected): it spawns real
+// goroutines and joins across a suspension.
+
+joined = nil
+done = false
+
+// The joiner: parks on THREAD_JOIN until the worker finishes.
+joiner = go {
+  t = thread.spawn(fn() {
+    sleep(150)
+    99
+  })
+  joined = thread.join(t)
+  done = true
+}
+
+// Drive the scheduler until the join completes.
+i = 0
+while !done && i < 200 {
+  bc.tick()
+  i = i + 1
+}
+
+assert(done, "the joining goroutine must resume after the joined one completes")
+assert(joined == 99, "thread.join must deliver the joined goroutine's result, got " + str(joined))
+
+print("PASS: a join from inside a goroutine delivers the result")
+return 0

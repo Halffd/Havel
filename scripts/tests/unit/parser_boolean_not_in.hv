@@ -16,3 +16,14 @@ assert(result == false, "membership exclusions must parse and evaluate to false"
 
 keep = (titleC || clasC) && !(title in excludeTitles)
 assert(keep == false, "non-excluded title path must also parse")
+
+// Explicit infix continuation: an operator at the end of the line continues
+// the expression on the next line, and the leading `!(` of that next line is
+// logical negation, not a hotkey token.
+multiline = (clasC || titleC) &&
+!(clas in excludeClasses || title in excludeTitles)
+assert(multiline == false, "multiline boolean/membership expression must parse")
+
+plusContinuation = 1 +
+2
+assert(plusContinuation == 3, "multiline arithmetic continuation must parse")

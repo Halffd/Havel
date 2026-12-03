@@ -347,11 +347,26 @@ size_t havel_rawlen(HavelState* H, int idx) {
     const auto& v = H->stack[i];
     if (v.isArrayId()) {
         auto it = H->arrays.find(v.asArrayId());
-        return it != H->arrays.end() ? static_cast<int>(it->second.size()) : 0;
+        if (it != H->arrays.end()) return it->second.size();
+        // Heap arrays (script literals, migrated host results) live in
+        // the VM heap, not the sidecar - count there instead of 0.
+        if (H->vm) {
+            if (auto* arr = H->vm->getHeap().array(v.asArrayId()))
+                return arr->size();
+        }
+        return 0;
     }
     if (v.isObjectId()) {
         auto it = H->tables.find(v.asObjectId());
-        return it != H->tables.end() ? static_cast<int>(it->second.size()) : 0;
+        if (it != H->tables.end()) return it->second.size();
+        // Same for heap objects: host results are deep-copied into the
+        // heap before reaching a script (see migrateSidecarToHeap), so
+        // the REPL serializer needs the heap view to show their fields.
+        if (H->vm) {
+            if (auto* obj = H->vm->getHeap().object(v.asObjectId()))
+                return obj->size();
+        }
+        return 0;
     }
     return 0;
 }
@@ -397,6 +412,16 @@ void havel_getfield(HavelState* H, int idx, const char* key) {
             auto fieldIt = it->second.find(key);
             if (fieldIt != it->second.end()) {
                 H->stack.push_back(fieldIt->second);
+                return;
+            }
+        }
+        // Heap objects (script literals, migrated host results) keep
+        // their fields in the VM heap - read there before giving up.
+        if (H->vm) {
+            auto field = H->vm->getHostObjectField(
+                havel::compiler::ObjectRef{v.asObjectId(), true}, key);
+            if (!field.isNull()) {
+                H->stack.push_back(field);
                 return;
             }
         }

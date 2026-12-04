@@ -126,6 +126,17 @@ struct WaitHandle {
     // was the root cause of the pump-starvation bug (dbe9f3a99: SLEEP
     // counted, EXTERNAL not) and the queued-fire bug (c5ccbf0f:
     // timer_id ignored).
+    //
+    // True when this wait's resume arrives as an EVENT (not a deadline):
+    // a completion/channel/thread/timer/coroutine notification pushed
+    // from another thread or from a completing goroutine.
+    //
+    // This is the single source of truth for "does resuming this waiter
+    // need a resume value delivered?". Every such check must derive from
+    // this predicate instead of hand-maintaining an enum list: a
+    // hand-written list that missed THREAD_JOIN silently dropped the
+    // joined goroutine's result, and two such lists in the same VM
+    // disagreed about which types they covered.
     bool awaiting_event() const {
         switch (type) {
         case AwaitableType::EXTERNAL:
@@ -141,7 +152,6 @@ struct WaitHandle {
         }
         return false; // unreachable; default-safe for new enum values
     }
-    
     void set_sleep(uint32_t timer_id, std::chrono::steady_clock::time_point dl) {
         type = AwaitableType::SLEEP;
         target_id = timer_id;
@@ -232,6 +242,16 @@ struct WaitHandle {
     // CAUTION: Multi-field struct accessed concurrently. Use wait_handle_mutex_ for protection.
     WaitHandle wait_handle;
     std::mutex wait_handle_mutex_;  // Protects wait_handle from concurrent access
+
+    // Result of this goroutine's callable, published when it completes.
+    // A goroutine parked on THREAD_JOIN reads it to deliver the joined
+    // goroutine's return value. Without it the join resumed with the NULL
+    // placeholder the THREAD_JOIN opcode pushed and the result was lost.
+    // Guarded by completion_mutex_; Value is a NaN-boxed POD, so the copy
+    // itself cannot throw.
+    Value completion_result = Value::makeNull();
+    bool has_completion_result = false;
+    std::mutex completion_mutex_;
 
     // Timing information
     std::chrono::steady_clock::time_point created_time;
@@ -455,6 +475,28 @@ uint32_t hotkey_callback_id = 0; // CallbackId for looking up DirectCallThunk
      * @return Goroutine pointer or nullptr if not found
      */
     Goroutine* findGoroutineByWaitTarget(AwaitableType type, uint32_t target_id);
+
+    /**
+     * Publish a completed goroutine's result and wake every goroutine
+     * parked on a THREAD_JOIN of it.
+     *
+     * The join waiter carries the joined goroutine's id in its
+     * wait_handle.target_id, so the waiter is found the same way a channel
+     * or timer waiter is. The result is copied into the waiter's
+     * resume_value BEFORE it is unparked, so the resume path can deliver it
+     * like any other awaitable result.
+     *
+     * @param completed The goroutine that just finished
+     * @param result Its return value (null when it returned nothing)
+     */
+    void publishCompletion(Goroutine* completed, Value result);
+
+    /**
+     * Read a completed goroutine's result.
+     *
+     * @return true when the goroutine published a result; `out` receives it
+     */
+    bool readCompletion(Goroutine* g, Value& out) const;
 
     /**
      * Find the goroutine that owns a specific fiber.

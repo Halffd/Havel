@@ -315,6 +315,52 @@ Scheduler::Goroutine *Scheduler::findGoroutineByWaitTarget(AwaitableType type, u
   return nullptr;
 }
 
+void Scheduler::publishCompletion(Goroutine *completed, Value result) {
+  if (!completed)
+    return;
+
+  {
+    std::lock_guard lock(completed->completion_mutex_);
+    completed->completion_result = result;
+    completed->has_completion_result = true;
+  }
+
+  // Wake every goroutine parked on a join of this one. There can be more
+  // than one waiter (several goroutines may join the same target), so this
+  // collects all of them instead of stopping at the first.
+  std::vector<Goroutine *> waiters;
+  {
+    std::lock_guard lock(goroutines_mutex_);
+    for (auto &[id, g] : goroutines_) {
+      if (g->state != GoroutineState::Suspended)
+        continue;
+      std::lock_guard wlock(g->wait_handle_mutex_);
+      if (g->wait_handle.type == AwaitableType::THREAD_JOIN &&
+          g->wait_handle.target_id == completed->id) {
+        waiters.push_back(g.get());
+      }
+    }
+  }
+
+  for (Goroutine *waiter : waiters) {
+    {
+      std::lock_guard wlock(waiter->wait_handle_mutex_);
+      waiter->wait_handle.resume_value = result;
+    }
+    unpark(waiter);
+  }
+}
+
+bool Scheduler::readCompletion(Goroutine *g, Value &out) const {
+  if (!g)
+    return false;
+  std::lock_guard lock(g->completion_mutex_);
+  if (!g->has_completion_result)
+    return false;
+  out = g->completion_result;
+  return true;
+}
+
 Scheduler::Goroutine *Scheduler::findGoroutineByFiber(Fiber *fiber) {
   if (!fiber)
     return nullptr;

@@ -137,8 +137,13 @@ private:
   // ========== HELPER METHODS ==========
   void handleYield(Scheduler::Goroutine* g);
   void handleSuspended(Scheduler::Goroutine* g);
-  void handleReturned(Scheduler::Goroutine* g);
+  // `result` is the goroutine's return value. It is published so a
+  // goroutine parked on a join of this one can deliver it.
+  void handleReturned(Scheduler::Goroutine* g, Value result = Value::makeNull());
   void handleError(Scheduler::Goroutine* g, const std::string& msg);
+
+  // Publish a finished goroutine's result and wake its joiners.
+  void publishGoroutineCompletion(Scheduler::Goroutine* g, Value result);
 
 
     void onThreadComplete(uint32_t thread_id);

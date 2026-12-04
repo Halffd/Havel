@@ -182,7 +182,8 @@ return scheduler_->hasRunnableFibers() || scheduler_->suspendedCount() > 0;
 // Update goroutines always restart via startGoroutineCall (fresh each tick).
 
 if (g->update_interval_ms > 0) {
-    auto call_result = vm_->startGoroutineCall(g->callable, g->locals);
+    Value jit_result = Value::makeNull();
+    auto call_result = vm_->startGoroutineCall(g->callable, g->locals, &jit_result);
     if (call_result == VM::GoroutineCallResult::Failed) {
         g->update_interval_ms = 0;
         handleReturned(g);
@@ -192,7 +193,7 @@ if (g->update_interval_ms > 0) {
     }
     if (call_result == VM::GoroutineCallResult::JITExecuted) {
         if (g->fiber) vm_->saveFiberState(g->fiber);
-        handleReturned(g);
+        handleReturned(g, jit_result);
         stats_.goroutines_completed++;
         stats_.frames_executed++;
         vm_->garbageCollectionSafePoint();
@@ -218,7 +219,8 @@ return scheduler_->hasRunnableFibers() || scheduler_->suspendedCount() > 0;
 }
 }
 
-auto call_result = vm_->startGoroutineCall(g->callable, g->locals);
+Value jit_result = Value::makeNull();
+auto call_result = vm_->startGoroutineCall(g->callable, g->locals, &jit_result);
 if (call_result == VM::GoroutineCallResult::Failed) {
     handleReturned(g);
 stats_.goroutines_completed++;
@@ -229,7 +231,7 @@ if (call_result == VM::GoroutineCallResult::JITExecuted) {
 if (g->fiber) {
 vm_->saveFiberState(g->fiber);
 }
-handleReturned(g);
+handleReturned(g, jit_result);
 stats_.goroutines_completed++;
 stats_.frames_executed++;
 vm_->garbageCollectionSafePoint();
@@ -245,7 +247,7 @@ vm_->saveFiberState(g->fiber);
             // on the stack with the actual resume_value from the WaitHandle.
             // deliverResumeValue wraps channel-iterator resumes (Pending
             // marker) into the {first,second,done} object the loop expects.
-            if (g->wait_handle.type != Scheduler::AwaitableType::NONE) {
+            if (g->wait_handle.awaiting_event()) {
                 vm_->deliverResumeValue(g->wait_handle.type,
                                         g->wait_handle.resume_value,
                                         g->wait_handle.target_id,
@@ -407,8 +409,9 @@ switch (result.type) {
     }
         
       case VMExecutionResult::RETURNED:
-        // Function returned - mark goroutine DONE
-        handleReturned(g);
+        // Function returned - mark goroutine DONE and publish the result
+        // so a goroutine parked on a join of this one can deliver it.
+        handleReturned(g, result.result_value);
         stats_.goroutines_completed++;
         break;
         
@@ -497,7 +500,7 @@ void ExecutionEngine::handleSuspended(Scheduler::Goroutine* g) {
   // EventQueue will unpark it when the waiting condition is met
 }
 
-void ExecutionEngine::handleReturned(Scheduler::Goroutine* g) {
+void ExecutionEngine::handleReturned(Scheduler::Goroutine* g, Value result) {
   if (debug_mode_) {
     std::cerr << "[ExecutionEngine] Goroutine completed execution\n";
   }
@@ -566,6 +569,17 @@ void ExecutionEngine::handleReturned(Scheduler::Goroutine* g) {
   if (scheduler_->current() == g) {
     scheduler_->clearCurrent();
   }
+
+  // Publish the result and wake anyone parked on a join of this goroutine.
+  // Without this the joiner stayed suspended forever: nothing in the
+  // completion path ever unparked a THREAD_JOIN waiter.
+  publishGoroutineCompletion(g, result);
+}
+
+void ExecutionEngine::publishGoroutineCompletion(Scheduler::Goroutine *g, Value result) {
+  if (!g || !scheduler_)
+    return;
+  scheduler_->publishCompletion(g, result);
 }
 
 void ExecutionEngine::handleError(Scheduler::Goroutine* g, const std::string& msg) {
@@ -588,6 +602,9 @@ void ExecutionEngine::handleError(Scheduler::Goroutine* g, const std::string& ms
       vm_->releaseCallback(g->update_callback_id);
       g->update_callback_id = 0;
     }
+    // Release anyone parked on a join of this goroutine. A goroutine that
+    // died still ended: leaving its joiner suspended would hang it forever.
+    publishGoroutineCompletion(g, Value::makeNull());
   }
  if (scheduler_->current() == g) {
  scheduler_->clearCurrent();
@@ -999,11 +1016,12 @@ void ExecutionEngine::processGoroutinesInline() {
         }
 
         if (g->state == Scheduler::GoroutineState::Created) {
-            auto call_result = vm_->startGoroutineCall(g->callable, g->locals);
+            Value jit_result = Value::makeNull();
+            auto call_result = vm_->startGoroutineCall(g->callable, g->locals, &jit_result);
             if (call_result == VM::GoroutineCallResult::Failed ||
                 call_result == VM::GoroutineCallResult::JITExecuted) {
                 if (g->fiber) vm_->saveFiberState(g->fiber);
-                handleReturned(g);
+                handleReturned(g, jit_result);
                 stats_.goroutines_completed++;
                 executed++;
                 continue;
@@ -1035,7 +1053,7 @@ void ExecutionEngine::processGoroutinesInline() {
                 if (g->fiber && !vm_->exit_requested_.load()) vm_->saveFiberState(g->fiber);
                 switch (result.type) {
                     case VMExecutionResult::RETURNED:
-                        handleReturned(g);
+                        handleReturned(g, result.result_value);
                         stats_.goroutines_completed++;
                         break;
                     case VMExecutionResult::SUSPENDED: {

@@ -1826,8 +1826,7 @@ private:
             // Replace placeholder null with actual resume_value.
             // deliverResumeValue wraps channel-iterator resumes (Pending
             // marker) into the {first,second,done} object the loop expects.
-            if (g->wait_handle.type != compiler::Scheduler::AwaitableType::NONE &&
-                g->wait_handle.type != compiler::Scheduler::AwaitableType::SLEEP) {
+            if (g->wait_handle.awaiting_event()) {
               vm_->deliverResumeValue(g->wait_handle.type, g->wait_handle.resume_value,
                                       g->wait_handle.target_id, g->channel_iter_pending);
               g->wait_handle.clear();
@@ -1907,6 +1906,51 @@ private:
                 std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
           }
         }
+        // Record WHAT the goroutine is waiting for, not just that it is
+        // waiting. The wait_handle is the resume key: the completion path
+        // finds a joiner by matching wait_handle.target_id against the id
+        // of the goroutine that finished. Without this the waiter's
+        // wait_handle stayed NONE, no completion could ever match it, and
+        // the joiner stayed suspended forever.
+        //
+        // Mirrors the equivalent block in ExecutionEngine::processGoroutinesInline.
+        {
+          std::lock_guard wlock(g->wait_handle_mutex_);
+          switch (static_cast<compiler::SuspensionReason>(lastReason)) {
+          case compiler::SuspensionReason::THREAD_JOIN: {
+            uint32_t tid = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::THREAD_JOIN;
+            g->wait_handle.target_id = tid;
+            break;
+          }
+          case compiler::SuspensionReason::CHANNEL_RECV: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::CHANNEL_RECV;
+            g->wait_handle.target_id = ch_id;
+            break;
+          }
+          case compiler::SuspensionReason::CHANNEL_SEND: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::CHANNEL_SEND;
+            g->wait_handle.target_id = ch_id;
+            break;
+          }
+          case compiler::SuspensionReason::COROUTINE_WAIT: {
+            uint32_t co_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::COROUTINE;
+            g->wait_handle.target_id = co_id;
+            break;
+          }
+          case compiler::SuspensionReason::TIMER: {
+            uint32_t timer_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::TIMER_WAIT;
+            g->wait_handle.target_id = timer_id;
+            break;
+          }
+          default:
+            break;
+          }
+        }
         if (sched->current() == g) {
           sched->clearCurrent();
         }
@@ -1945,6 +1989,18 @@ private:
         if (g->update_callback_id != 0) {
           vm_->releaseCallback(g->update_callback_id);
           g->update_callback_id = 0;
+        }
+        // Publish the result and wake anyone parked on a join of this
+        // goroutine. Without this the joiner stayed suspended forever:
+        // nothing in the completion path ever unparked a THREAD_JOIN waiter.
+        //
+        // The goroutine's return value is the top of the VM operand stack:
+        // doReturn() pops it there and nothing else consumes it before this
+        // point.
+        {
+          compiler::Value result = vm_->stack.empty() ? compiler::Value::makeNull()
+                                                       : vm_->stack.back();
+          sched->publishCompletion(g, result);
         }
       } else {
         // Tick budget expired (or complex-opcode slow fallback): the

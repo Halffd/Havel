@@ -1515,7 +1515,12 @@ public:
   // The Value already carries its chunk context (closure.chunk_ref) so the VM
   // can resolve everything internally. Caller does not need to know what kind
   // of callable it is.
-  GoroutineCallResult startGoroutineCall(const Value &callable, const std::vector<Value> &args);
+  //
+  // `out_result` receives the callable's return value when the whole call
+  // completed in one go (the JIT path). It stays untouched otherwise, because
+  // the interpreter path returns its value through the VM stack instead.
+  GoroutineCallResult startGoroutineCall(const Value &callable, const std::vector<Value> &args,
+                                         Value *out_result = nullptr);
 
   // Legacy entry with explicit (function_id, closure_id, fallback_chunk).
   // Bridges to startGoroutineCall(Value) by wrapping function_id into a

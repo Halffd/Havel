@@ -1,7 +1,7 @@
 ---
 plan name: scheduler-hardening
 plan description: Scheduler completeness and budget hardening
-plan status: in progress (phases 1-5 done; 6 = full gate pending)
+plan status: in progress (phases 1-5 done; 6 BLOCKED on env: opencv 5.1.0-4 needs libjxl 0.13, system has 0.12 - needs root pacman -S libjxl; compat shims documented in validation record)
 related: execution-path-map.md, specs/conditional-hotkeys.md
 ---
 

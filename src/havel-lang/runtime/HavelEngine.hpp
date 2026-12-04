@@ -349,7 +349,31 @@ public:
             delete payload;
             if (!vm_)
               return;
+            compiler::VM *vm_raw = vm_.get();
             try {
+              // Per-callback work bound. When no total budget is
+              // configured (max_instructions_ == 0, the production-daemon
+              // default), a timer body could loop forever and wedge the
+              // whole pump — proven 2026-12-03: an interval body with an
+              // infinite loop hung the process (RC=124). Arm a default of
+              // 50M instructions for the callback scope (matching hvtest's
+              // default), restore after. When a limit IS configured
+              // (hvtest), leave it alone.
+              const uint64_t saved_max = vm_raw->maxInstructions();
+              const bool budget_owner = (saved_max == 0);
+              if (budget_owner) {
+                vm_raw->setMaxInstructions(50000000ULL);
+              }
+              struct BudgetRestore {
+                compiler::VM *vm;
+                uint64_t saved;
+                bool own;
+                ~BudgetRestore() {
+                  if (own) {
+                    vm->setMaxInstructions(saved);
+                  }
+                }
+              } budget_restore{vm_raw, saved_max, budget_owner};
               compiler::Value result = fire.has_callback_id
                                            ? vm_->invokeCallback(fire.callback_id, {})
                                            : vm_->callFunction(fire.closure, {});

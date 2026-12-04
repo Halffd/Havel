@@ -1,7 +1,7 @@
 ---
 plan name: scheduler-hardening
 plan description: Scheduler completeness and budget hardening
-plan status: in progress (phase 1 done: 193a92b09)
+plan status: in progress (phases 1-2 done: 193a92b09, 0411497d)
 related: execution-path-map.md, specs/conditional-hotkeys.md
 ---
 

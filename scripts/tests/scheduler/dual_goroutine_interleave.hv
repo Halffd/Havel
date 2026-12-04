@@ -1,0 +1,34 @@
+// Pins: dual_goroutine_interleave — tickScheduler runs at most one
+// goroutine per tick, and pickNext rotates non-runnable entries to the
+// back. Both goroutines must reach their targets: neither may starve
+// the other, and pickNext may not monopolize on one goroutine.
+// what: two independent counting goroutines with bounded loops; main
+//   sleeps and then verifies BOTH counters hit their targets.
+// expected: a=50 and b=50, PASS. Monopolization shows as one counter
+//   frozen.
+// Manual-run: scripts/tests/ is not auto-collected.
+//   havel --headless -m scripts/tests/scheduler/dual_goroutine_interleave.hv
+a = 0
+b = 0
+go fn wa() {
+  loop {
+    a = a + 1
+    if a >= 50 { break }
+  }
+  fs.append("/tmp/sched_probe.log", "wa-done a=$a\n")
+}
+go fn wb() {
+  loop {
+    b = b + 1
+    if b >= 50 { break }
+  }
+  fs.append("/tmp/sched_probe.log", "wb-done b=$b\n")
+}
+sleep(3000)
+fs.append("/tmp/sched_probe.log", "final a=$a b=$b\n")
+if a >= 50 && b >= 50 {
+  fs.append("/tmp/sched_probe.log", "PASS dual_goroutine_interleave\n")
+  exit(0)
+}
+fs.append("/tmp/sched_probe.log", "FAIL dual_goroutine_interleave a=$a b=$b\n")
+exit(1)

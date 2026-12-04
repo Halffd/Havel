@@ -2754,6 +2754,43 @@ bool isNamespaceObjectGlobal(uint32_t obj_id) const {
     stack.back() = Value::makeNull();
     return false;
   }
+
+  // Shared post-CALL epilogue for BOTH dispatch paths (inline fast
+  // op_CALL and slow op_default). The order here is load-bearing and
+  // existed as two hand-copied sequences that drifted once (79ef216c:
+  // the fast path checked the tick budget BEFORE parking, orphaning a
+  // Pending marker as a live stack value). One helper makes drift
+  // structurally impossible.
+  //
+  // Returns the action the caller must take:
+  //   CallEpilogue::Parked          — the goroutine parked on a Pending
+  //                                   token; suspend (fast path: return,
+  //                                   slow path: return).
+  //   CallEpilogue::BudgetExhausted — the tick budget ran out with no
+  //                                   Pending on the stack; fast path:
+  //                                   return, slow path: goto
+  //                                   slow_dispatch_fallback.
+  //   CallEpilogue::Continue        — ordinary result; keep dispatching.
+  // Exit-requested is NOT handled here: the fast path returns and the
+  // slow path goes to slow_dispatch_fallback, and both also re-check it
+  // at their own sites (mirrors the pre-helper behavior exactly).
+  enum class CallEpilogue { Parked, BudgetExhausted, Continue };
+  CallEpilogue finishCallEpilogue() {
+    // Pending first — park BEFORE any budget decision, or a budget
+    // exhaustion in this window orphans the marker (79ef216c).
+    if (!stack.empty() && stack.back().isPending()) {
+      if (parkIfPendingCallResult())
+        return CallEpilogue::Parked;
+      // parkIfPendingCallResult() returned false with a Pending still on
+      // the stack: it either neutralized it to null (broken invariant,
+      // already logged) or there is no goroutine context — in both cases
+      // the marker is gone from the stack top, so fall through to the
+      // budget check with an ordinary value.
+    }
+    if (tickBudgetExhausted())
+      return CallEpilogue::BudgetExhausted;
+    return CallEpilogue::Continue;
+  }
   void pinModuleCacheExports(const std::string &key, const Value &exports);
   std::optional<Value> externalRootValue(uint64_t root_id) const;
   size_t externalRootCount() const { return heap_.externalRootCount(); }

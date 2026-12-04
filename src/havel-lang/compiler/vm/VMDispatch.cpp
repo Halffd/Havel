@@ -1155,30 +1155,21 @@ op_CALL:
     // Falls through to the full executeInstruction path for anything else
     // (callable objects, bound methods, underflow diagnostics, DYN/SPREAD).
     if (call_arg_count != UINT32_MAX && execSimpleCall(call_arg_count)) {
-      // Fiber-suspending host call on the inline fast path: the callee left a
-      // Pending marker on the stack. Park the goroutine on the pending token
-      // (same discipline as the slow path below) so ASYNC_HOST_COMPLETE can
-      // resume it with the lifted value.
-      //
-      // ORDER IS LOAD-BEARING: park BEFORE the budget check. If the
-      // budget expires between a fiber-suspending host call returning
-      // makePending(token) and this park, the goroutine would be
-      // requeued with the Pending marker as a live stack value — never
-      // parked, never resumed by its completion event. The marker then
-      // leaked into script-visible values (reads threw "Length operator
-      // requires...", interpolation printed null). The slow path below
-      // already had this order; keep both in sync.
-      if (!stack.empty() && stack.back().isPending()) {
-        if (parkIfPendingCallResult())
-          return;
-      }
-      // A module-wrapper callee can consume the remaining tick budget inside
-      // doCall and unwind with NO result pushed (budget_unwind_no_result_): its
-      // wrapped frame stays live on the fiber and supplies the result on resume.
-      // Return to the driver now; falling through would dispatch the next opcode
-      // with the budget already spent.
-      if (tickBudgetExhausted())
+      // Shared CALL epilogue (park-before-budget, see finishCallEpilogue
+      // in VM.hpp — the order is load-bearing, 79ef216c).
+      switch (finishCallEpilogue()) {
+      case CallEpilogue::Parked:
         return;
+      case CallEpilogue::BudgetExhausted:
+        // A module-wrapper callee can consume the remaining tick budget inside
+        // doCall and unwind with NO result pushed (budget_unwind_no_result_): its
+        // wrapped frame stays live on the fiber and supplies the result on resume.
+        // Return to the driver now; falling through would dispatch the next opcode
+        // with the budget already spent.
+        return;
+      case CallEpilogue::Continue:
+        break;
+      }
       counter++;
       if ((counter & 8191) == 0) {
         if (fast_tick_budget_ != 0) {
@@ -1272,16 +1263,20 @@ op_CALL:
       goto slow_dispatch_fallback;
     }
 
-    // Fiber-suspending host call: the CALL left a Pending marker; park
-    // the current goroutine on the pending token and suspend.
-    if (parkIfPendingCallResult())
+    // Shared CALL epilogue (park-before-budget, see finishCallEpilogue
+    // in VM.hpp — the order is load-bearing, 79ef216c). Fiber-suspending
+    // host call: the CALL left a Pending marker on the stack.
+    switch (finishCallEpilogue()) {
+    case CallEpilogue::Parked:
       return;
-
-    // A slow-dispatched module-wrapper callee can consume the remaining tick
-    // budget and unwind with no result pushed. Hand control back to the driver
-    // now instead of running more of this goroutine past its slice.
-    if (tickBudgetExhausted())
+    case CallEpilogue::BudgetExhausted:
+      // A slow-dispatched module-wrapper callee can consume the remaining tick
+      // budget and unwind with no result pushed. Hand control back to the driver
+      // now instead of running more of this goroutine past its slice.
       return;
+    case CallEpilogue::Continue:
+      break;
+    }
 
     // exit() may have been called by this CALL (host functions set
     // exit_requested_/exit_code_). Stop executing immediately so the
@@ -3514,18 +3509,18 @@ op_STRING_GET_FAST:
       // overwrites the recorded exit code.
       if (exit_requested_.load())
         goto slow_dispatch_fallback;
-      // Fiber-suspending host call via CALL_METHOD or another complex
-      // opcode: executeInstruction pushed a Pending marker; park the
-      // goroutine on the pending token (see parkIfPendingCallResult).
-      //
-      // ORDER IS LOAD-BEARING, same as the inline fast path above: park
-      // BEFORE the budget check, or a budget exhaustion here leaves the
-      // Pending as a live stack value on a requeued goroutine (see the
-      // inline-path comment).
-      if (parkIfPendingCallResult())
+      // Shared CALL epilogue (park-before-budget, see finishCallEpilogue
+      // in VM.hpp — the order is load-bearing, 79ef216c). Fiber-suspending
+      // host call via CALL_METHOD or another complex opcode:
+      // executeInstruction pushed a Pending marker.
+      switch (finishCallEpilogue()) {
+      case CallEpilogue::Parked:
         return;
-      if (tickBudgetExhausted())
+      case CallEpilogue::BudgetExhausted:
         goto slow_dispatch_fallback;
+      case CallEpilogue::Continue:
+        break;
+      }
       counter++;
       if ((counter & 8191) == 0) {
         // Scheduler time-slice: when a tick budget is armed, return at this

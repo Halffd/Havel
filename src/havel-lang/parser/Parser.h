@@ -535,6 +535,11 @@ private:
   // Check if token can start an expression (has nud) - inline for performance
   inline bool canStartExpression(TokenType type) const;
 
+  // Consume newline(s) after an explicit infix operator at end of line. The
+  // newline is a continuation, not a statement terminator, when a real
+  // expression token follows.
+  void skipExplicitLineContinuation();
+
   // Check if token is an infix/postfix operator (has led) - inline for performance
   inline bool isInfixOperator(TokenType type) const;
 

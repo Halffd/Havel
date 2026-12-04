@@ -984,6 +984,19 @@ bool Parser::canStartExpression(TokenType type) const {
   return idx < TOKEN_TYPE_COUNT ? BP_TABLES.can_start[idx] : false;
 }
 
+void Parser::skipExplicitLineContinuation() {
+  if (at().type != TokenType::NewLine) {
+    return;
+  }
+  size_t lookahead = position;
+  while (lookahead < tokens.size() && tokens[lookahead].type == TokenType::NewLine) {
+    ++lookahead;
+  }
+  if (lookahead < tokens.size() && canStartExpression(tokens[lookahead].type)) {
+    position = lookahead;
+  }
+}
+
 bool Parser::isInfixOperator(TokenType type) const {
   return BP_TABLES.left_bp[static_cast<size_t>(type)] > 0;
 }
@@ -1802,6 +1815,27 @@ std::unique_ptr<ast::Expression> Parser::led(const Token &token,
                                              std::unique_ptr<ast::Expression> left) {
   if (debug.parser) {
     havel::debug("PRATT: led for {} with left operand", token.toString());
+  }
+
+  // Explicit line continuation: an infix operator at the end of a line means
+  // the expression continues on the next line. The Pratt loop stops at the
+  // newline before led runs, so consume the newline(s) before parsing the
+  // right operand. Only do this when the next non-newline token can actually
+  // start an expression; otherwise leave the newline for the normal
+  // statement-terminator diagnostic.
+  {
+    const int tokenBp = getBindingPower(token.type);
+    const bool isBinaryInfix =
+        tokenBp >= bp(BindingPower::Assignment) && tokenBp <= bp(BindingPower::Prefix);
+    if (isBinaryInfix && at().type == TokenType::NewLine) {
+      size_t lookahead = position;
+      while (lookahead < tokens.size() && tokens[lookahead].type == TokenType::NewLine) {
+        ++lookahead;
+      }
+      if (lookahead < tokens.size() && canStartExpression(tokens[lookahead].type)) {
+        position = lookahead;
+      }
+    }
   }
 
   switch (token.type) {
@@ -10036,6 +10070,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseLogicalOr() {
     auto opTok = at(); // Save operator token location
     auto op = tokenToBinaryOperator(at().type);
     advance();
+    skipExplicitLineContinuation();
     auto right = parseLogicalAnd();
     auto bin = makeNode<havel::ast::BinaryExpression>(std::move(left), op, std::move(right));
     bin->line = opTok.line;
@@ -10054,6 +10089,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseNullishCoalescing() {
   while (at().type == havel::TokenType::Nullish) {
     auto opTok = at(); // Save operator token location
     advance();         // consume ??
+    skipExplicitLineContinuation();
     auto right = parseLogicalOr();
     auto bin = makeNode<havel::ast::BinaryExpression>(
         std::move(left), havel::ast::BinaryOperator::Nullish, std::move(right));
@@ -10072,6 +10108,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseLogicalAnd() {
     auto opTok = at(); // Save operator token location
     auto op = tokenToBinaryOperator(at().type);
     advance();
+    skipExplicitLineContinuation();
     auto right = parseEquality();
     auto bin = makeNode<havel::ast::BinaryExpression>(std::move(left), op, std::move(right));
     bin->line = opTok.line;
@@ -10089,6 +10126,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseEquality() {
     auto opTok = at(); // Save operator token location
     auto op = tokenToBinaryOperator(at().type);
     advance();
+    skipExplicitLineContinuation();
     auto right = parseComparison();
     auto bin = makeNode<havel::ast::BinaryExpression>(std::move(left), op, std::move(right));
     bin->line = opTok.line;
@@ -10109,6 +10147,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseComparison() {
       auto notTok = at(); // Save location of 'not'
       advance();          // consume 'not'
       advance();          // consume 'in'
+      skipExplicitLineContinuation();
       auto right = parseRange();
       auto bin = makeNode<havel::ast::BinaryExpression>(
           std::move(left), havel::ast::BinaryOperator::NotIn, std::move(right));
@@ -10122,6 +10161,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseComparison() {
   if (at().type == havel::TokenType::In) {
     auto inTok = at(); // Save location of 'in'
     advance();         // consume 'in'
+    skipExplicitLineContinuation();
     auto right = parseRange();
     auto bin = makeNode<havel::ast::BinaryExpression>(
         std::move(left), havel::ast::BinaryOperator::In, std::move(right));
@@ -10140,6 +10180,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseComparison() {
     auto opTok = at(); // Save operator token location
     auto op = tokenToBinaryOperator(at().type);
     advance();
+    skipExplicitLineContinuation();
     auto right = parseRange();
     auto bin = makeNode<havel::ast::BinaryExpression>(std::move(left), op, std::move(right));
     bin->line = opTok.line;
@@ -10158,6 +10199,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseRange() {
   if (at().type == havel::TokenType::DotDot) {
     auto opTok = at(); // Save operator token location
     advance();         // consume '..'
+    skipExplicitLineContinuation();
     auto right = parseAdditive();
 
     // Check for optional step value
@@ -10185,6 +10227,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseAdditive() {
     auto opTok = at(); // Save operator token location
     auto op = tokenToBinaryOperator(at().type);
     advance();
+    skipExplicitLineContinuation();
     auto right = parseMultiplicative();
     auto bin = makeNode<havel::ast::BinaryExpression>(std::move(left), op, std::move(right));
     bin->line = opTok.line;
@@ -10204,6 +10247,7 @@ std::unique_ptr<havel::ast::Expression> Parser::parseMultiplicative() {
     auto opTok = at(); // Save operator token location
     auto op = tokenToBinaryOperator(at().type);
     advance();
+    skipExplicitLineContinuation();
     auto right = parseUnary();
     auto bin = makeNode<havel::ast::BinaryExpression>(std::move(left), op, std::move(right));
     bin->line = opTok.line;

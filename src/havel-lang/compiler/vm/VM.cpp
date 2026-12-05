@@ -1146,9 +1146,19 @@ Value VM::executePersistent(const BytecodeChunk &chunk, const std::string &funct
     stack.pop_back();
   }
 
+  // Pin the result across the resumeGC() below. The value was just popped
+  // off the stack, so the collector - which only scans the stack, locals,
+  // globals and pinned external roots - can no longer see it. A heap result
+  // (string, array, object) would be swept while it is still the return
+  // value of this call. The pin is released when this scope ends, after
+  // the caller has the value back.
+  auto persistent_result_root = makeRoot(persistent_result);
+
   current_chunk = saved_chunk;
   resumeGC();
 
+  if (persistent_result_root.get())
+    persistent_result = *persistent_result_root.get();
   return persistent_result;
 }
 

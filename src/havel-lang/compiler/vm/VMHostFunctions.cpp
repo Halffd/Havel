@@ -1514,23 +1514,155 @@ void VM::registerDefaultHostFunctions() {
     // pipeline (use-statement module loading, type check, name resolution),
     // not the bare ByteCompiler the module loads use. It goes through the
     // hook so the runtime never links the compiler itself.
-    std::unique_ptr<havel::compiler::BytecodeChunk> chunk;
+    //
+    // The chunk is kept as a shared_ptr and registered with the VM as a
+    // persistent chunk. A closure created by the evaluated code captures a
+    // RAW pointer to its chunk; the CLOSURE opcode pins that chunk through
+    // findOwningChunk(), which only searches the VM-owned chunk lists
+    // (main, persistent, module, repl). An eval chunk in none of those
+    // lists gets no pin, so the raw pointer dangles the moment eval
+    // returns and calling the closure re-dispatches into freed memory.
+    // Storing it as a persistent chunk gives the pin something to find.
+    std::shared_ptr<havel::compiler::BytecodeChunk> chunk;
     {
       auto compiled =
           ModuleCompilerHook::instance().compileSource(code, SourceCompileMode::FullPipeline);
       if (compiled.status != SourceCompileStatus::Ok || !compiled.chunk)
         COMPILER_THROW(std::string("eval(): ") +
                        (compiled.error.empty() ? "compilation failed" : compiled.error));
-      chunk = std::move(compiled.chunk);
+      chunk = std::shared_ptr<havel::compiler::BytecodeChunk>(std::move(compiled.chunk));
     }
+    storePersistentChunk(chunk);
 
-    // Execute using executePersistent which preserves globals/heap/state
+    // Execute using executePersistent which preserves globals/heap/state.
+    //
+    // executePersistent resets the operand stack, locals, frame arena and
+    // open upvalues to build a fresh top-level context. That is correct for
+    // a top-level entry point, but eval runs *inside* a host call made from
+    // a live bytecode frame: resetting that state wipes the caller's
+    // operands and frame, so the VM resumes into a destroyed frame and the
+    // script dies silently (no error, no further output, exit code 0).
+    //
+    // bc.execute_persistent already solves this by snapshotting and
+    // restoring the caller's stack/locals/frames around the nested
+    // execution. eval needs the same treatment. The snapshot is taken here
+    // rather than inside executePersistent because executePersistent is
+    // also the top-level entry point, where there is no caller state to
+    // preserve.
+    const BytecodeChunk *saved_chunk = current_chunk;
+    const size_t saved_frame_count = frame_count_;
+    auto saved_frame_arena = frame_arena_;
+    std::vector<Value> saved_stack = stack;
+    auto saved_locals = locals;
+    auto saved_immutable_locals = immutable_locals_;
+    auto saved_open_upvalues = open_upvalues;
+    // The ambient globals map and the module-context stack are part of the
+    // caller's execution context too. A module-function call inside the
+    // evaluated code installs that module's globals (installModuleGlobals
+    // swaps the ambient map and pushes onto globals_stack_). If the stack
+    // and the map identity are not restored, the ambient stays pointing at
+    // the MODULE's map: the caller's own closures then resolve their
+    // globals against it and silently do nothing (a closure that printed
+    // before eval printed nothing after it, with no error).
+    auto saved_globals_stack = globals_stack_;
+    auto saved_globals_identity = globals_identity_;
+    auto saved_globals = globals;
+
     Value ret;
     try {
+      // Mark the nested execution so executePersistent does not treat it as
+      // the outermost call: the outer script's globals must stay live for
+      // the evaluated code to see (and extend) them.
+      bc_execute_depth_++;
       ret = executePersistent(*chunk, "__main__", {});
+      bc_execute_depth_--;
     } catch (const std::exception &e) {
+      bc_execute_depth_--;
+      current_chunk = saved_chunk;
+      frame_count_ = saved_frame_count;
+      frame_arena_ = std::move(saved_frame_arena);
+      stack = std::move(saved_stack);
+      locals = std::move(saved_locals);
+      immutable_locals_ = std::move(saved_immutable_locals);
+      open_upvalues = std::move(saved_open_upvalues);
+      globals_stack_ = std::move(saved_globals_stack);
+      globals_identity_ = std::move(saved_globals_identity);
+      globals = std::move(saved_globals);
       COMPILER_THROW(std::string("eval(): runtime error: ") + e.what());
     }
+
+    // Restore the caller's execution context so the VM continues in the
+    // frame it was in when eval was called.
+    current_chunk = saved_chunk;
+    frame_count_ = saved_frame_count;
+    frame_arena_ = std::move(saved_frame_arena);
+    stack = std::move(saved_stack);
+    locals = std::move(saved_locals);
+    immutable_locals_ = std::move(saved_immutable_locals);
+    open_upvalues = std::move(saved_open_upvalues);
+    globals_stack_ = std::move(saved_globals_stack);
+    globals_identity_ = std::move(saved_globals_identity);
+
+    // A function DEFINITION in the evaluated source is a statement, not an
+    // expression: it compiles to STORE_GLOBAL and pushes nothing. So
+    // executePersistent's "last expression" is empty and eval would hand
+    // back the chunk's own __main__ - calling that re-runs the whole
+    // evaluated chunk. When the evaluated source defined a function, that
+    // function is what the caller means.
+    //
+    // A bare FunctionObjId is only a function-table INDEX; it is
+    // meaningless once another chunk becomes current_chunk and reuses the
+    // same index for a different function. Wrap it in a closure that
+    // carries the eval chunk (chunk + chunk_ref), so it stays callable
+    // from any later chunk. Same treatment as bc.execute_persistent.
+    auto wrapAsEvalClosure = [&](Value value) -> Value {
+      if (!value.isFunctionObjId())
+        return value;
+      uint32_t fnIdx = value.asFunctionObjId();
+      if (!chunk->getFunction(fnIdx))
+        return value;
+      auto ref = heap_.allocateClosure(
+          havel::compiler::GCHeap::RuntimeClosure{
+              .function_index = fnIdx,
+              .chunk_index = 0,
+              .chunk = chunk.get(),
+              .chunk_ref = chunk,
+              .module_globals = nullptr,
+              .upvalues = {},
+          });
+      return havel::compiler::Value::makeClosureId(ref.id);
+    };
+
+    // Functions the evaluated source defined land in globals as bare
+    // FunctionObjIds. Rewrite them to closures pinned to the eval chunk, so
+    // they remain callable after current_chunk moves back to the caller's
+    // chunk. Without this, eval("fn f() { ... }") leaves f pointing at a
+    // function-table index that the next chunk reuses for something else.
+    //
+    // This runs on the EVALUATED globals, before the caller's map is
+    // restored: the caller's own globals hold function indices into the
+    // CALLER's chunk, and the eval chunk may well have a function at the
+    // same index. Wrapping those would rebind the caller's functions to
+    // the eval chunk.
+    for (auto &[name, value] : globals) {
+      if (value.isFunctionObjId() && chunk->getFunction(value.asFunctionObjId())) {
+        value = wrapAsEvalClosure(value);
+      }
+    }
+
+    ret = wrapAsEvalClosure(ret);
+
+    // The evaluated code's own global definitions (eval("fn helper() {...}")
+    // stores helper in globals) must survive the restore. Carry them over
+    // into the caller's ambient map; the caller's own entries win, so a
+    // definition in the evaluated source cannot silently replace a
+    // caller global that was there before the call.
+    for (auto &[name, value] : globals) {
+      if (saved_globals.find(name) == saved_globals.end()) {
+        saved_globals[name] = std::move(value);
+      }
+    }
+    globals = std::move(saved_globals);
     return ret;
   });
 

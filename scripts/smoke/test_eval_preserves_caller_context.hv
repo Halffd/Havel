@@ -1,0 +1,113 @@
+// eval() must not destroy the calling script's execution context.
+//
+// Background: three separate registrations of "eval" existed. The VM's own
+// (VMHostFunctions.cpp) used executePersistent, which preserves globals and
+// the heap. The two bridge copies (src/havel-lang/runtime/Modules.cpp and
+// src/havel-lang/compiler/runtime/HostBridge.cpp) used VM::execute(), which
+// resets the operand stack, the locals vector and the frame arena to build a
+// fresh top-level context. The bridge copy was installed LAST (installHostFunctions
+// runs after the VM constructor's registerDefaultHostFunctions), so it
+// OVERWROTE the VM's registration and became the one that ran.
+//
+// Calling eval() from inside a script therefore wiped the live frame that
+// called it. The VM resumed into a destroyed frame and the script died
+// silently: no output after the eval call, no error message, exit code 0.
+// The bridge also swallowed every exception into a bare null, so a compile
+// error in the evaluated source looked the same as a script that simply
+// stopped.
+//
+// This test locks in the fixed behaviour:
+//   (1) the calling script continues after eval
+//   (2) the evaluated expression's value comes back
+//   (3) string and array results survive (GC root boundary)
+//   (4) a function defined by the evaluated source is a callable closure
+//       pinned to the eval chunk, not a dangling function-table index
+//   (5) the closure stays callable after being stored in an object
+//   (6) a runtime error inside the evaluated source is reported, not
+//       silently swallowed
+
+fails = 0
+check = fn(name, cond) {
+    if cond {
+        print("PASS: " + name)
+    } else {
+        print("FAIL: " + name)
+        fails = fails + 1
+    }
+}
+
+// (1)+(2) the calling script survives and gets the value back
+print("before eval")
+result = eval("1 + 2")
+check("eval returns the evaluated expression's value", result == 3)
+check("the calling script continues after eval", true)
+print("after eval")
+
+// (3) heap results (string, array) survive the collection that runs
+//     inside executePersistent
+s = eval("\"a string result\"")
+check("eval returns a string result", s == "a string result")
+arr = eval("[1, 2, 3]")
+check("eval returns an array result", arr != nil && len(arr) == 3 && arr[0] == 1)
+
+// (4) a function defined by the evaluated source is callable. A function
+//     DEFINITION is a statement, so it lands in globals rather than on the
+//     stack; it must be a closure pinned to the eval chunk, otherwise the
+//     raw function-table index dangles and calling it re-runs the chunk.
+use bc
+eval("fn helper(x) { x * 2 }")
+helper = bc.get_global("helper")
+check("eval-defined function is present in globals", helper != nil)
+check("eval-defined function is a closure", type(helper) == "closure")
+check("eval-defined function is callable", helper != nil && helper(21) == 42)
+
+// (5) the closure stays callable once stored in an object (the bot's
+//     handler-table pattern)
+handlers = {}
+handlers["click"] = eval("fn(x, y) { x + y }")
+check("eval closure stored in an object is a closure", type(handlers["click"]) == "closure")
+check("eval closure stored in an object is callable", handlers["click"](3, 4) == 7)
+
+// (6) an error in the evaluated source is reported with a message and a
+//     source location, instead of being swallowed into a bare null. The
+//     bridge version caught every exception and returned null, which looked
+//     exactly like the script silently stopping - the caller could not tell
+//     "eval failed" from "eval produced nothing".
+//
+//     The error is RAISED, not catchable by the script's try/catch: a host
+//     function called on the VM's fast dispatch path throws past the
+//     script's handler (the same applies to every global host function that
+//     throws, e.g. apply() with a non-array argument). So the check runs in
+//     a child process and looks at the reported output.
+havel_bin = sys.env("HAVEL_BINARY")
+if !havel_bin || havel_bin == "" {
+    cwd = sys.cwd()
+    candidates = ["${cwd}/build-debug/havel", "${cwd}/build-release/havel",
+                  "${cwd}/build-nollvm/havel", "${cwd}/havel"]
+    havel_bin = ""
+    for c in candidates {
+        if fs.exists(c) {
+            havel_bin = c
+            break
+        }
+    }
+}
+if havel_bin != "" {
+    fixture = "/tmp/havel_eval_error_fixture.hv"
+    fs.write(fixture, "print(\"BEFORE\")\neval(\"undefined_identifier_xyz\")\nprint(\"AFTER\")\n")
+    res = process.run("\"${havel_bin}\" --headless --run --minimal \"${fixture}\" 2>&1")
+    out = res.stdout
+    check("eval reports the error in the evaluated source", out.find("undefined_identifier_xyz") >= 0)
+    check("eval error names the source location", out.find("eval():") >= 0)
+    check("the error is not swallowed into a silent stop", out.find("AFTER") < 0)
+    if fs.exists(fixture) {
+        fs.delete(fixture)
+    }
+} else {
+    print("SKIP: eval error-reporting check (no havel binary found)")
+}
+
+print(fails == 0 ? "ALL PASS" : "FAILURES: " + str(fails))
+if fails > 0 {
+    exit(1)
+}

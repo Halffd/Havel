@@ -324,21 +324,26 @@ void Modules::installHostFunctions() {
         return Value::makeBool(found_any);
     };
 
-    options_.host_functions["eval"] = [this](const std::vector<Value> &args) {
-        if (args.empty() || !ctx_ || !ctx_->vm) return Value::makeNull();
-        std::string code = ctx_->vm->resolveStringKey(args[0]);
-        if (code.empty()) return Value::makeNull();
-        try {
-            auto compiled =
-                compiler::ModuleCompilerHook::instance().compileSource(code);
-            if (compiled.status != compiler::SourceCompileStatus::Ok ||
-                !compiled.chunk)
-                return Value::makeNull();
-            return ctx_->vm->execute(*compiled.chunk, "__main__");
-        } catch (...) {
-            return Value::makeNull();
-        }
-    };
+    // eval() is NOT registered here. The VM registers it in
+    // VM::registerDefaultHostFunctions (VMHostFunctions.cpp), and that
+    // implementation is the one that must run:
+    //
+    //  - It compiles through the full pipeline (module loading, type check,
+    //    name resolution), not the bare Module compile mode.
+    //  - It preserves the calling frame's stack/locals/frames, so an eval
+    //    from inside a script does not wipe the caller's execution context.
+    //  - It reports compile and runtime errors instead of swallowing them
+    //    into a bare null.
+    //
+    // The bridge copy that used to live here called VM::execute(), which
+    // resets the operand stack, locals and frame arena - destroying the
+    // live frame that called eval. The script then died silently: no
+    // output after the eval call, no error, exit code 0. Registering it
+    // here also OVERWROTE the VM's own registration, because
+    // installHostFunctions() runs after the VM constructor's
+    // registerDefaultHostFunctions().
+    //
+    // One implementation, one place: the VM's.
 
     options_.host_functions["inspect"] = [this](const std::vector<Value> &args) {
         if (args.empty() || !ctx_ || !ctx_->vm) return Value::makeNull();

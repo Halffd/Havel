@@ -455,21 +455,11 @@ void HostBridge::initBridges() {
       return Value::makeBool(found_any);
     };
 
-    options_.host_functions["eval"] = [this](const std::vector<Value> &args) {
-      if (args.empty() || !ctx_ || !ctx_->vm)
-        return Value::makeNull();
-      std::string code = ctx_->vm->resolveStringKey(args[0]);
-      if (code.empty())
-        return Value::makeNull();
-      try {
-        auto compiled = ModuleCompilerHook::instance().compileSource(code);
-        if (compiled.status != SourceCompileStatus::Ok || !compiled.chunk)
-          return Value::makeNull();
-        return ctx_->vm->execute(*compiled.chunk, "__main__");
-      } catch (...) {
-        return Value::makeNull();
-      }
-    };
+    // eval() is NOT registered here. See the note in
+    // src/havel-lang/runtime/Modules.cpp: the VM owns eval, and a bridge
+    // copy would overwrite the VM's registration. This file's bridge is
+    // not instantiated anywhere, but the duplicate must not survive as a
+    // second implementation that a future caller could activate.
 
     options_.host_functions["inspect"] = [this](const std::vector<Value> &args) {
       if (args.empty() || !ctx_ || !ctx_->vm)

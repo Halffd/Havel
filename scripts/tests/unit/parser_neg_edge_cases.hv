@@ -1,0 +1,16 @@
+// What: prefix-not edge cases around variables and conditions.
+// Why: the !( grammar fix must not break `!foo` or `if !foo`.
+// Expected: variable negation, bare conditions, and chained nots work.
+
+foo = false
+x = !foo
+assert(x == true, "variable not")
+
+if !foo {
+    assert(true, "bare not in if condition")
+}
+
+a = false
+b = false
+y = !(a) && !(b)
+assert(y == true, "chained grouped nots")

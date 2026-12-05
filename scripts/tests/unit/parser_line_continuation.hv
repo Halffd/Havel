@@ -1,0 +1,72 @@
+// What: explicit line continuation after infix operators and prefix tokens.
+// Why: a token that is valid both as prefix operator and statement-start did
+//      not parse when an operator was placed at the end of a line.
+// Expected: parses and evaluates every case below.
+
+x1 = true &&
+!(false)
+assert(x1 == true, "prefix not after && continuation")
+
+x2 = (true ||
+!(false))
+assert(x2 == true, "prefix not inside paren continuation")
+
+x3 = true
+y3 = false
+if (x3 &&
+!(y3)) {
+    assert(true, "if condition continuation")
+}
+
+a1 = true &&
+not false
+assert(a1 == true, "not keyword after && continuation")
+
+a2 = 5 +
+-3
+assert(a2 == 2, "negative number after + continuation")
+
+a3 = 5 *
+~2
+assert(a3 == -15, "bitwise not after * continuation")
+
+fn f31(n) { n + 1 }
+x31 = 3 *
+f31(4)
+assert(x31 == 15, "call after * continuation")
+
+x32 = true &&
+(true)
+assert(x32 == true, "bool group after && continuation")
+
+value = 1 +
+2 *
+3 -
+4 /
+2
+assert(value == 5, "arithmetic continuation across + * - /")
+
+v = 1 ==
+1 &&
+2 !=
+3 ||
+true
+assert(v == true, "comparison/logical continuation")
+
+arr = [1,
+       2,
+       3]
+obj = { a: 1,
+        b: 2 }
+assert(#arr == 3, "array multiline")
+assert(obj.a == 1, "object multiline")
+
+x81 = 1 +
+2;
+assert(x81 == 3, "semicolon after continuation")
+
+fn f10() {
+    return 1 +
+        2
+}
+assert(f10() == 3, "continuation inside function body")

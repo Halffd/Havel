@@ -1,0 +1,8 @@
+// Compile-only companion to test_prefix_not_hotkey_disambiguation.hv.
+// What: proves `!d => { ... }` still parses as a disabled-by-default hotkey
+//       binding after the `!(` logical-not lexer fix.
+// Why not run: a real top-level hotkey binding keeps the process alive on
+//       its event loop, so execution is not safe in a test suite.
+// Verified with: havel --lint this_file  (must exit 0)
+
+!d => { print("disabled-by-default hotkey d") }

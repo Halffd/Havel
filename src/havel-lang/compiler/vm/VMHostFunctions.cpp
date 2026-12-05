@@ -253,6 +253,29 @@ void VM::registerDefaultHostFunctions() {
       el->SetBlockInput(block);
       return Value::makeBool(true);
     });
+    // Public, script-facing form of the block-input switch.
+    //
+    // Distinct from io.block() (modules/app/io.hv), which bundles an evdev
+    // device grab with the block. Grabbing alone keeps forwarding non-hotkey
+    // input through uinput; blocking alone suppresses that forwarding. The
+    // two are independent axes, and a script that wants to stop the desktop
+    // from seeing input mid-sequence (e.g. a bot guarding a click sequence)
+    // needs the block WITHOUT the grab - grabbing every device with no
+    // forwarding is terminal for the desktop.
+    //
+    // Returns false when there is no event listener (no input backend, or a
+    // headless run), so a caller can tell "blocked" from "nothing to block".
+    api.registerFunction("keyboard.block_input", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      bool block = !args.empty() && (args[0].isBool() ? args[0].asBool() : args[0].asInt() != 0);
+      auto *el = io->GetEventListener();
+      if (!el)
+        return Value::makeBool(false);
+      el->SetBlockInput(block);
+      return Value::makeBool(true);
+    });
     api.registerFunction("io._getEvdevGrab", [getIO](const std::vector<Value> &) {
       auto *io = getIO();
       if (!io)

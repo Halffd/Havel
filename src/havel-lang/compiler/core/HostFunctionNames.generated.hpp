@@ -548,6 +548,7 @@ inline constexpr const char *kHostFunctionNames[] = {
     "keyDown",
     "keyUp",
     "keyboard",
+    "keyboard.block_input",
     "keyboard.getKey",
     "keyboard.isAltPressed",
     "keyboard.isCtrlPressed",

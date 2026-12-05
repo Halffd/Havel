@@ -3014,36 +3014,105 @@ std::vector<Token> Lexer::tokenize() {
         bool prevIsKeywordAfterDot =
             (currentTokens.size() >= 2 &&
              currentTokens[currentTokens.size() - 2].type == TokenType::Dot);
-        if (prevType == TokenType::Number || prevType == TokenType::Identifier ||
-            prevType == TokenType::String || prevType == TokenType::InterpolatedString ||
-            prevType == TokenType::MultilineString || prevType == TokenType::RegexString ||
+
+        // A NEWLINE does not by itself end an expression: an infix operator
+        // at the end of a line continues the expression on the next line.
+        // The newline token hides the operator that preceded it, so look
+        // BACK past the newline(s) to find it. Without this, the prefix
+        // operator on the continued line was scanned as a hotkey:
+        // `5 *\n~2` failed with "Unexpected token in expression", because
+        // the previous token was a NewLine rather than the Multiply that
+        // actually opened the expression.
+        //
+        // Only a BINARY OPERATOR continues an expression across a newline.
+        // Any other token before the newline ends the statement, so the
+        // next line starts a new one - and a prefix operator there is a
+        // hotkey modifier (a hotkey binding can start any line). Looking
+        // back at an expression-ending token would turn `foo\n+3` into a
+        // continuation and break statement-start hotkey bindings.
+        TokenType exprContextType = prevType;
+        if (prevType == TokenType::NewLine) {
+          size_t look = currentTokens.size();
+          while (look > 0 && currentTokens[look - 1].type == TokenType::NewLine)
+            --look;
+          if (look > 0) {
+            TokenType beforeNewline = currentTokens[look - 1].type;
+            switch (beforeNewline) {
+            case TokenType::Plus:
+            case TokenType::Minus:
+            case TokenType::Multiply:
+            case TokenType::Divide:
+            case TokenType::Modulo:
+            case TokenType::Power:
+            case TokenType::And:
+            case TokenType::Or:
+            case TokenType::BitwiseAnd:
+            case TokenType::BitwiseOr:
+            case TokenType::BitwiseXor:
+            case TokenType::ShiftLeft:
+            case TokenType::ShiftRight:
+            case TokenType::Matches:
+            case TokenType::Tilde:
+            case TokenType::Equals:
+            case TokenType::NotEquals:
+            case TokenType::Less:
+            case TokenType::Greater:
+            case TokenType::LessEquals:
+            case TokenType::GreaterEquals:
+              exprContextType = beforeNewline;
+              break;
+            default:
+              break;
+            }
+          }
+        }
+
+        if (exprContextType == TokenType::Number || exprContextType == TokenType::Identifier ||
+            exprContextType == TokenType::String ||
+            exprContextType == TokenType::InterpolatedString ||
+            exprContextType == TokenType::MultilineString ||
+            exprContextType == TokenType::RegexString ||
             // Literal keywords are expression context too: `nil + 1`,
             // `true + x` are binary operations, not hotkey modifiers. Null
             // was missing here, so every operator after a null literal was
             // scanned as a hotkey token and the statement parser rejected
             // it ("Expected '=>' after hotkey literal").
-            prevType == TokenType::Null || prevType == TokenType::True ||
-            prevType == TokenType::False || prevType == TokenType::CloseParen ||
-            prevType == TokenType::OpenParen || prevType == TokenType::CloseBracket ||
-            prevType == TokenType::Not || prevType == TokenType::Or || prevType == TokenType::And ||
-            prevType == TokenType::Assign || prevType == TokenType::If ||
-            prevType == TokenType::While || prevType == TokenType::For ||
-            prevType == TokenType::In || prevType == TokenType::Matches ||
-            prevType == TokenType::Tilde || prevType == TokenType::Comma ||
-            prevType == TokenType::Dot || prevType == TokenType::BitwiseOr ||
-            prevType == TokenType::BitwiseXor || prevType == TokenType::BitwiseAnd ||
-            prevType == TokenType::ShiftLeft || prevType == TokenType::ShiftRight ||
-            prevType == TokenType::LeftArrow || prevType == TokenType::Minus ||
-            prevType == TokenType::Fn || prevType == TokenType::Op || prevType == TokenType::Mode ||
-            prevType == TokenType::When || prevType == TokenType::Repeat ||
-            prevType == TokenType::On || prevType == TokenType::Off ||
-            prevType == TokenType::Match || prevType == TokenType::Case ||
-            prevType == TokenType::Default || prevType == TokenType::Config ||
-            prevType == TokenType::Devices || prevType == TokenType::Modes ||
-            prevType == TokenType::Pool || prevType == TokenType::Struct ||
-            prevType == TokenType::Class || prevType == TokenType::Enum ||
-            prevType == TokenType::Trait || prevType == TokenType::Prot ||
-            prevType == TokenType::Impl || prevType == TokenType::Is || prevType == TokenType::As ||
+            exprContextType == TokenType::Null || exprContextType == TokenType::True ||
+            exprContextType == TokenType::False || exprContextType == TokenType::CloseParen ||
+            exprContextType == TokenType::OpenParen ||
+            exprContextType == TokenType::CloseBracket ||
+            exprContextType == TokenType::Not || exprContextType == TokenType::Or ||
+            exprContextType == TokenType::And ||
+            exprContextType == TokenType::Assign || exprContextType == TokenType::If ||
+            exprContextType == TokenType::While || exprContextType == TokenType::For ||
+            exprContextType == TokenType::In || exprContextType == TokenType::Matches ||
+            exprContextType == TokenType::Tilde || exprContextType == TokenType::Comma ||
+            exprContextType == TokenType::Dot || exprContextType == TokenType::BitwiseOr ||
+            exprContextType == TokenType::BitwiseXor || exprContextType == TokenType::BitwiseAnd ||
+            exprContextType == TokenType::ShiftLeft || exprContextType == TokenType::ShiftRight ||
+            exprContextType == TokenType::LeftArrow || exprContextType == TokenType::Minus ||
+            // The remaining binary arithmetic operators are expression
+            // context too. They were missing here, so a PREFIX operator
+            // following one of them was scanned as a hotkey: `5 * ~2` and
+            // `5 / +3` produced "Expected '=>' after hotkey literal", and
+            // the line-continuation form (`5 *\n~2`) failed to parse at
+            // all. Minus was already listed; Multiply, Divide, Modulo,
+            // Plus and Power were not.
+            exprContextType == TokenType::Plus || exprContextType == TokenType::Multiply ||
+            exprContextType == TokenType::Divide || exprContextType == TokenType::Modulo ||
+            exprContextType == TokenType::Power ||
+            exprContextType == TokenType::Fn || exprContextType == TokenType::Op ||
+            exprContextType == TokenType::Mode ||
+            exprContextType == TokenType::When || exprContextType == TokenType::Repeat ||
+            exprContextType == TokenType::On || exprContextType == TokenType::Off ||
+            exprContextType == TokenType::Match || exprContextType == TokenType::Case ||
+            exprContextType == TokenType::Default || exprContextType == TokenType::Config ||
+            exprContextType == TokenType::Devices || exprContextType == TokenType::Modes ||
+            exprContextType == TokenType::Pool || exprContextType == TokenType::Struct ||
+            exprContextType == TokenType::Class || exprContextType == TokenType::Enum ||
+            exprContextType == TokenType::Trait || exprContextType == TokenType::Prot ||
+            exprContextType == TokenType::Impl || exprContextType == TokenType::Is ||
+            exprContextType == TokenType::As ||
             prevIsKeywordAfterDot) {
           if (c == '^') {
             // ^ is binary XOR (needs left-hand operand).

@@ -22,6 +22,14 @@
 
 namespace havel::repl {
 
+// The shell module plugin (havel_mod_shell.so) does NOT compile
+// ShellTranslate.cpp - it resolves these two functions from the main
+// binary at dlopen time (see add_havel_module_plugin in CMakeLists.txt).
+// Release builds compile with -fvisibility=hidden, which would otherwise
+// make them local symbols the plugin cannot bind. Keep the explicit
+// default visibility on every function the plugin resolves.
+#define HAVEL_REPL_TRANSLATE_EXPORT __attribute__((visibility("default")))
+
 // How `$name` / `${name}` resolve. Repl: names that are not session globals
 // read the process environment (bash semantics). Script (`sh { ... }` in a
 // .hv file): every name is a Havel variable of the enclosing scope.
@@ -43,15 +51,17 @@ struct ShellTranslation {
 // variables in the session. `$name` naming a known global (or a local of the
 // enclosing block, tracked internally) is emitted as that variable;
 // otherwise it reads the process environment at run time.
-ShellTranslation translateShellLine(const std::string& line,
-                                    const std::unordered_set<std::string>* knownGlobals,
-                                    TranslateMode mode = TranslateMode::Repl);
+ShellTranslation HAVEL_REPL_TRANSLATE_EXPORT translateShellLine(
+    const std::string& line,
+    const std::unordered_set<std::string>* knownGlobals,
+    TranslateMode mode = TranslateMode::Repl);
 
 // Translate a whole accumulated shell-mode block (multi-line input).
 // Control-flow lines keep Havel's grammar; statements inside their braces and
 // shell-shaped statements on their own lines are translated per line.
-ShellTranslation translateShellBlock(const std::string& block,
-                                     const std::unordered_set<std::string>* knownGlobals,
-                                     TranslateMode mode = TranslateMode::Repl);
+ShellTranslation HAVEL_REPL_TRANSLATE_EXPORT translateShellBlock(
+    const std::string& block,
+    const std::unordered_set<std::string>* knownGlobals,
+    TranslateMode mode = TranslateMode::Repl);
 
 }  // namespace havel::repl

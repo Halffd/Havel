@@ -104,9 +104,23 @@ public:
     std::string canonicalizePath(const std::string& modulePath, const std::string& scriptDir) const;
 
     // Compute canonical path for a module without using cache (for cache key generation).
-    // Returns empty string if the module cannot be resolved.
+    // Returns empty string if the module cannot be resolved. Results are
+    // memoized per (scriptDir, modulePath) for the lifetime of this
+    // loader; the mutators below must clear the memo because they change
+    // what resolution returns.
     std::string computeCanonicalPathNoCache(const std::string& modulePath,
                                              const std::string& scriptDir) const;
+
+    // The uncached resolution itself. Only computeCanonicalPathNoCache
+    // should call this.
+    std::string computeCanonicalPathUncached(const std::string& modulePath,
+                                             const std::string& scriptDir) const;
+
+    // Number of filesystem resolutions performed for
+    // (scriptDir, modulePath) in this process. Used by regression tests
+    // to prove the process-local resolution memo resolves once.
+    std::uint64_t resolutionCount(const std::string& modulePath,
+                                  const std::string& scriptDir) const;
 
     // Compute SHA-256 hash of a file (for persistent cache index)
     static std::string sha256FileHex(const std::string& path);
@@ -205,7 +219,13 @@ private:
 
   // Resolution cache to avoid repeated filesystem stats
   // Key: module path, Value: empty string = not found, non-empty = resolved canonical path
+  // Cleared by addSearchPath / addCacheDir / setStdlibPath, which change
+  // what resolution returns.
   mutable std::unordered_map<std::string, std::string> resolution_cache_;
+
+  // Number of real (uncached) resolutions per memo key. Test-only
+  // instrumentation: proves the memo above avoids rescanning.
+  mutable std::unordered_map<std::string, std::uint64_t> resolution_count_;
 
   // Native extension handles (for dlopen/dlclose)
   std::unordered_map<std::string, NativeHandle> nativeHandles_;

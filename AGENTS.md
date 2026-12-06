@@ -774,6 +774,95 @@ Only classes using `@` have receiver semantics.
 9. No garbage printing	Only print on error or final result
 10. Regression test named after bug	test_issue_42_upvalue_capture.hv
 
+## Agent Discipline: Stop Exploring, Start Engineering
+
+The objective is to complete the requested task, not to produce an exhaustive
+exploration transcript.
+
+### 1. Exploration Has a Budget
+
+- Inspect the relevant implementation paths once.
+- Use targeted searches instead of repeatedly running the same command.
+- Once the implementation path and constraints are established, stop exploring
+  and implement.
+- Do not repeat a command unless the previous result was incomplete, stale, or
+  materially changed.
+- If a command produces no new information, do not rerun it without a specific
+  hypothesis.
+- After two unsuccessful attempts at the same approach, change strategy.
+
+### 2. Make Reasonable Engineering Decisions
+
+Do not ask the user to decide ordinary implementation details.
+
+Choose the smallest implementation consistent with the existing architecture,
+conventions, and requirements.
+
+Ask only when:
+
+- A genuinely irreversible decision is required.
+- Requirements conflict.
+- User data could be affected.
+- Multiple architectures have materially different long-term consequences that
+  cannot be resolved from the existing design.
+
+Do not ask permission to perform an already requested task.
+
+### 3. Environmental Failures Are Not Automatic Stop Conditions
+
+When the environment is constrained:
+
+1. Identify the actual failure.
+2. Determine whether it is related to the change.
+3. Use a smaller or more targeted verification.
+4. Preserve available evidence.
+5. Continue with independent work.
+
+Do not repeatedly retry a test that is predictably blocked by the same
+environmental condition.
+
+Do not claim environmental failures prove correctness.
+
+Do not abandon the entire task because one optional verification step is
+unavailable.
+
+### 4. No Repetitive Narration
+
+Do not emit progress messages describing every command, file inspection, or
+attempted approach.
+
+Do not repeat the same diagnosis in multiple messages.
+
+Do not produce long explanations of why a command timed out unless the timeout
+materially changes the engineering decision.
+
+Keep internal exploration internal.
+
+### 5. Completion Reports Must Be Concise
+
+Default final report:
+
+- **Changed:** What was implemented.
+- **Verified:** Tests and actual results.
+- **Unverified:** Only material remaining gaps.
+- **Commit:** Hash, if committed.
+
+Do not include a full exploration history.
+
+Do not repeatedly apologize for environmental limitations.
+
+Do not ask the user to perform work that the agent can reasonably complete
+itself.
+
+### 6. Never Confuse Activity With Progress
+
+Repeated searches, repeated failed builds, repeated explanations, and repeated
+requests for permission are not progress.
+
+When stuck, identify the missing information and choose a different method.
+
+The goal is a verified implementation, not an impressive transcript.
+
 ## Debugging Discipline
 
 Debugging is an evidence-driven process. Do not discard evidence when changing hypotheses.

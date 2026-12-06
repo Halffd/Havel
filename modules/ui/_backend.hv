@@ -140,6 +140,9 @@ class ShimState {
     if exe != "" {
       p = exe + "/shims/havel_ui_shim.so"
       if fs.exists(p) { return p }
+      // System install: <prefix>/bin/havel -> <prefix>/lib/havel/shims
+      p = exe + "/../lib/havel/shims/havel_ui_shim.so"
+      if fs.exists(p) { return p }
     }
     "havel_ui_shim.so"
   }
@@ -152,6 +155,9 @@ class ShimState {
     exe = self.exeDir()
     if exe != "" {
       p = exe + "/toolkits/havel_toolkit_" + name + ".so"
+      if fs.exists(p) { return p }
+      // System install: <prefix>/bin/havel -> <prefix>/lib/havel/toolkits
+      p = exe + "/../lib/havel/toolkits/havel_toolkit_" + name + ".so"
       if fs.exists(p) { return p }
     }
     "havel_toolkit_" + name + ".so"

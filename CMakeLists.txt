@@ -1519,6 +1519,7 @@ install(TARGETS gamma_ramp
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT Runtime
 )
 
 # OCR extension (Tesseract-based)
@@ -1810,6 +1811,48 @@ set_target_properties(havel_ui_shim PROPERTIES
 )
 target_compile_options(havel_ui_shim PRIVATE ${HAVEL_NO_LTO_FLAG})
 target_link_options(havel_ui_shim PRIVATE ${HAVEL_NO_LTO_FLAG} ${HAVEL_ALLOW_UNRESOLVED})
+
+# ==============================================================================
+# PLUGIN INSTALL RULES
+# ==============================================================================
+# Toolkits, the UI shim and extensions are opened with dlopen(), not linked
+# into havel, so they need explicit install rules. Before this block only
+# module plugins and havel_ffi_types were installed: an installed binary
+# could not find its toolkit/shim/extensions and silently degraded to a
+# non-functional UI. Paths match the runtime search in src/dl/Loader.c
+# (HAVEL_TOOLKIT_DIR / HAVEL_EXTENSION_DIR defaults) and modules/ui/_backend.hv
+# (exe-relative and install fallbacks).
+foreach(_havel_plugin_target
+    havel_toolkit_qt havel_toolkit_gtk havel_toolkit_imgui)
+  if(TARGET ${_havel_plugin_target})
+    install(TARGETS ${_havel_plugin_target}
+      LIBRARY DESTINATION lib/havel/toolkits
+      COMPONENT Runtime)
+    # <prefix>/lib/havel/toolkits/<name>.so -> <prefix>/lib
+    set_target_properties(${_havel_plugin_target} PROPERTIES
+      INSTALL_RPATH "$ORIGIN/../..")
+  endif()
+endforeach()
+
+if(TARGET havel_ui_shim)
+  install(TARGETS havel_ui_shim
+    LIBRARY DESTINATION lib/havel/shims
+    COMPONENT Runtime)
+  set_target_properties(havel_ui_shim PROPERTIES
+    INSTALL_RPATH "$ORIGIN/../..")
+endif()
+
+foreach(_havel_extension_target
+    image_extension ocr_extension gtk_extension imgui_extension)
+  if(TARGET ${_havel_extension_target})
+    install(TARGETS ${_havel_extension_target}
+      LIBRARY DESTINATION lib/havel/extensions
+      COMPONENT Runtime)
+    # <prefix>/lib/havel/extensions/<name>.so -> <prefix>/lib
+    set_target_properties(${_havel_extension_target} PROPERTIES
+      INSTALL_RPATH "$ORIGIN/../..")
+  endif()
+endforeach()
 
 # ==============================================================================
 # MAIN EXECUTABLE
@@ -3045,6 +3088,12 @@ function(add_havel_module_plugin MODULE_NAME MODULE_SOURCE)
     LIBRARY DESTINATION lib/havel/modules
     COMPONENT Runtime
   )
+  # <prefix>/lib/havel/modules/<name>.so links libhavel_ffi_types.so, which
+  # lives in <prefix>/lib. Without this INSTALL_RPATH the plugin has no
+  # RUNPATH of its own and dlopen() fails with "Failed to load native
+  # extension: havel_mod_ffi.so" from any installed prefix.
+  set_target_properties(${MODULE_TARGET} PROPERTIES
+    INSTALL_RPATH "$ORIGIN/../..")
 endfunction()
 
 # -- stdlib module plugins -------------------------------------------------

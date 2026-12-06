@@ -58,6 +58,53 @@ makepkg -si
 # yay -S havel
 ```
 
+#### AppImage / portable tarball
+
+Both artifacts stage the binary with its plugins and the `.so` closure, so
+they do not depend on which build directory produced them:
+
+```bash
+# Build a release tree first
+./build.sh 5 build
+
+# Always produces a portable tarball; also produces an AppImage when
+# appimagetool (or mksquashfs plus the AppImage runtime) is available
+./build.sh package --type both --out dist
+
+# Just one of them
+./build.sh package --type bundle --out dist
+./build.sh package --type appimage --out dist
+```
+
+The tarball's top-level `havel` wrapper sets `HAVEL_MODULE_DIR`,
+`HAVEL_TOOLKIT_DIR`, `HAVEL_SHIM_DIR`, `HAVEL_EXTENSION_DIR` and
+`LD_LIBRARY_PATH` before executing the real binary. `packaging/appimage.sh`
+uses the same layout under `usr/` and also emits `*.sha256` next to the
+tarball.
+
+#### Nix (pinned runtime closure)
+
+`flake.nix` builds the runtime from a pinned nixpkgs revision and uses
+`autoPatchelfHook`, so every `dlopen()`ed module, toolkit and extension
+resolves to store paths from the same pin instead of whatever `.so` sits
+next to a locally built binary:
+
+```bash
+# Requires a nix with flake support
+./build.sh nix build          # nix build .#havel
+./build.sh nix run -- --help  # run the pinned binary
+./build.sh nix shell          # development shell
+
+# Or directly
+nix build .#havel
+nix build .#havel-headless    # no Qt / no LLVM, faster to build
+nix flake lock                # re-pin nixpkgs (deliberate upgrade)
+```
+
+The derivation installs `bin/havel`, `lib/havel/{modules,toolkits,shims,
+extensions}`, `share/havel/{modules,scripts,protocols}`, and wraps the
+binary with the `HAVEL_*_DIR` overrides.
+
 ### Build from Source
 
 ```bash

@@ -24,6 +24,8 @@
 #   build.sh gc [--prune --older-than 14d --yes]   reclaim disk
 #   build.sh report              build/test timing averages
 #   build.sh doctor              environment check
+#   build.sh package [--type appimage|bundle|both]  self-contained runtime
+#   build.sh nix build|run|lock|shell              pinned Nix package
 set -uo pipefail
 
 RED='\033[0;31m'
@@ -807,6 +809,30 @@ do_run() {
 }
 
 # ---------------------------------------------------------------------------
+# packaging: self-contained runtime + pinned Nix package
+# ---------------------------------------------------------------------------
+cmd_package() {
+  local m; m=$(resolve_mode "$OPT_MODE")
+  local bdir; IFS=',' read -r _ _ _ _ _ _ _ _ _ bdir <<<"${BUILD_CONFIGS[$m]}"
+  local dir="$SCRIPT_DIR/$bdir"
+  [ -x "$dir/havel" ] || die "$dir/havel missing - build first (build.sh --mode $m build)"
+  "$SCRIPT_DIR/packaging/appimage.sh" --build-dir "$dir" "$@"
+}
+
+cmd_nix() {
+  command -v nix >/dev/null 2>&1 || die "nix not found on PATH (install Nix, or run the flake from a Nix shell)"
+  local sub="${1:-build}"
+  [ $# -gt 0 ] && shift
+  case "$sub" in
+    build) exec nix build "$SCRIPT_DIR#havel" "$@" ;;
+    run)   exec nix run "$SCRIPT_DIR#havel" -- "$@" ;;
+    lock)  exec nix flake lock "$SCRIPT_DIR" "$@" ;;
+    shell) exec nix develop "$SCRIPT_DIR" "$@" ;;
+    *)     die "unknown nix command '$sub' (build|run|lock|shell)" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # help
 # ---------------------------------------------------------------------------
 # The mode table is generated from BUILD_CONFIGS at runtime: hand-maintaining a
@@ -890,6 +916,18 @@ Disk
   gc --hardlink --yes                 dedupe identical plugin .so across trees
   gc --ccache-zero --yes              clear the shared compiler cache
 
+Distribution
+  package [--type appimage|bundle|both] [--out DIR]
+                       stage the mode's build dir into a self-contained
+                       runtime. Produces a portable tarball always, and an
+                       AppImage when appimagetool (or mksquashfs + the
+                       AppImage runtime) is available. Bundles the .so
+                       closure so the artifact does not drift with build dirs.
+  nix build|run|lock|shell [args]
+                       use flake.nix/flake.lock. `build` produces the pinned
+                       derivation, `run` executes it, `lock` re-pins nixpkgs,
+                       `shell` enters the dev shell.
+
 Options
   --mode N             build mode
   -j, --threads N      parallel jobs (default: 2)
@@ -907,7 +945,7 @@ EOF
 # ---------------------------------------------------------------------------
 # argument parsing: global flags, optional leading MODE, then a command
 # ---------------------------------------------------------------------------
-COMMANDS=(build rebuild clean test run status which fleet jobs pause resume stop limit queue await notify locks gc report doctor detect info help)
+COMMANDS=(build rebuild clean test run status which fleet jobs pause resume stop limit queue await notify locks gc report doctor detect info package nix help)
 is_command() { local c; for c in "${COMMANDS[@]}"; do [ "$c" = "$1" ] && return 0; done; return 1; }
 
 POSITIONAL=()
@@ -971,6 +1009,8 @@ case "$CMD" in
   report)  cmd_report ;;
   doctor)  cmd_doctor ;;
   detect|info) cmd_doctor ;;
+  package) cmd_package "$@" ;;
+  nix)     cmd_nix "$@" ;;
   help)    help ;;
   *)       die "unknown command '$CMD'" ;;
 esac

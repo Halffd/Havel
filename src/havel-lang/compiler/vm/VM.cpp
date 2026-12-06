@@ -5209,6 +5209,13 @@ void VM::tickScheduler(bool wait_for_sleepers) {
   // scheduler; re-check each tick so a goroutine that parked a moment
   // later still receives its result instead of sleeping forever.
   sched->sweepAbandonedExternals();
+  // Drain pending conditional-hotkey var changes. The full
+  // processGoroutines loop drains at its tick end (HavelEngine.hpp),
+  // but the REPL/hotkey pumps drive tickScheduler — without this, a
+  // `plk = true` from a goroutine or a REPL line did not re-arm
+  // `when plk` hotkeys until a hotkey getter read or a keypress
+  // happened to drain it (repl+script scheduler gap 1).
+  drainConditionalHotkeyPending();
 
   // bc.tick() semantics: a script explicitly advancing the scheduler
   // expects sleeping goroutines to make progress across ticks (the

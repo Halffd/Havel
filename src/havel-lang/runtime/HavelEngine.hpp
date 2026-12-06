@@ -351,6 +351,37 @@ public:
               return;
             compiler::VM *vm_raw = vm_.get();
             try {
+              // Drop callbacks for intervals stopped / timeouts cancelled
+              // after their TIMER_FIRE event was queued. This handler WINS
+              // the onEvent slot in every HavelEngine-based mode (it is
+              // registered AFTER vm_->setEventQueue, overwriting the VM's
+              // own handler), so the c5ccbf0f timer_id guard in
+              // executePendingTimerCallbacks never runs here — without
+              // this check, queued fires executed their bodies after the
+              // script's stop()/cancel() had returned ("says interval
+              // stopped, but interval didnt stop"). The heap objects
+              // survive until GC sweeps them; their flags are the
+              // authoritative cancellation signal.
+              if (!is_timeout) {
+                // interval fire: payload.timer_id is the IntervalRef id
+                // (both fromClosure and fromCallbackId interval
+                // producers set it to the interval id)
+                auto *interval = vm_raw->getHeap().interval(fire.timer_id);
+                if (!interval || !interval->isRunning()) {
+                  ::havel::debug("[HavelEngine] dropping TIMER_FIRE for "
+                                 "stopped/removed interval id={}",
+                                 fire.timer_id);
+                  return;
+                }
+              } else {
+                auto *timeout = vm_raw->getHeap().timeout(fire.timer_id);
+                if (!timeout || timeout->isCancelled()) {
+                  ::havel::debug("[HavelEngine] dropping TIMER_FIRE for "
+                                 "cancelled/removed timeout id={}",
+                                 fire.timer_id);
+                  return;
+                }
+              }
               // Per-callback work bound. When no total budget is
               // configured (max_instructions_ == 0, the production-daemon
               // default), a timer body could loop forever and wedge the

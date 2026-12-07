@@ -545,6 +545,8 @@ inline constexpr const char *kHostFunctionNames[] = {
     "jit",
     "jit.clear_error",
     "jit.last_error",
+    "json_native",
+    "json_native.parse",
     "keyDown",
     "keyUp",
     "keyboard",

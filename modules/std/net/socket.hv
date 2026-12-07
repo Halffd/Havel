@@ -114,14 +114,7 @@ fn _strToBuf(s) {
 }
 
 fn _bufToStr(buf, n) {
-    result = ""
-    i = 0
-    while i < n {
-        b = ffi.get_u8(ffi.ptr_add(buf, i))
-        result = "${result}${char(b)}"
-        i = i + 1
-    }
-    result
+    ffi.string(buf, n)
 }
 
 fn _errno() {
@@ -480,14 +473,27 @@ fn poll(fds, timeoutMs) {
     results
 }
 
+fn _pollFd(fd, events, timeoutMs) {
+    if timeoutMs == null { timeoutMs = -1 }
+    pollBuf = ffi.allocBytes(8)
+    ffi.set_i32(pollBuf, fd)
+    ffi.set_i16(ffi.ptr_add(pollBuf, 4), events)
+    ffi.set_i16(ffi.ptr_add(pollBuf, 6), 0)
+    result = ffi.call(_poll, "int32", ["pointer", "uint32", "int32"], pollBuf, 1, timeoutMs)
+    ready = false
+    if result > 0 {
+        ready = ffi.get_i16(ffi.ptr_add(pollBuf, 6)) != 0
+    }
+    ffi.free(pollBuf)
+    ready
+}
+
 fn pollRead(fd, timeoutMs) {
-    result = poll([{fd: fd, events: POLLIN}], timeoutMs)
-    #result > 0
+    _pollFd(fd, POLLIN, timeoutMs)
 }
 
 fn pollWrite(fd, timeoutMs) {
-    result = poll([{fd: fd, events: POLLOUT}], timeoutMs)
-    #result > 0
+    _pollFd(fd, POLLOUT, timeoutMs)
 }
 
 // --- DNS resolution ---

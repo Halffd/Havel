@@ -1,152 +1,515 @@
-use json
-use socket
-use "app/mpv" as mpv
+// Real mpv IPC integration coverage for every public MPV method.
+// Uses isolated null-audio/null-video processes and generated temporary media.
+// Run: /host/havel/build-debug/havel --run --headless scripts/tests/mod/mpv_test.hv
 
+use "app/mpv" as mp
+use "std/json" as json
 
-// =============================
-// tiny assert helper
-// =============================
-fn assert(cond, msg) {
-    if !cond {
-        throw "ASSERT FAIL: " + msg
+val tested = {}
+
+fn check(condition, message) {
+    if !condition {
+        throw "FAIL: ${message}"
     }
 }
 
+fn mark(name) {
+    tested[name] = true
+}
 
-// =============================
-// fake socket for unit tests
-// =============================
-class FakeSocket {
-    sent: array
-    alive: bool
+fn ok(response, name) {
+    mark(name)
+    check(response != null, "${name}: no IPC response")
+    check(response.error == "success", "${name}: ${json.stringify(response)}")
+}
 
-    fn @() {
-        @sent = []
-        @alive = true
+fn near(actual, expected, tolerance=0.15) {
+    difference = actual - expected
+    if difference < 0 {
+        difference = -difference
     }
+    difference <= tolerance
+}
 
-    fn send(data) {
-        @sent.push(data)
-        0
+fn waitFor(player, predicate, message, budgetMs=60000) {
+    ready = false
+    waited = 0
+    while waited < budgetMs {
+        if player != null {
+            player.poll()
+        }
+        if predicate() {
+            ready = true
+            break
+        }
+        sleep(20)
+        waited += 20
     }
+    check(ready, message)
+    ready
+}
 
-    fn recv(size) {
-        "{\"status\":\"ok\"}"
+fn waitProperty(player, name, expected) {
+    value = null
+    waited = 0
+    while waited < 60000 {
+        value = player.getProperty(name)
+        if value == expected {
+            break
+        }
+        sleep(20)
+        waited += 20
     }
+    check(value == expected, "property ${name} did not become ${expected}")
+    value
+}
 
-    fn close() {
-        @alive = false
+fn waitNear(player, name, expected, tolerance=0.15) {
+    value = null
+    waited = 0
+    while waited < 60000 {
+        value = player.getProperty(name)
+        if value != null && near(value, expected, tolerance) {
+            break
+        }
+        sleep(20)
+        waited += 20
     }
+    check(value != null && near(value, expected, tolerance), "property ${name} did not approach ${expected}, got ${value}")
+    value
+}
 
-    fn isAlive() {
-        @alive
+fn waitAbove(player, threshold) {
+    value = null
+    waited = 0
+    while waited < 60000 {
+        value = player.getProperty("time-pos")
+        if value != null && value > threshold {
+            break
+        }
+        sleep(20)
+        waited += 20
+    }
+    check(value != null && value > threshold, "time-pos did not exceed ${threshold}, got ${value}")
+    value
+}
+
+fn waitBelow(player, threshold) {
+    value = null
+    waited = 0
+    while waited < 60000 {
+        value = player.getProperty("time-pos")
+        if value != null && value < threshold {
+            break
+        }
+        sleep(20)
+        waited += 20
+    }
+    check(value != null && value < threshold, "time-pos did not go below ${threshold}, got ${value}")
+    value
+}
+
+fn waitCached(player, name, expected) {
+    value = null
+    waited = 0
+    while waited < 60000 {
+        player.poll()
+        value = player.getCached(name)
+        if value == expected {
+            break
+        }
+        sleep(20)
+        waited += 20
+    }
+    check(value == expected, "cached property ${name} did not become ${expected}")
+    value
+}
+
+fn waitPending(player, request) {
+    response = null
+    waited = 0
+    while waited < 60000 {
+        player.poll()
+        if player.pending.has(request) {
+            response = player.pending[request]
+            if response != null {
+                break
+            }
+        }
+        sleep(20)
+        waited += 20
+    }
+    check(response != null, "send response was not correlated for ${request}: ${json.stringify(player.pending)}")
+    response
+}
+
+// EventBus is independently testable without I/O.
+bus = mp.EventBus()
+busValue = 0
+bus.on("value", fn(value) { busValue = value })
+mark("EventBus.on")
+bus.emit("value", 42)
+mark("EventBus.emit")
+check(busValue == 42, "EventBus did not dispatch")
+bus.clear("value")
+mark("EventBus.clear")
+bus.emit("value", 99)
+check(busValue == 42, "EventBus clear did not remove listener")
+
+pid = process.pid()
+socketPath = "/tmp/havel-mpv-${pid}.sock"
+media = "/tmp/havel-mpv-${pid}.mkv"
+secondMedia = "/tmp/havel-mpv-second-${pid}.mkv"
+chapters = "/tmp/havel-mpv-${pid}.ffmetadata"
+subtitles = "/tmp/havel-mpv-${pid}.srt"
+luaScript = "/tmp/havel-mpv-${pid}.lua"
+screenshotDir = "/tmp/havel-mpv-shots-${pid}"
+screenshot = "${screenshotDir}/capture.png"
+ffmpegLog = "/tmp/havel-mpv-${pid}.ffmpeg.log"
+mpvLog = "/tmp/havel-mpv-${pid}.log"
+
+fs.write(chapters, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2500\ntitle=one\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=2500\nEND=5000\ntitle=two\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=5000\nEND=8000\ntitle=three\n")
+fs.write(subtitles, "1\n00:00:00,000 --> 00:00:02,500\nfirst subtitle\n\n2\n00:00:02,500 --> 00:00:05,000\nsecond subtitle\n\n3\n00:00:05,000 --> 00:00:07,500\nthird subtitle\n")
+fs.write(luaScript, "mp.register_script_message(\"havel_test\", function(value)\n    mp.commandv(\"set\", \"video-zoom\", value)\nend)\nmp.register_script_message(\"copy_current_subtitle\", function()\n    mp.commandv(\"set\", \"sub-delay\", \"0.25\")\nend)\n")
+
+ffmpegCommand = "/usr/bin/ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=160x120:rate=10:duration=8 -f lavfi -i sine=frequency=440:duration=8 -f lavfi -i sine=frequency=660:duration=8 -f ffmetadata -i ${chapters} -f srt -i ${subtitles} -map 0:v:0 -map 1:a:0 -map 2:a:0 -map 4:s:0 -map_chapters 3 -c:v ffv1 -c:a pcm_s16le -c:s srt -t 8 ${media} >${ffmpegLog} 2>&1"
+ffmpegProcess = process.spawn(ffmpegCommand)
+ffmpegResult = process.wait(ffmpegProcess)
+check(ffmpegResult == 0, "ffmpeg fixture generation failed; see ${ffmpegLog}")
+
+ffmpegCommand = "/usr/bin/ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=80x60:rate=5:duration=2 -f lavfi -i sine=frequency=330:duration=2 -map 0:v:0 -map 1:a:0 -c:v ffv1 -c:a pcm_s16le -t 2 ${secondMedia} >${ffmpegLog} 2>&1"
+ffmpegProcess = process.spawn(ffmpegCommand)
+ffmpegResult = process.wait(ffmpegProcess)
+check(ffmpegResult == 0, "second ffmpeg fixture generation failed; see ${ffmpegLog}")
+
+fs.mkdirAll(screenshotDir)
+mpvCommand = "exec /usr/bin/mpv --no-config --no-terminal --idle=yes --pause=yes --loop-file=inf --keep-open=yes --ao=null --vo=image --vo-image-outdir=${screenshotDir} --vo-image-format=png --input-ipc-server=${socketPath} --scripts-append=${luaScript} --screenshot-format=png --screenshot-template=${screenshot} ${media} >${mpvLog} 2>&1"
+mpvProcess = process.spawn(mpvCommand)
+player = null
+other = null
+connection = null
+
+defer {
+    if connection != null {
+        connection.close()
+    }
+    if other != null {
+        other.close()
+    }
+    if player != null {
+        player.close()
+    }
+    if process.exists(mpvProcess.pid) {
+        process.killObj(mpvProcess)
+        process.wait(mpvProcess)
+    }
+    for path in [socketPath, media, secondMedia, chapters, subtitles, luaScript, ffmpegLog, mpvLog] {
+        if fs.exists(path) {
+            fs.delete(path)
+        }
+    }
+    if fs.exists(screenshotDir) {
+        fs.remove_all(screenshotDir)
     }
 }
 
+waitFor(player, fn() { fs.exists(socketPath) }, "mpv IPC socket was not created; see ${mpvLog}")
+player = mp.MPV(socketPath)
+waitFor(player, fn() { player.isConnected() }, "MPV constructor did not connect")
+waitFor(player, fn() { player.getProperty("filename") != null }, "mpv did not load the fixture")
 
-// =============================
-// TEST 1: raw command encoding
-// =============================
-fn test_cmd_encoding() {
-    s = FakeSocket()
-    conn = { sock: s, connected: true }
+// Transport, request correlation, caching, and events.
+check(player.isConnected(), "isConnected returned false")
+mark("isConnected")
+check(player.alive(), "alive returned false")
+mark("alive")
+check(player.ensureConnection(), "ensureConnection failed on a live connection")
+mark("ensureConnection")
+firstRequest = player.requestId()
+secondRequest = player.requestId()
+mark("requestId")
+check(secondRequest == firstRequest + 1, "requestId did not increment")
 
-    req = json.stringify({ command: ["seek", 10] })
+ok(player.cmd(["get_property", "pause"]), "cmd")
+request = player.send(["get_property", "pause"])
+mark("send")
+check(request != null, "send returned null")
+response = waitPending(player, request)
+check(response.error == "success", "send returned an error response")
+player.pending.delete("${request}")
 
-    conn.sock.send(req + "\n")
+ok(player.setProperty("volume", 50), "setProperty")
+check(player.getProperty("volume") == 50, "getProperty returned the wrong volume")
+mark("getProperty")
+waitCached(player, "volume", 50)
+check(player.getCached("missing", 17) == 17, "getCached fallback was ignored")
+mark("getCached")
 
-    assert(s.sent.len() == 1, "send count mismatch")
-    assert(s.sent[0].has("seek"), "seek command not encoded")
+check(player.observe("video-zoom") != null, "observe failed")
+mark("observe")
+player.observeDefaults()
+mark("observeDefaults")
+check(player.observed.has("pause"), "default properties were not observed")
+
+callbackState = {custom: 0, zoom: null, pause: false, seek: false, fileLoaded: false, progress: 0}
+player.on("custom", fn(value) { callbackState.custom = value })
+mark("on")
+player.emit("custom", 42)
+mark("emit")
+check(callbackState.custom == 42, "custom event did not fire")
+player.clear("custom")
+mark("clear")
+player.emit("custom", 99)
+check(callbackState.custom == 42, "cleared listener fired")
+
+player.handleEvent({event: "property-change", name: "volume", data: 51})
+mark("handleEvent")
+check(player.getCached("volume") == 51, "handleEvent did not update the cache")
+
+player.observeProperty("video-zoom", fn(value) { callbackState.zoom = value })
+mark("observeProperty")
+player.onPause(fn(_) { callbackState.pause = true })
+mark("onPause")
+player.onSeek(fn(_) { callbackState.seek = true })
+mark("onSeek")
+player.onFileLoaded(fn(_) { callbackState.fileLoaded = true })
+mark("onFileLoaded")
+player.bindProgress(fn(value) { callbackState.progress = value })
+mark("bindProgress")
+player.startReceiver()
+mark("startReceiver")
+player.poll()
+mark("poll")
+
+// Playback and seeking.
+ok(player.playPause(), "playPause")
+waitProperty(player, "pause", false)
+waitFor(player, fn() {
+    callbackState.pause
+}, "onPause callback did not fire")
+ok(player.play(), "play")
+waitProperty(player, "pause", false)
+check(player.isPlaying(), "isPlaying returned false while playing")
+mark("isPlaying")
+ok(player.setProperty("pause", true), "pause fixture")
+waitProperty(player, "pause", true)
+
+ok(player.seekAbsolute(1), "seekAbsolute")
+waitNear(player, "time-pos", 1, 0.35)
+waitFor(player, fn() {
+    callbackState.seek
+}, "onSeek callback did not fire")
+ok(player.seek(0.2), "seek")
+waitAbove(player, 1.0)
+beforeForward = player.getProperty("time-pos")
+ok(player.seekForward(0.2), "seekForward")
+waitAbove(player, beforeForward)
+beforeBackward = player.getProperty("time-pos")
+ok(player.seekBackward(0.2), "seekBackward")
+waitBelow(player, beforeBackward)
+ok(player.seekPercent(50), "seekPercent")
+waitNear(player, "time-pos", 4, 0.6)
+check(callbackState.progress > 0, "bindProgress did not compute progress")
+
+// Volume, speed, and generic cycling.
+ok(player.volumeUp(5), "volumeUp")
+waitNear(player, "volume", 55, 0.1)
+ok(player.volumeDown(10), "volumeDown")
+waitNear(player, "volume", 45, 0.1)
+ok(player.setVolume(60), "setVolume")
+waitNear(player, "volume", 60, 0.1)
+ok(player.volume(50), "volume")
+waitNear(player, "volume", 50, 0.1)
+ok(player.toggleMute(), "toggleMute")
+waitProperty(player, "mute", true)
+player.setProperty("mute", false)
+
+ok(player.speedUp(1.1), "speedUp")
+waitNear(player, "speed", 1.1, 0.02)
+ok(player.slowDown(1.1), "slowDown")
+waitNear(player, "speed", 1, 0.02)
+ok(player.setSpeed(1.2), "setSpeed")
+waitNear(player, "speed", 1.2, 0.02)
+ok(player.addSpeed(0.1), "addSpeed")
+waitNear(player, "speed", 1.3, 0.02)
+ok(player.resetSpeed(), "resetSpeed")
+waitNear(player, "speed", 1, 0.02)
+ok(player.cycle("mute"), "cycle")
+waitProperty(player, "mute", true)
+player.setProperty("mute", false)
+
+// Subtitles and audio tracks.
+ok(player.nextSubtitle(), "nextSubtitle")
+ok(player.prevSubtitle(), "prevSubtitle")
+ok(player.toggleSubs(), "toggleSubs")
+waitProperty(player, "sub-visibility", false)
+player.setProperty("sub-visibility", true)
+ok(player.toggleSecondarySubs(), "toggleSecondarySubs")
+
+ok(player.subDelay(0.1), "subDelay")
+waitNear(player, "sub-delay", 0.1, 0.02)
+ok(player.addSubDelay(0.1), "addSubDelay")
+waitNear(player, "sub-delay", 0.2, 0.02)
+ok(player.subDelayForward(0.1), "subDelayForward")
+waitNear(player, "sub-delay", 0.3, 0.02)
+ok(player.subDelayBackward(0.1), "subDelayBackward")
+waitNear(player, "sub-delay", 0.2, 0.02)
+ok(player.subScaleUp(0.1), "subScaleUp")
+waitNear(player, "sub-scale", 1.1, 0.02)
+ok(player.addSubScale(0.1), "addSubScale")
+waitNear(player, "sub-scale", 1.2, 0.02)
+ok(player.subScaleDown(0.1), "subScaleDown")
+waitNear(player, "sub-scale", 1.1, 0.02)
+ok(player.subSeek(0), "subSeek")
+ok(player.subSeekPrev(), "subSeekPrev")
+ok(player.subSeekNext(), "subSeekNext")
+ok(player.subSeekCurrent(), "subSeekCurrent")
+ok(player.copySubtitle(), "copySubtitle")
+waitNear(player, "sub-delay", 0.25, 0.02)
+
+ok(player.nextAudio(), "nextAudio")
+waitFor(player, fn() { player.getProperty("aid") == 2 }, "nextAudio did not select track 2")
+ok(player.prevAudio(), "prevAudio")
+waitFor(player, fn() { player.getProperty("aid") == 1 }, "prevAudio did not select track 1")
+ok(player.audioDelayUp(0.1), "audioDelayUp")
+waitNear(player, "audio-delay", 0.1, 0.02)
+ok(player.audioDelayDown(0.1), "audioDelayDown")
+waitNear(player, "audio-delay", 0, 0.02)
+
+// Video geometry, window flags, screenshots, and script messages.
+ok(player.zoomIn(0.1), "zoomIn")
+waitNear(player, "video-zoom", 0.1, 0.02)
+waitFor(player, fn() {
+    callbackState.zoom != null
+}, "observeProperty callback did not fire")
+ok(player.zoomOut(0.1), "zoomOut")
+waitNear(player, "video-zoom", 0, 0.02)
+player.setProperty("video-zoom", 0.2)
+ok(player.resetZoom(), "resetZoom")
+waitNear(player, "video-zoom", 0, 0.02)
+ok(player.panX(0.1), "panX")
+waitNear(player, "video-pan-x", 0.1, 0.02)
+ok(player.panY(0.1), "panY")
+waitNear(player, "video-pan-y", 0.1, 0.02)
+ok(player.resetPan(), "resetPan")
+waitNear(player, "video-pan-x", 0, 0.02)
+waitNear(player, "video-pan-y", 0, 0.02)
+ok(player.toggleFullscreen(), "toggleFullscreen")
+waitProperty(player, "fullscreen", true)
+ok(player.toggleOntop(), "toggleOntop")
+waitProperty(player, "ontop", true)
+ok(player.screenshot(), "screenshot")
+waitFor(player, fn() { fs.glob("${screenshotDir}/capture.png*").len() > 0 }, "screenshot file was not created")
+ok(player.scriptMessage("havel_test", ["0.3"]), "scriptMessage")
+waitNear(player, "video-zoom", 0.3, 0.02)
+raw = json.stringify({command: ["set_property", "video-zoom", 0]})
+check(player.sendRaw(raw) > 0, "sendRaw failed")
+mark("sendRaw")
+waitNear(player, "video-zoom", 0, 0.02)
+
+// Chapters.
+ok(player.setChapter(0), "chapter fixture")
+ok(player.nextChapter(), "nextChapter")
+waitFor(player, fn() { player.getProperty("chapter") == 1 }, "nextChapter did not advance")
+ok(player.prevChapter(), "prevChapter")
+waitFor(player, fn() { player.getProperty("chapter") == 0 }, "prevChapter did not go back")
+ok(player.setChapter(1), "setChapter")
+waitFor(player, fn() { player.getProperty("chapter") == 1 }, "setChapter did not select chapter 1")
+
+// Playlist operations require two distinct real media files.
+ok(player.append(secondMedia), "append")
+waitFor(player, fn() { player.getProperty("playlist-count") == 2 }, "append did not extend playlist")
+ok(player.next(), "next")
+waitFor(player, fn() { player.getProperty("playlist-pos") == 1 }, "next did not advance playlist")
+ok(player.previous(), "previous")
+waitFor(player, fn() { player.getProperty("playlist-pos") == 0 }, "previous did not rewind playlist")
+ok(player.playlistNext(), "playlistNext")
+waitFor(player, fn() { player.getProperty("playlist-pos") == 1 }, "playlistNext did not advance")
+ok(player.playlistPrev(), "playlistPrev")
+waitFor(player, fn() { player.getProperty("playlist-pos") == 0 }, "playlistPrev did not rewind")
+ok(player.playlistMove(1, 0), "playlistMove")
+ok(player.playlistRemove(1), "playlistRemove")
+waitFor(player, fn() { player.getProperty("playlist-count") == 1 }, "playlistRemove did not remove an entry")
+ok(player.stop(), "stop")
+ok(player.playlistClear(), "playlistClear")
+waitFor(player, fn() { player.getProperty("playlist-count") == 0 }, "playlistClear did not empty playlist")
+ok(player.loadfile(media), "loadfile")
+waitFor(player, fn() {
+    callbackState.fileLoaded
+}, "onFileLoaded callback did not fire")
+waitFor(player, fn() { player.getProperty("playlist-count") == 1 }, "loadfile did not reload media")
+
+// Reconnection and IPC path switching retain the same isolated mpv process.
+check(player.reconnect(), "reconnect failed")
+mark("reconnect")
+waitProperty(player, "volume", 50)
+check(player.connect(), "connect failed")
+mark("connect")
+check(player.ipcSet(socketPath), "ipcSet failed")
+mark("ipcSet")
+check(player.ipcReset(), "ipcReset failed")
+mark("ipcReset")
+waitProperty(player, "volume", 50)
+
+// Exercise MPVConnection directly on a second real IPC connection.
+connection = mp.MPVConnection(socketPath)
+check(connection.connect(), "MPVConnection.connect failed")
+mark("MPVConnection.connect")
+check(connection.alive(), "MPVConnection.alive returned false")
+mark("MPVConnection.alive")
+rawRequest = "${json.stringify({command: [\"get_property\", \"pause\"], request_id: 987654})}\n"
+check(connection.send(rawRequest) == #rawRequest, "MPVConnection.send wrote a partial request")
+mark("MPVConnection.send")
+waitFor(player, fn() { connection.pollRead(100) }, "MPVConnection.pollRead did not observe a response")
+mark("MPVConnection.pollRead")
+rawResponse = connection.recv(8192)
+mark("MPVConnection.recv")
+check(rawResponse.has("987654"), "MPVConnection.recv returned the wrong response")
+check(connection.reconnect(), "MPVConnection.reconnect failed")
+mark("MPVConnection.reconnect")
+connection.close()
+mark("MPVConnection.close")
+check(!connection.alive(), "MPVConnection.close left the connection alive")
+
+// Receiver shutdown and close use a separate client so the main test stays live.
+other = mp.MPV(socketPath)
+waitFor(player, fn() { other.isConnected() }, "second MPV client did not connect")
+other.stopReceiver()
+mark("stopReceiver")
+other.close()
+mark("close")
+check(!other.isConnected(), "close left the client connected")
+
+// quit must terminate only the child mpv created by this test.
+quitRequest = player.quit()
+mark("quit")
+check(quitRequest != null, "quit request was not sent")
+quitResult = process.wait(mpvProcess)
+check(quitResult == 0, "mpv quit exited with ${quitResult}; see ${mpvLog}")
+
+required = [
+    "EventBus.on", "EventBus.emit", "EventBus.clear",
+    "MPVConnection.connect", "MPVConnection.reconnect", "MPVConnection.alive",
+    "MPVConnection.send", "MPVConnection.recv", "MPVConnection.pollRead", "MPVConnection.close",
+    "connect", "reconnect", "ensureConnection", "isConnected", "alive", "requestId",
+    "send", "cmd", "sendRaw", "startReceiver", "stopReceiver", "poll", "handleEvent",
+    "getCached", "getProperty", "setProperty", "observeDefaults", "observe",
+    "observeProperty", "on", "emit", "clear", "onPause", "onSeek", "onFileLoaded",
+    "bindProgress", "playPause", "play", "stop", "quit", "loadfile", "append",
+    "next", "previous", "seek", "seekForward", "seekBackward", "seekAbsolute",
+    "seekPercent", "volumeUp", "volumeDown", "setVolume", "volume", "toggleMute",
+    "speedUp", "slowDown", "setSpeed", "resetSpeed", "addSpeed", "cycle",
+    "toggleFullscreen", "toggleOntop", "nextSubtitle", "prevSubtitle", "toggleSubs",
+    "subDelay", "addSubDelay", "subDelayForward", "subDelayBackward", "subScaleUp",
+    "subScaleDown", "addSubScale", "subSeek", "subSeekPrev", "subSeekNext",
+    "subSeekCurrent", "toggleSecondarySubs", "copySubtitle", "nextAudio", "prevAudio",
+    "audioDelayUp", "audioDelayDown", "zoomIn", "zoomOut", "resetZoom", "panX",
+    "panY", "resetPan", "playlistNext", "playlistPrev", "playlistClear",
+    "playlistRemove", "playlistMove", "nextChapter", "prevChapter", "setChapter",
+    "screenshot", "scriptMessage", "ipcSet", "ipcReset", "isPlaying", "close"
+]
+for name in required {
+    check(tested.has(name), "method was not exercised: ${name}")
 }
-
-
-// =============================
-// TEST 2: transport reconnect logic (simplified - uses FakeSocket)
-// =============================
-fn test_reconnect_logic() {
-    // Use our mock socket for deterministic behavior
-    s = FakeSocket()
-    s.close()
-    
-    // The FakeSocket.isAlive() should return false after close()
-    ok = s.isAlive()
-    assert(ok == false, "mock socket should be dead after close")
-}
-
-
-// =============================
-// TEST 3: MPV wrapper basic commands
-// =============================
-fn test_mpv_commands() {
-    m = mpv.MPV("/tmp/mpvtest")
-
-    r1 = m.playPause()
-    r2 = m.seek(10)
-    r3 = m.volume(50)
-
-    assert(r1 != null || r1 == null, "playPause should not crash")
-    assert(r2 != null || r2 == null, "seek should not crash")
-    assert(r3 != null || r3 == null, "volume should not crash")
-}
-
-
-// =============================
-// TEST 4: event bus wiring
-// =============================
-fn test_event_bus() {
-    m = mpv.MPV("/tmp/mpvtest")
-
-    fired = false
-
-    m.on("pause", fn(e) {
-        fired = true
-    })
-
-    m.emit("pause", {})
-
-    assert(fired == true, "event not fired")
-}
-
-
-// =============================
-// TEST 5: reactive graph basic
-// =============================
-fn test_reactive_graph() {
-    // SKIPPED: reactive graph not yet implemented in MPV class
-    assert(true, "reactive graph test skipped - feature not implemented")
-}
-
-
-// =============================
-// TEST 6: sync between instances
-// =============================
-fn test_sync() {
-    a = mpv.MPV("/tmp/mpvtest")
-    b = mpv.MPV("/tmp/mpvtest2")
-
-    a.syncWith(b)
-
-    a.bus.emit("seek", 20)
-
-    // not strict (since mock), just ensure no crash
-    assert(true, "sync did not crash")
-}
-
-
-// =============================
-// RUN ALL TESTS
-// =============================
-fn main() {
-    print("== MPV MODULE TESTS ==")
-
-    test_cmd_encoding()
-    test_reconnect_logic()
-    test_mpv_commands()
-    test_event_bus()
-    test_reactive_graph()
-    test_sync()
-
-    print("== DONE ==")
-}
-
-main()
+print("PASS: ${required.len()} public methods exercised against real mpv")
+exit(0)

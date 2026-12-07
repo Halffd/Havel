@@ -1526,10 +1526,19 @@ void VM::registerDefaultHostFunctions() {
 
   // eval(code_string) - Parse and execute Havel code at runtime
   // Returns the result of the last expression
-  registerHostFunction("eval", 1, [this](const std::vector<Value> &args) {
-    if (args.empty())
-      return Value::makeNull();
-    std::string code = toString(args[0]);
+  //
+  // app.eval(code_string) - the same evaluation under the app namespace.
+  //
+  // A module can define its own `fn eval(code)`, and that local definition
+  // shadows the global host function for every call inside the module
+  // (verified: a module-local eval captured the call instead of the host
+  // function). A stdlib wrapper around the global `eval` would therefore be
+  // unreachable from inside the app module itself. Registering app.eval as
+  // its own host function - not a module-local fn - keeps it callable from
+  // anywhere, and gives the port a namespaced entry point that no module
+  // can shadow.
+  auto evalCode = [this](const Value &rawCode) -> Value {
+    std::string code = toString(rawCode);
     if (code.empty())
       return Value::makeNull();
 
@@ -1546,10 +1555,23 @@ void VM::registerDefaultHostFunctions() {
     // lists gets no pin, so the raw pointer dangles the moment eval
     // returns and calling the closure re-dispatches into freed memory.
     // Storing it as a persistent chunk gives the pin something to find.
+    //
+    // The compile MUST see the live VM. Without vm_override the semantic
+    // analyzer's knownGlobals holds only the static stdlib names, so the
+    // caller's own top-level functions were reported as unresolved
+    // identifiers ("Unresolved identifier 'scriptLevelFn'") even though the
+    // runtime resolves them - eval could not call the very functions it
+    // exists to run. With vm_override set, the analyzer sees every global
+    // name a script-level read can reach.
     std::shared_ptr<havel::compiler::BytecodeChunk> chunk;
     {
-      auto compiled =
-          ModuleCompilerHook::instance().compileSource(code, SourceCompileMode::FullPipeline);
+      havel::compiler::PipelineOptions evalOptions;
+      evalOptions.compile_unit_name = "<eval>";
+      evalOptions.debugBytecode = false;
+      evalOptions.strictSemantics = true;
+      evalOptions.vm_override = this;
+      auto compiled = ModuleCompilerHook::instance().compileSource(
+          code, SourceCompileMode::FullPipeline, &evalOptions);
       if (compiled.status != SourceCompileStatus::Ok || !compiled.chunk)
         COMPILER_THROW(std::string("eval(): ") +
                        (compiled.error.empty() ? "compilation failed" : compiled.error));
@@ -1590,6 +1612,36 @@ void VM::registerDefaultHostFunctions() {
     auto saved_globals_stack = globals_stack_;
     auto saved_globals_identity = globals_identity_;
     auto saved_globals = globals;
+
+    // A function stored in globals is a bare FunctionObjId - a function-table
+    // INDEX with no chunk attached. The index only means something in the
+    // chunk that compiled it. The eval chunk is a DIFFERENT chunk with its
+    // own function table, so when the evaluated code loads the caller's
+    // function by name and calls it, the index resolves against the eval
+    // chunk and lands on the wrong function (its own __main__ at index 0).
+    // The call then died with "Argument count mismatch for tail call to
+    // function index 0 (expected at most 0, got 1)".
+    //
+    // Rewriting each such function into a CLOSURE fixes it at the source: a
+    // closure carries its owning chunk, so both the ordinary CALL and the
+    // TAIL_CALL resolve it correctly. The rewrite is applied to the ambient
+    // map the eval will read; the ORIGINAL values are restored afterwards,
+    // so the caller's globals keep their own representation.
+    //
+    // pinCallableAsClosure is the canonical helper for this: it resolves
+    // the owning chunk (current_chunk first - which is still the CALLER's
+    // chunk here, because the eval chunk is not installed yet - then
+    // main, persistent and module chunks) and pins the chunk alive. The
+    // ownership cannot be tested by matching the index against the eval
+    // chunk: both chunks have a function at index 0, so such a test says
+    // "the eval chunk owns it" and skips the pinning - the bug this fixes.
+    for (auto &[name, value] : globals) {
+      if (!value.isFunctionObjId())
+        continue;
+      Value pinned = pinCallableAsClosure(value);
+      if (pinned.isClosureId())
+        value = pinned;
+    }
 
     Value ret;
     try {
@@ -1687,6 +1739,21 @@ void VM::registerDefaultHostFunctions() {
     }
     globals = std::move(saved_globals);
     return ret;
+  };
+
+  // eval(code_string) - Parse and execute Havel code at runtime
+  // Returns the result of the last expression
+  registerHostFunction("eval", 1, [evalCode](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeNull();
+    return evalCode(args[0]);
+  });
+
+  // app.eval(code_string) - the same evaluation, under the app namespace.
+  registerHostFunction("app.eval", 1, [evalCode](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeNull();
+    return evalCode(args[0]);
   });
 
   // apply(fn, args_array) - Call function with arguments from array

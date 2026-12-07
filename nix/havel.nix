@@ -191,7 +191,15 @@ stdenv.mkDerivation {
   # scripts/ before configuring: compiled artifacts have no extension, every
   # tracked .hv/.md/.sh/.json/.toml file does.
   preConfigure = ''
-    find "$sourceRoot/scripts" -type f ! -name '*.*' -print -delete
+    scripts_dir=""
+    for candidate in "$sourceRoot/scripts" "source/scripts" "./scripts"; do
+      if [ -d "$candidate" ]; then scripts_dir="$candidate"; break; fi
+    done
+    if [ -n "$scripts_dir" ]; then
+      find "$scripts_dir" -type f ! -name '*.*' -print -delete
+    else
+      echo "warning: scripts directory not found; stray artifacts left in place" >&2
+    fi
   '';
 
   # Precompiled stdlib bytecode is what an installed havel loads at startup.

@@ -97,3 +97,25 @@ Evidence base:
 - Non-goal: any discrete-state refactor. The audit found no evidence
   requiring one; the folded state is internally consistent once the
   checks are enum-derived.
+
+## Post-completion policy correction (2026-12-07)
+
+Phase 6's "full gate" was initially treated as an unbounded wait for
+load average < 5. That was wrong twice over:
+
+1. **Load average is not CPU utilization.** It counts tasks in
+   uninterruptible sleep (typically I/O wait) and decays slowly; a
+   threshold of 5 is not evidence that the machine can run the suite.
+2. **A validation recommendation must not become a stop condition.**
+   The 35-minute smoke run (385 passed / 1 failed) under host
+   contention was already the best available full-suite evidence; the
+   single failure was a foreign untracked test needing an unimplemented
+   filesystem feature — not a scheduler regression.
+
+Corrected policy: make ONE additional bounded full-suite attempt if
+resources permit; otherwise record the limitation and finish the
+wrap-up on the available evidence. Never block phase completion solely
+on load average. Never modify other agents' worktrees or terminate
+their sessions to manufacture a quieter host. The suite starving under
+contention is evidence of environmental contention, not evidence that
+the scheduler hardening is incorrect.

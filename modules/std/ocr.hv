@@ -52,6 +52,11 @@ _memcpy = ffi.sym(_c, "memcpy")
 
 _OEM_LSTM_ONLY = 1
 _OEM_DEFAULT = 3
+// Retained raw result of the last recognize call. The clearImage/clear steps in
+// recognize() erase the tess iterator, so confidence()/words() called after it
+// would return the defaults; consumers read these before the API is cleared.
+_last_confidence = -1
+_last_words = []
 _PSM_AUTO = 3
 _PSM_SINGLE_BLOCK = 6
 _PSM_SINGLE_LINE = 7
@@ -86,8 +91,16 @@ fn close(api) {
   null
 }
 
+fn lastConfidence() {
+  _last_confidence
+}
+
+fn lastWords() {
+  _last_words
+}
+
 fn recognizeFile(api, path) {
-  if api == null || api == 0 { return "" }
+  if api == null || path == null { return "" }
   _path_cs = ffi.cstring(path)
   _pix = ffi.call(_pixRead, "pointer", ["pointer"], _path_cs)
   ffi.free(_path_cs)
@@ -120,6 +133,9 @@ fn recognize(api, width, height, pixels, bpp, bpl) {
     _text = ffi.string(_text_ptr)
     ffi.call(_TessDeleteText, "void", ["pointer"], _text_ptr)
   }
+  // Capture the live result before clear() erases the iterator.
+  _last_confidence = confidence(api)
+  _last_words = words(api)
   ffi.call(_TessBaseAPIClear, "void", ["pointer"], api)
   _text
 }

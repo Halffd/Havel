@@ -1443,14 +1443,67 @@ If the evidence does not establish completion, continue investigating or report 
 
 ## Build and command execution policy
 
-* Run builds, tests, and other long-running commands in the foreground whenever possible.
-* Never background a build using `&`, `nohup`, `setsid`, or similar mechanisms unless explicitly requested.
-* Never start duplicate builds while an earlier build is still running.
-* Do not repeatedly poll commands using `sleep` loops. Prefer waiting for the original command to return its exit status.
-* Do not use repeated sleep-and-grep cycles to monitor build progress.
-* For commands that exceed the available foreground timeout, use a persistent terminal or a supported wait mechanism rather than launching another build.
-* Report the actual exit status and relevant final output. Do not claim success merely because an executable exists.
-* Preserve existing build processes and artifacts unless explicitly instructed to terminate or clean them.
+### Persistent execution
+
+Do not treat tool-call completion as process completion.
+
+For builds, full test suites, sanitizer runs, Docker builds, package
+operations, large downloads, and other potentially long-running
+commands, use a persistent background execution facility. A background
+job must have:
+
+- a unique job ID;
+- captured stdout and stderr;
+- a queryable running/completed state;
+- a recorded exit status;
+- a recorded execution duration.
+
+Job lifecycle:
+
+1. Start the operation exactly once.
+2. Record its job ID.
+3. Poll the existing job rather than launching another copy.
+4. Retrieve relevant output while it runs.
+5. Wait for an actual terminal status before reporting completion.
+
+Do not interpret a polling timeout as process failure. Do not restart
+a job merely because a polling operation returned before the process
+completed. Do not kill a running job solely because it is taking
+longer than expected.
+
+### Foreground execution
+
+Use foreground execution for short, predictable commands and
+interactive operations. Use background execution for operations with
+unpredictable or potentially long execution times. Do not apply a
+universal execution-time threshold without considering the command's
+purpose and expected behavior — a running job is not a failed job.
+
+### Duplicate execution prevention
+
+Before starting an expensive operation, check whether an equivalent
+job is already running (`./build.sh locks`, `./build.sh jobs`). Never
+launch duplicate builds or test suites as a response to a missing or
+delayed tool response. Preserve job IDs and execution records across
+context compaction and agent handoffs. Do not use repeated
+sleep-and-grep cycles to monitor progress; poll the job record or
+wait for the terminal status.
+
+### Verification
+
+A background job is not verified merely because it started.
+A successful verification requires:
+
+- the original command to have completed;
+- its actual exit status to be available;
+- required output or test results to be captured;
+- all mandatory verification gates to have been satisfied.
+
+Report the actual exit status and relevant final output. Do not claim
+success merely because an executable exists. If the execution facility
+becomes unavailable, report the operation as BLOCKED or INCONCLUSIVE —
+never as passed.
+
 * Do not use sudo to work around permission errors in shared directories.
   A permission error in /host is itself a finding — report it, do not route
   around it. (Observed: a session built a shared build dir as root via

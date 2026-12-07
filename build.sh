@@ -80,11 +80,19 @@ die()  { err "$1"; exit 1; }
 
 # ---------------------------------------------------------------------------
 # timing database: one JSON object per line, appended per run
+# Machine-readable verification record: command, exit status, duration,
+# commit, and the stdout log path — so a verification gate (or a reviewer)
+# can check what actually ran without trusting an agent's self-report.
+# Optional args: $6 commit (default: HEAD of the workspace tree),
+# $7 log path (default: the run's logf when the caller has one).
 # ---------------------------------------------------------------------------
-record_time() { # workspace mode command seconds rc
+record_time() { # workspace mode command seconds rc [commit] [log]
   local ws="$1" mode="$2" cmd="$3" secs="$4" rc="$5"
-  printf '{"ts":"%s","workspace":"%s","mode":"%s","command":"%s","seconds":%s,"rc":%s}\n' \
+  local commit="${6:-$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)}"
+  local log="${7:-}"
+  printf '{"ts":"%s","workspace":"%s","mode":"%s","command":"%s","seconds":%s,"rc":%s,"commit":"%s","log":"%s"}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ws" "$mode" "$cmd" "$secs" "$rc" \
+    "$commit" "$log" \
     >> "$TIMES_DB" 2>/dev/null
 }
 
@@ -853,7 +861,8 @@ do_build() {
   t0=$(date +%s)
   ws_build "$SCRIPT_DIR" "$m" "$threads"; local rc=$?
   t1=$(date +%s)
-  record_time "$(ws_name "$SCRIPT_DIR")" "$m" build $((t1 - t0)) $rc
+  record_time "$(ws_name "$SCRIPT_DIR")" "$m" build $((t1 - t0)) $rc "" \
+    "$LOG_DIR/build-$(ws_name "$SCRIPT_DIR")-$(cut -d, -f10 <<<"${BUILD_CONFIGS[$m]}").log"
   return $rc
 }
 do_rebuild() {
@@ -868,7 +877,8 @@ do_test() {
   t0=$(date +%s)
   ws_test "$SCRIPT_DIR" "$m" "$OPT_TEST_KIND"; rc=$?
   t1=$(date +%s)
-  record_time "$(ws_name "$SCRIPT_DIR")" "$m" "test:$OPT_TEST_KIND" $((t1 - t0)) $rc
+  record_time "$(ws_name "$SCRIPT_DIR")" "$m" "test:$OPT_TEST_KIND" $((t1 - t0)) $rc "" \
+    "$LOG_DIR/test-$(ws_name "$SCRIPT_DIR")-$(cut -d, -f10 <<<"${BUILD_CONFIGS[$m]}")-$OPT_TEST_KIND.log"
   return $rc
 }
 do_run() {

@@ -183,6 +183,17 @@ stdenv.mkDerivation {
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN/../lib"
   ];
 
+  # The repository accidentally tracks compiled artifacts under scripts/
+  # (scripts/tests/io/padctl, scripts/tests/main/test_ranges). autoPatchelfHook
+  # scans every ELF under $out, and those binaries link opencv/LLVM versions
+  # that are not part of this pin, which fails the whole derivation on files
+  # that have nothing to do with havel. Drop any extension-less file in
+  # scripts/ before configuring: compiled artifacts have no extension, every
+  # tracked .hv/.md/.sh/.json/.toml file does.
+  preConfigure = ''
+    find "$sourceRoot/scripts" -type f ! -name '*.*' -print -delete
+  '';
+
   # Precompiled stdlib bytecode is what an installed havel loads at startup.
   # HAVEL_HEADLESS=1 keeps the compiler from trying to open a display while
   # running inside the Nix build sandbox, and LD_LIBRARY_PATH points at this

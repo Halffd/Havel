@@ -270,6 +270,8 @@ class Backend {
   // `return null` inside a constructor initializer does not make `Backend.new()`
   // return nil, it only exits the initializer early.
   fn load(toolkitName) {
+    @shim.loadShim()
+    @shim.resolveShimSyms()
     if @shim.handle == null {
       print("ui._backend: shim not loaded: " + ffi.lastError())
       return false

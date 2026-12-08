@@ -104,18 +104,21 @@ fn resize(img, nw, nh) {
   _pixels = ffi.allocBytes(_size)
   _x_ratio = img.width / nw
   _y_ratio = img.height / nh
+  // Same word-wise access as grayscale: one get_u32 + one set_u32 per
+  // destination pixel instead of 8 byte-level calls.
   for _dy in range(0, nh) {
     _sy = int(_dy * _y_ratio)
     if _sy >= img.height { _sy = img.height - 1 }
-    for _dx in range(0, nw) {
+    _row_src = _sy * img.width
+    _row_dst = _dy * nw
+    _dx = 0
+    while _dx < nw {
       _sx = int(_dx * _x_ratio)
       if _sx >= img.width { _sx = img.width - 1 }
-      _src = _p8(img.pixels, (_sy * img.width + _sx) * 4)
-      _dst = _p8(_pixels, (_dy * nw + _dx) * 4)
-      ffi.set_u8(_dst, ffi.get_u8(_src))
-      ffi.set_u8(_p8(_dst, 1), ffi.get_u8(_p8(_src, 1)))
-      ffi.set_u8(_p8(_dst, 2), ffi.get_u8(_p8(_src, 2)))
-      ffi.set_u8(_p8(_dst, 3), ffi.get_u8(_p8(_src, 3)))
+      _src = _p8(img.pixels, (_row_src + _sx) * 4)
+      _dst = _p8(_pixels, (_row_dst + _dx) * 4)
+      ffi.set_u32(_dst, ffi.get_u32(_src))
+      _dx = _dx + 1
     }
   }
   ({width: nw, height: nh, pixels: _pixels, format: "rgba8"})
@@ -261,20 +264,24 @@ fn contrast(img, factor) {
   if img == null { return null }
   _size = img.width * img.height * 4
   _pixels = ffi.allocBytes(_size)
-  for _i in range(0, img.width * img.height) {
-    _s = _p8(img.pixels, _i * 4)
-    _d = _p8(_pixels, _i * 4)
-    _r = (ffi.get_u8(_s) - 128) * factor + 128
-    _g = (ffi.get_u8(_p8(_s, 1)) - 128) * factor + 128
-    _b = (ffi.get_u8(_p8(_s, 2)) - 128) * factor + 128
-    _a = ffi.get_u8(_p8(_s, 3))
+  _count = img.width * img.height
+  _i = 0
+  while _i < _count {
+    _off = _i * 4
+    _word = ffi.get_u32(_p8(img.pixels, _off))
+    _r0 = _word & 255
+    _g0 = _word >> 8 & 255
+    _b0 = _word >> 16 & 255
+    _a = _word >> 24 & 255
+    _r = (_r0 - 128) * factor + 128
+    _g = (_g0 - 128) * factor + 128
+    _b = (_b0 - 128) * factor + 128
     if _r < 0 { _r = 0 } else if _r > 255 { _r = 255 }
     if _g < 0 { _g = 0 } else if _g > 255 { _g = 255 }
     if _b < 0 { _b = 0 } else if _b > 255 { _b = 255 }
-    ffi.set_u8(_d, int(_r))
-    ffi.set_u8(_p8(_d, 1), int(_g))
-    ffi.set_u8(_p8(_d, 2), int(_b))
-    ffi.set_u8(_p8(_d, 3), _a)
+    _out = int(_r) + (int(_g) << 8) + (int(_b) << 16) + (_a << 24)
+    ffi.set_u32(_p8(_pixels, _off), _out)
+    _i = _i + 1
   }
   ({width: img.width, height: img.height, pixels: _pixels, format: "rgba8"})
 }

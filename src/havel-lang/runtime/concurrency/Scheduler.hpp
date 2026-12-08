@@ -681,6 +681,17 @@ void setCurrent(Goroutine* g) { current_.store(g, std::memory_order_release); }
     // which park forever by design and must not keep a finished
     // script's scheduler loop spinning.
     size_t suspendedAwaitingResume() const;
+    // True only when a genuine lost-wakeup shape exists among suspended
+    // goroutines: a non-persistent sleeper whose deadline is already past
+    // (wakeSleepingGoroutines should have fired), or a non-persistent
+    // Suspended goroutine with NO wait target at all (type NONE + reason
+    // None - the lost-FFI-resume shape: parked with nothing that will
+    // ever wake it). Persistent hotkey goroutines parked in HotkeyWait
+    // are by design and never count. This is the predicate the
+    // STALL diagnostics gate on, so a fully-idle hotkey daemon (every
+    // goroutine Suspended+HotkeyWait) stays quiet instead of logging a
+    // false stall every second.
+    bool hasStallIndicator() const;
 
     // Find a persistent goroutine by its hotkey alias
     // Returns nullptr if not found

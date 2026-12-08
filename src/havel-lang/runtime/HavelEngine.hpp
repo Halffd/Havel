@@ -1787,7 +1787,12 @@ private:
         if (std::getenv("HAVEL_TRACE_SCHED_STALL")) {
           static time_t s_last_stall_log = 0;
           time_t now_sec = ::time(nullptr);
-          if (now_sec != s_last_stall_log) {
+          // Gate on a genuine lost-wakeup shape (hasStallIndicator), not
+          // on pickNext-null alone: a fully-idle hotkey daemon parks every
+          // persistent goroutine in Suspended+HotkeyWait by design, and
+          // dumping that 200+ times a second trained everyone to ignore
+          // the signal the diagnostic exists to catch.
+          if (now_sec != s_last_stall_log && sched->hasStallIndicator()) {
             s_last_stall_log = now_sec;
             sched->dumpGoroutineStates("HavelEngine-pickNext-null stall");
           }

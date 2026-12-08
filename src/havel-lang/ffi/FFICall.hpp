@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #endif
 #include "core/Value.hpp"
+#include "../common/Export.hpp"
 
 #ifdef HAVE_LIBFFI
 #include <ffi.h>
@@ -90,23 +91,26 @@ public:
     };
 
 private:
-	static std::unordered_map<void*, std::string> libraries_;
-	// path -> handle, so repeated requests for one library do not re-dlopen
-	// and re-log. Every ffi call site re-resolves its libraries, and a config
-	// importing ffi plus a dozen host modules asked for libX11.so.6 ten times
-	// in a single startup.
-	static std::unordered_map<std::string, void*> path_cache_;
-	static std::mutex library_mutex_;
-	static thread_local int last_errno_;
-	static std::mutex callback_mutex_;
-    static std::unordered_map<void*, std::unique_ptr<CallbackData>> callbacks_;
-    static std::mutex cif_mutex_;
+  // Each shared object owns its cache lifetime. Default-visible definitions
+  // interpose across the executable, libhavel_ffi_types, and havel_mod_ffi,
+  // registering the same map storage for destruction more than once.
+  static std::unordered_map<void*, std::string> libraries_ HAVEL_HIDDEN;
+  // path -> handle, so repeated requests for one library do not re-dlopen
+  // and re-log. Every ffi call site re-resolves its libraries, and a config
+  // importing ffi plus a dozen host modules asked for libX11.so.6 ten times
+  // in a single startup.
+  static std::unordered_map<std::string, void*> path_cache_ HAVEL_HIDDEN;
+  static std::mutex library_mutex_ HAVEL_HIDDEN;
+  static thread_local int last_errno_ HAVEL_HIDDEN;
+  static std::mutex callback_mutex_ HAVEL_HIDDEN;
+  static std::unordered_map<void*, std::unique_ptr<CallbackData>> callbacks_ HAVEL_HIDDEN;
+  static std::mutex cif_mutex_ HAVEL_HIDDEN;
 #ifdef HAVE_LIBFFI
   struct CifEntry {
     std::shared_ptr<ffi_cif> cif;
     std::shared_ptr<ffi_type*[]> arg_types;
   };
-  static std::unordered_map<CifKey, CifEntry, CifKeyHash> cif_cache_;
+  static std::unordered_map<CifKey, CifEntry, CifKeyHash> cif_cache_ HAVEL_HIDDEN;
 #endif
 
     static CifKey make_cif_key(void* fn_ptr,

@@ -6,8 +6,6 @@
 #include <cstring>
 #include <limits>
 
-#ifdef HAVE_LIBFFI
-
 namespace havel::ffi {
 
 namespace {
@@ -113,6 +111,15 @@ void FFIMemory::free(void* ptr) {
 }
 
 void* FFIMemory::cast(void* ptr, std::shared_ptr<FFIType> new_type) {
+    if (!ptr || !new_type) return nullptr;
+    auto &reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto it = reg.entries.find(ptr);
+    if (it == reg.entries.end()) return nullptr;
+    if (it->second.freed || FFITypeRegistry::size_of(new_type) > it->second.size) {
+        return nullptr;
+    }
+    it->second.type = std::move(new_type);
     return ptr;
 }
 
@@ -308,5 +315,3 @@ size_t FFIMemory::total_used() {
 }
 
 } // namespace havel::ffi
-
-#endif // HAVE_LIBFFI

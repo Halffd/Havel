@@ -2305,18 +2305,9 @@ enable_testing()
 # (it deliberately does not link Qt) and embedding-qt-invariant fails in
 # ctest. See scripts/ci/embedding-qt-audit.sh.
 add_executable(embedding_minimal tests/embedding/minimal_embed.cpp)
-# havel_core sits in the documented havel_core <-> havel_runtime symbol
-# cycle with the havel_runtime/havel_compiler archives (the same archives
-# havel_lang expands to). Without the group the single-pass archive scan
-# drops members pulled late (EventBridge/FileWatcher -> EventRuntime,
-# ExecutionEngine -> HotkeyActionWrapper) and the link fails with undefined
-# references. Link the concrete archives inside the group exactly like
-# havel-lsp does; havel_lang must not be wrapped because CMake expands an
-# INTERFACE library's transitive archives outside the group markers.
-target_link_libraries(embedding_minimal PRIVATE
-
-    ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
-)
+# Link exactly the public embedding target. This proves consumers do not need
+# to know the concrete archives or repeat the core<->runtime rescan group.
+target_link_libraries(embedding_minimal PRIVATE havel_lang)
 target_include_directories(embedding_minimal PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
@@ -2744,16 +2735,10 @@ $<$<BOOL:${READLINE_LIB}>:HAVE_READLINE>
 #   havel_compiler  the SDK. Lexer-driven frontend, parser, AST, semantic
 #                   passes, bytecode compilation, JIT backends, incremental
 #                   driver and developer tools.
-#   havel_lang      compatibility umbrella (INTERFACE) left in place for the
-#                   LSP/embedded/AOT paths that link a single language
-#                   archive. Executable consumers that group havel_core
-#                   together with the language archives list
-#                   havel_runtime havel_compiler directly: CMake appends an
-#                   interface library's expansion *after* a literal
-#                   ${HAVEL_LINK_GROUP_END}, so `havel_lang` inside a group left
-#                   runtime/compiler outside it and the core<->language
-#                   symbol cycle (EventListener -> ExecutionEngine and back)
-#                   failed to resolve at link time.
+#   havel_lang      the self-contained embedding target. Its interface carries
+#                   runtime + compiler + core in a consumer-side rescan group,
+#                   so a consumer can link this target without reproducing the
+#                   archives or their cyclic dependency order.
 #
 # The partition below is derived from the real source list, so a new file
 # cannot silently fall out of the build: anything that matches no runtime
@@ -2844,7 +2829,16 @@ if(ENABLE_HAVEL_LANG)
     target_link_libraries(havel_compiler PUBLIC havel_runtime)
 
     add_library(havel_lang INTERFACE)
-    target_link_libraries(havel_lang INTERFACE havel_runtime havel_compiler)
+    # Keep the complete embedding surface in one rescan group at the FINAL
+    # consumer's link step. Expanding plain interface libraries inside a
+    # literal --start-group leaves havel_core outside it and drops the
+    # core<->runtime cycle for embedders that link only havel_lang.
+    if(WINDOWS)
+        target_link_libraries(havel_lang INTERFACE havel_runtime havel_compiler havel_core)
+    else()
+        target_link_libraries(havel_lang INTERFACE
+            "$<LINK_GROUP:RESCAN,havel_runtime,havel_compiler,havel_core>")
+    endif()
 
     # -----------------------------------------------------------------------
     # havel_lang_core is the lean AOT "core profile" variant: the same sources

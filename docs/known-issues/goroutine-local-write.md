@@ -122,6 +122,14 @@ Per the "Shared hot paths" rule in AGENTS.md: changes to `doCall`,
 `callFunction`, the `CLOSURE` opcode, or the fiber locals/upvalue
 machinery must be claimed here before landing. Current claims:
 
+- **embed-coroutine-resume** (2026-12-07, /host/havel): external C-API
+  coroutine resumes enter `VM::doCall` with zero active frames. Guard caller
+  IP saves/restores in `VM.cpp`, `VMConcurrency.cpp`, and `VMDispatch.cpp`;
+  no changes to closure
+  capture, fiber locals/upvalues, scheduling, pin lifetimes, or tiering.
+  Gates: `embedding_minimal` plus smoke and jit-parity because `doCall` is
+  touched.
+
 - **goroutine-local-write-fix** (this session): implementing fix option 1
   as *close-at-capture boxing*. `CLOSURE`'s first capture of an absolute
   slot moves the slot's value into the cell and marks it closed (the cell

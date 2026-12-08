@@ -1425,7 +1425,9 @@ op_YIELD:
           locals = caller.locals;
           current_coroutine_id_ = caller.coroutine_id;
 
-          frame_arena_[frame_count_ - 1].ip = caller.ip;
+          if (frame_count_ > 0) {
+            frame_arena_[frame_count_ - 1].ip = caller.ip;
+          }
 
           stack.clear();
           for (auto it = caller.stack.begin(); it != caller.stack.end(); ++it) {

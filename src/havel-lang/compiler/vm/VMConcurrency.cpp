@@ -240,7 +240,9 @@ if (co) {
                         locals = caller.locals;
                         current_coroutine_id_ = caller.coroutine_id;
 
-                        currentFrame().ip = caller.ip;
+                        if (frame_count_ > 0) {
+                            currentFrame().ip = caller.ip;
+                        }
 
                         stack.clear();
                         for (auto it = caller.stack.begin(); it != caller.stack.end(); ++it) {
@@ -725,7 +727,9 @@ case OpCode::FIBER_SLEEP: {
           locals = caller.locals;
           immutable_locals_.clear();
           current_coroutine_id_ = caller.coroutine_id;
-         currentFrame().ip = caller.ip;
+          if (frame_count_ > 0) {
+            currentFrame().ip = caller.ip;
+          }
           co->caller_stack.pop_back();
       }
 

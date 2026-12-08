@@ -19,6 +19,7 @@
 
 #include "host/audio/AudioService.hpp"
 #include "core/automation/PixelAutomation.hpp"
+#include "host/automation/IPixelAutomation.hpp"
 
 namespace havel::plugin_anchors {
 
@@ -35,6 +36,12 @@ namespace havel::plugin_anchors {
 // PixelAutomation.cpp.o: the pixel module plugin resolves Color::fromHex.
 [[gnu::used]] Color (*const kColorAnchors[])(const std::string &) = {
     &Color::fromHex,
+};
+
+// IPixelAutomation.cpp.o: PixelModule's host-facing wrapper is a distinct
+// type from the core havel::Color anchored above.
+[[gnu::used]] host::Color (*const kHostColorAnchors[])(const std::string &) = {
+    &host::Color::fromHex,
 };
 
 } // namespace havel::plugin_anchors

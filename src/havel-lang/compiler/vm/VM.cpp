@@ -3257,7 +3257,8 @@ void VM::doCall(Value callee_value, std::vector<Value> args) {
       if (stashed_return_ip_ >= 0) {
         cf.ip = static_cast<uint32_t>(stashed_return_ip_);
       } else {
-        cf.ip = currentFrame().ip + 1;
+        // C-API coroutine resumes have no interpreter caller frame.
+        cf.ip = frame_count_ > 0 ? currentFrame().ip + 1 : 0;
       }
       cf.locals = locals;
       {
@@ -5155,7 +5156,9 @@ void VM::doReturn() {
         immutable_locals_.clear();
         current_coroutine_id_ = caller.coroutine_id;
 
-        currentFrame().ip = caller.ip;
+        if (frame_count_ > 0) {
+          currentFrame().ip = caller.ip;
+        }
 
         stack.clear();
         for (auto it = caller.stack.begin(); it != caller.stack.end(); ++it) {

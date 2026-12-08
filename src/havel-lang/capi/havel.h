@@ -57,6 +57,8 @@ const char *havel_lasterror(HavelState *H);
 
 HavelState *havel_newstate(void);
 void havel_close(HavelState *H);
+// Threads have independent C-API stacks and share their parent's VM, globals,
+// heap, and compiled chunks. The parent must outlive its threads.
 HavelState *havel_newthread(HavelState *H);
 
 void *havel_getuserdata(HavelState *H);
@@ -105,6 +107,8 @@ void havel_getfield(HavelState *H, int idx, const char *key);
 void havel_setfield(HavelState *H, int idx, const char *key);
 void havel_getindex(HavelState *H, int idx, int i);
 void havel_setindex(HavelState *H, int idx, int i);
+// Push the next key and value and return 1, or return 0 at exhaustion.
+// Iterating the same stack slot again after exhaustion starts a new pass.
 int havel_iternext(HavelState *H, int idx);
 
 void havel_arrayappend(HavelState *H, int idx);
@@ -134,6 +138,9 @@ int havel_pin_callable(HavelState *H, int idx);
 
 int havel_pcall(HavelState *H, int nargs, int nresults, int msgh);
 
+// The first resume consumes a callable and nargs arguments from the thread
+// stack. Later resumes consume nargs send values. Each yielded/final result is
+// pushed onto the main state's stack; HAVEL_YIELD means more work remains.
 int havel_resume(HavelState *H, HavelState *thread, int nargs);
 int havel_yield(HavelState *H, int nresults);
 int havel_status(HavelState *H, HavelState *thread);

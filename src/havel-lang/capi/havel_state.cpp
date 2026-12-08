@@ -3,12 +3,10 @@
 #include "../compiler/vm/ModuleCompilerHook.hpp"
 #include "../compiler/vm/VM.hpp"
 #include "core/Value.hpp"
-#ifdef HAVE_LIBFFI
 #include "../ffi/FFITypes.hpp"
 #include "../ffi/FFIMemory.hpp"
 #include "../ffi/FFIAccessors.hpp"
 #include "../ffi/FFICall.hpp"
-#endif
 #include <cstring>
 #include <cstdio>
 #include <cstdarg>
@@ -20,8 +18,17 @@
 
 enum class CoroutineState { DEAD, RUNNING, SUSPENDED, ERROR };
 
+struct CApiIteration {
+    havel::core::Value iterable = havel::core::Value::makeNull();
+    uint32_t iterator_id = 0;
+    uint64_t root_id = 0;
+    size_t sidecar_index = 0;
+    std::vector<std::string> object_keys;
+    bool heap_iterator = false;
+};
+
 struct HavelState {
-    std::unique_ptr<havel::compiler::VM> vm;
+    std::shared_ptr<havel::compiler::VM> vm;
     std::vector<havel::core::Value> stack;
     std::unordered_map<std::string, havel::core::Value> globals;
     std::unordered_map<uint32_t, std::unordered_map<std::string, havel::core::Value>> tables;
@@ -33,10 +40,22 @@ struct HavelState {
     bool is_thread = false;
     CoroutineState coroutine_state = CoroutineState::DEAD;
     std::optional<havel::core::Value> yield_value;
+    std::optional<havel::core::Value> coroutine_value;
+    std::unordered_map<int, CApiIteration> iterations;
     uint32_t next_array_id = 1;
     uint32_t next_table_id = 1;
     uint32_t next_string_id = 1;
     void* user_data = nullptr;
+
+    ~HavelState() {
+        if (vm) {
+            for (const auto& [_, iteration] : iterations) {
+                if (iteration.root_id != 0) {
+                    vm->getHeap().unpinExternalRoot(iteration.root_id);
+                }
+            }
+        }
+    }
 };
 
 #ifndef HAVEL_VERSION_STRING
@@ -47,7 +66,7 @@ static const char* HAVEL_VERSION = HAVEL_VERSION_STRING;
 
 HavelState* havel_newstate() {
     auto* H = new HavelState();
-    H->vm = std::make_unique<havel::compiler::VM>();
+    H->vm = std::make_shared<havel::compiler::VM>();
     return H;
 }
 
@@ -64,8 +83,9 @@ void havel_setuserdata(HavelState* H, void* data) {
 }
 
 HavelState* havel_newthread(HavelState* parent) {
+    if (!parent || !parent->vm) return nullptr;
     auto* H = new HavelState();
-    H->vm = std::make_unique<havel::compiler::VM>();
+    H->vm = parent->vm;
     H->parent = parent;
     H->is_thread = true;
     return H;
@@ -211,6 +231,8 @@ void havel_pushcfunction(HavelState* H, HavelCFunction fn, const char* name) {
             return havel::core::Value::makeNull();
         };
         H->vm->registerHostFunction(name, hostFn);
+        uint32_t idx = H->vm->getHostFunctionIndex(name);
+        H->stack.push_back(havel::core::Value::makeHostFuncId(idx));
     } catch (const std::exception& e) {
         H->last_error = e.what();
     }
@@ -502,10 +524,96 @@ void havel_setindex(HavelState* H, int idx, int i) {
     }
 }
 
+static void releaseIteration(HavelState* H, int idx) {
+    auto it = H->iterations.find(idx);
+    if (it == H->iterations.end()) return;
+    if (H->vm && it->second.root_id != 0) {
+        H->vm->getHeap().unpinExternalRoot(it->second.root_id);
+    }
+    H->iterations.erase(it);
+}
+
 int havel_iternext(HavelState* H, int idx) {
-    (void)H;
-    (void)idx;
-    return 0;
+    if (!H || !H->vm) return 0;
+    const int top = havel_gettop(H);
+    const int i = idx >= 0 ? idx : top + idx;
+    if (i < 0 || i >= top) {
+        H->last_error = "iteration index out of range";
+        return 0;
+    }
+
+    const auto iterable = H->stack[i];
+    auto existing = H->iterations.find(i);
+    if (existing != H->iterations.end() && existing->second.iterable != iterable) {
+        releaseIteration(H, i);
+    }
+    if (H->iterations.find(i) == H->iterations.end()) {
+        CApiIteration iteration;
+        iteration.iterable = iterable;
+        if (iterable.isObjectId()) {
+            auto table = H->tables.find(iterable.asObjectId());
+            if (table != H->tables.end()) {
+                iteration.object_keys.reserve(table->second.size());
+                for (const auto& [key, _] : table->second) {
+                    iteration.object_keys.push_back(key);
+                }
+            }
+        }
+        const bool sidecar_array = iterable.isArrayId() &&
+                                   H->arrays.find(iterable.asArrayId()) != H->arrays.end();
+        const bool sidecar_object = iterable.isObjectId() &&
+                                    H->tables.find(iterable.asObjectId()) != H->tables.end();
+        if (!sidecar_array && !sidecar_object) {
+            iteration.heap_iterator = true;
+            iteration.iterator_id = iterable.isIteratorId()
+                                        ? iterable.asIteratorId()
+                                        : H->vm->createIterator(iterable).id;
+            iteration.root_id = H->vm->getHeap().pinExternalRoot(
+                havel::core::Value::makeIteratorId(iteration.iterator_id));
+        }
+        H->iterations.emplace(i, std::move(iteration));
+    }
+
+    auto& iteration = H->iterations.at(i);
+    if (!iteration.heap_iterator && iterable.isArrayId()) {
+        auto array = H->arrays.find(iterable.asArrayId());
+        if (array == H->arrays.end() || iteration.sidecar_index >= array->second.size()) {
+            releaseIteration(H, i);
+            return 0;
+        }
+        H->stack.push_back(havel::core::Value::makeInt(iteration.sidecar_index));
+        H->stack.push_back(array->second[iteration.sidecar_index++]);
+        return 1;
+    }
+    if (!iteration.heap_iterator && iterable.isObjectId()) {
+        auto table = H->tables.find(iterable.asObjectId());
+        if (table == H->tables.end() || iteration.sidecar_index >= iteration.object_keys.size()) {
+            releaseIteration(H, i);
+            return 0;
+        }
+        const auto& key = iteration.object_keys[iteration.sidecar_index++];
+        havel_pushstring(H, key.c_str());
+        auto value = table->second.find(key);
+        H->stack.push_back(value != table->second.end() ? value->second
+                                                       : havel::core::Value::makeNull());
+        return 1;
+    }
+
+    const auto step = H->vm->iteratorNext({iteration.iterator_id});
+    if (!step.isObjectId()) {
+        releaseIteration(H, i);
+        H->last_error = "iterator returned an invalid result";
+        return 0;
+    }
+    const havel::compiler::ObjectRef result{step.asObjectId(), true};
+    const auto done = H->vm->getHostObjectField(result, "done");
+    if (done.isBool() && done.asBool()) {
+        releaseIteration(H, i);
+        return 0;
+    }
+    H->stack.push_back(H->vm->getHostObjectField(result, "first"));
+    H->stack.push_back(H->vm->getHostObjectField(result, "second"));
+    return 1;
 }
 
 void havel_arrayappend(HavelState* H, int idx) {
@@ -606,18 +714,74 @@ int havel_pcall(HavelState* H, int nargs, int nresults, int msgh) {
     }
 }
 
+static std::vector<uint64_t> pinCApiRoots(HavelState* H);
+static void unpinCApiRoots(HavelState* H, std::vector<uint64_t>& roots);
+
 int havel_resume(HavelState* main, HavelState* thread, int nargs) {
-    if (!main || !thread) return HAVEL_ERR;
-    if (thread->is_thread && thread->parent != main) return HAVEL_ERR;
-    if (nargs < 0 || nargs > havel_gettop(thread)) return HAVEL_ERR;
-    thread->coroutine_state = CoroutineState::RUNNING;
-    thread->parent = main;
-    if (thread->yield_value) {
-        thread->stack.push_back(*thread->yield_value);
-        thread->yield_value.reset();
+    if (!main || !thread || !main->vm || main->vm != thread->vm) return HAVEL_ERR;
+    if (thread == main || (thread->is_thread && thread->parent != main)) return HAVEL_ERR;
+    if (thread->coroutine_state == CoroutineState::RUNNING ||
+        thread->coroutine_state == CoroutineState::ERROR ||
+        (thread->coroutine_state == CoroutineState::DEAD && thread->coroutine_value)) {
+        thread->last_error = "coroutine is not resumable";
+        return HAVEL_ERR;
     }
-    thread->coroutine_state = CoroutineState::SUSPENDED;
-    return HAVEL_YIELD;
+
+    const int top = havel_gettop(thread);
+    if (nargs < 0 || (!thread->coroutine_value && nargs >= top) ||
+        (thread->coroutine_value && nargs != top)) {
+        thread->last_error = "invalid coroutine argument count";
+        return HAVEL_ERR;
+    }
+
+    auto roots = pinCApiRoots(thread);
+    try {
+        havel::core::Value result;
+        if (!thread->coroutine_value) {
+            const int function_index = top - nargs - 1;
+            const auto function = thread->stack[function_index];
+            std::vector<havel::core::Value> args(
+                thread->stack.begin() + function_index + 1, thread->stack.end());
+            thread->stack.resize(function_index);
+            result = thread->vm->callFunction(function, args);
+            if (result.isCoroutineId()) {
+                thread->coroutine_value = result;
+                roots.push_back(thread->vm->getHeap().pinExternalRoot(result));
+                result = thread->vm->callFunction(result, {});
+            } else {
+                thread->coroutine_state = CoroutineState::DEAD;
+            }
+        } else {
+            auto* coroutine = thread->vm->getHeap().coroutine(
+                thread->coroutine_value->asCoroutineId());
+            if (!coroutine || coroutine->state == havel::compiler::GCHeap::Coroutine::Done) {
+                thread->coroutine_state = CoroutineState::DEAD;
+                unpinCApiRoots(thread, roots);
+                thread->last_error = "coroutine is not resumable";
+                return HAVEL_ERR;
+            }
+            coroutine->yield_values.assign(thread->stack.begin(), thread->stack.end());
+            thread->stack.clear();
+            result = thread->vm->callFunction(*thread->coroutine_value, {});
+        }
+
+        if (thread->coroutine_value) {
+            const auto* coroutine = thread->vm->getHeap().coroutine(
+                thread->coroutine_value->asCoroutineId());
+            const bool done = !coroutine ||
+                              coroutine->state == havel::compiler::GCHeap::Coroutine::Done;
+            thread->coroutine_state = done ? CoroutineState::DEAD : CoroutineState::SUSPENDED;
+        }
+        main->stack.push_back(result);
+        unpinCApiRoots(thread, roots);
+        return thread->coroutine_state == CoroutineState::SUSPENDED ? HAVEL_YIELD : HAVEL_OK;
+    } catch (const std::exception& e) {
+        unpinCApiRoots(thread, roots);
+        thread->coroutine_state = CoroutineState::ERROR;
+        thread->last_error = e.what();
+        main->last_error = e.what();
+        return HAVEL_ERR;
+    }
 }
 
 int havel_yield(HavelState* H, int nresults) {
@@ -654,9 +818,71 @@ const char* havel_errmsg(HavelState* H) {
     return H->last_error.c_str();
 }
 
+static void pinCApiValue(HavelState* H, const havel::core::Value& value,
+                         std::vector<uint64_t>& roots, int depth = 0) {
+    if (!H->vm || value.isNull() || depth > 64) return;
+    if (value.isObjectId()) {
+        auto table = H->tables.find(value.asObjectId());
+        if (table != H->tables.end()) {
+            for (const auto& [_, field] : table->second) {
+                pinCApiValue(H, field, roots, depth + 1);
+            }
+            return;
+        }
+    }
+    if (value.isArrayId()) {
+        auto array = H->arrays.find(value.asArrayId());
+        if (array != H->arrays.end()) {
+            for (const auto& element : array->second) {
+                pinCApiValue(H, element, roots, depth + 1);
+            }
+            return;
+        }
+    }
+    roots.push_back(H->vm->getHeap().pinExternalRoot(value));
+}
+
+static std::vector<uint64_t> pinCApiRoots(HavelState* H) {
+    std::vector<uint64_t> roots;
+    for (const auto& value : H->stack) pinCApiValue(H, value, roots);
+    for (const auto& [_, value] : H->globals) pinCApiValue(H, value, roots);
+    for (const auto& [_, iteration] : H->iterations) {
+        pinCApiValue(H, iteration.iterable, roots);
+    }
+    if (H->coroutine_value) pinCApiValue(H, *H->coroutine_value, roots);
+    return roots;
+}
+
+static void unpinCApiRoots(HavelState* H, std::vector<uint64_t>& roots) {
+    for (auto it = roots.rbegin(); it != roots.rend(); ++it) {
+        if (*it != 0) H->vm->getHeap().unpinExternalRoot(*it);
+    }
+    roots.clear();
+}
+
 void havel_gc(HavelState* H, int what) {
-    (void)H;
-    (void)what;
+    if (!H || !H->vm) return;
+    if (what == HAVEL_GC_STOP) {
+        H->vm->suspendGC();
+        return;
+    }
+    if (what != HAVEL_GC_COLLECT && what != HAVEL_GC_RESTART) {
+        H->last_error = "unknown garbage collection operation";
+        return;
+    }
+
+    auto roots = pinCApiRoots(H);
+    try {
+        if (what == HAVEL_GC_RESTART) {
+            H->vm->resumeGC();
+        } else {
+            H->vm->runGarbageCollection();
+        }
+        unpinCApiRoots(H, roots);
+    } catch (const std::exception& e) {
+        unpinCApiRoots(H, roots);
+        H->last_error = e.what();
+    }
 }
 
 int havel_loadstring(HavelState* H, const char* s, const char* name) {
@@ -759,13 +985,12 @@ int havel_version_minor(void) { return 1; }
 int havel_version_patch(void) { return 0; }
 
 // ========================================================================
-// FFI Implementations (stub when HAVE_LIBFFI not available)
+// FFI type, memory, declaration, and dynamic-loader implementations
 // ========================================================================
-
-#ifdef HAVE_LIBFFI
 
 int havel_ffi_typeid(HavelState* H, const char* ctype) {
     (void)H;
+    if (!ctype) return 0;
     auto type = havel::ffi::FFITypeRegistry::from_name(ctype);
     if (!type) return 0;
     return havel::ffi::FFITypeRegistry::type_id(type);
@@ -773,6 +998,7 @@ int havel_ffi_typeid(HavelState* H, const char* ctype) {
 
 size_t havel_ffi_sizeof(HavelState* H, const char* ctype) {
     (void)H;
+    if (!ctype) return 0;
     auto type = havel::ffi::FFITypeRegistry::from_name(ctype);
     if (!type) return 0;
     return havel::ffi::FFITypeRegistry::size_of(type);
@@ -780,6 +1006,7 @@ size_t havel_ffi_sizeof(HavelState* H, const char* ctype) {
 
 size_t havel_ffi_alignof(HavelState* H, const char* ctype) {
     (void)H;
+    if (!ctype) return 1;
     auto type = havel::ffi::FFITypeRegistry::from_name(ctype);
     if (!type) return 1;
     return havel::ffi::FFITypeRegistry::align_of(type);
@@ -787,10 +1014,11 @@ size_t havel_ffi_alignof(HavelState* H, const char* ctype) {
 
 void* havel_ffi_alloc(HavelState* H, const char* ctype, size_t count) {
     (void)H;
+    if (!ctype || count == 0) return nullptr;
     auto type = havel::ffi::FFITypeRegistry::from_name(ctype);
     if (!type) return nullptr;
-    if (count > 1 && type->kind == havel::ffi::FFITypeKind::ARRAY) {
-        type = havel::ffi::FFITypeRegistry::array_type(type->element_type, count);
+    if (count > 1 && type->kind != havel::ffi::FFITypeKind::ARRAY) {
+        type = havel::ffi::FFITypeRegistry::array_type(type, count);
     }
     return havel::ffi::FFIMemory::alloc(type);
 }
@@ -802,8 +1030,10 @@ void havel_ffi_free(HavelState* H, void* ptr) {
 
 void* havel_ffi_cast(HavelState* H, const char* ctype, void* ptr) {
     (void)H;
-    (void)ctype;
-    return ptr;
+    if (!ctype || !ptr) return nullptr;
+    auto type = havel::ffi::FFITypeRegistry::from_name(ctype);
+    if (!type) return nullptr;
+    return havel::ffi::FFIMemory::cast(ptr, type);
 }
 
 int8_t havel_ffi_get_int8(HavelState* H, void* ptr) {
@@ -917,16 +1147,19 @@ void havel_ffi_set_pointer(HavelState* H, void* ptr, void* val) {
 }
 
 void havel_ffi_cdef(HavelState* H, const char* cdecl) {
-    (void)H;
-    if (!cdecl) return;
+    if (!H || !cdecl) return;
     auto decls = havel::ffi::FFICall::parse_cdef(cdecl);
     for (const auto& decl : decls) {
-        havel::ffi::FFICall::register_declaration(decl);
+        if (!havel::ffi::FFICall::register_declaration(decl)) {
+            H->last_error = "invalid FFI declaration: " + decl.name;
+            return;
+        }
     }
 }
 
 void* havel_ffi_load(HavelState* H, const char* path) {
     (void)H;
+    if (!path) return nullptr;
     return havel::ffi::FFICall::load_library(path);
 }
 
@@ -937,158 +1170,10 @@ void havel_ffi_unload(HavelState* H, void* handle) {
 
 void* havel_ffi_sym(HavelState* H, void* handle, const char* name) {
     (void)H;
+    if (!name) return nullptr;
     return havel::ffi::FFICall::get_symbol(handle, name);
 }
 
-#else // HAVE_LIBFFI
-
-int havel_ffi_typeid(HavelState* H, const char* ctype) {
-    (void)H; (void)ctype;
-    return 0;
-}
-
-size_t havel_ffi_sizeof(HavelState* H, const char* ctype) {
-    (void)H; (void)ctype;
-    return 0;
-}
-
-size_t havel_ffi_alignof(HavelState* H, const char* ctype) {
-    (void)H; (void)ctype;
-    return 1;
-}
-
-void* havel_ffi_alloc(HavelState* H, const char* ctype, size_t count) {
-    (void)H; (void)ctype; (void)count;
-    return nullptr;
-}
-
-void havel_ffi_free(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-}
-
-void* havel_ffi_cast(HavelState* H, const char* ctype, void* ptr) {
-    (void)H; (void)ctype;
-    return ptr;
-}
-
-int8_t havel_ffi_get_int8(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-int16_t havel_ffi_get_int16(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-int32_t havel_ffi_get_int32(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-int64_t havel_ffi_get_int64(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-uint8_t havel_ffi_get_uint8(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-uint16_t havel_ffi_get_uint16(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-uint32_t havel_ffi_get_uint32(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-uint64_t havel_ffi_get_uint64(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0;
-}
-
-float havel_ffi_get_float(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0.0f;
-}
-
-double havel_ffi_get_double(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return 0.0;
-}
-
-void* havel_ffi_get_pointer(HavelState* H, void* ptr) {
-    (void)H; (void)ptr;
-    return nullptr;
-}
-
-void havel_ffi_set_int8(HavelState* H, void* ptr, int8_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_int16(HavelState* H, void* ptr, int16_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_int32(HavelState* H, void* ptr, int32_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_int64(HavelState* H, void* ptr, int64_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_uint8(HavelState* H, void* ptr, uint8_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_uint16(HavelState* H, void* ptr, uint16_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_uint32(HavelState* H, void* ptr, uint32_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_uint64(HavelState* H, void* ptr, uint64_t val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_float(HavelState* H, void* ptr, float val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_double(HavelState* H, void* ptr, double val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_set_pointer(HavelState* H, void* ptr, void* val) {
-    (void)H; (void)ptr; (void)val;
-}
-
-void havel_ffi_cdef(HavelState* H, const char* cdecl) {
-    (void)H; (void)cdecl;
-}
-
-void* havel_ffi_load(HavelState* H, const char* path) {
-    (void)H; (void)path;
-    return nullptr;
-}
-
-void havel_ffi_unload(HavelState* H, void* handle) {
-    (void)H; (void)handle;
-}
-
-void* havel_ffi_sym(HavelState* H, void* handle, const char* name) {
-    (void)H; (void)handle; (void)name;
-    return nullptr;
-}
-
-#endif // HAVE_LIBFFI
 
 // Call a function defined in the script by name, using the VM's stored main chunk
 int havel_call_named_function(HavelState* H, const char* name) {

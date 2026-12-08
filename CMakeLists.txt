@@ -2332,7 +2332,15 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   # unnoticed. Every script there is side-effect free (no fs.write, no
   # process.run, no mouse/keyboard/brightness/window calls), so it is safe
   # to collect automatically.
+  # The unit scripts read checked-in fixtures with paths relative to the
+  # repo root ("scripts/tests/ui/fixtures/basic.css"). ctest runs a test with
+  # the build directory as its working directory, so those reads missed the
+  # fixture and the tests failed on a correct tree. Run them from the source
+  # root, where the relative paths resolve.
   add_test(NAME hvtest-unit COMMAND hvtest --unit)
+  set_tests_properties(hvtest-unit PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  )
   # Module globals drift guard: fails if a setGlobal() module global is not
   # listed in kModuleGlobals (ModuleGlobals.hpp), which strict-mode resolution
   # for --build/--full-aot depends on.

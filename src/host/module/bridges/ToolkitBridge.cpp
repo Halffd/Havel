@@ -3,31 +3,25 @@
 // installQtBridge used to live in havel_gui (QtBridge.cpp) and was pulled
 // into the executable by a strong reference from main.cpp. The executable no
 // longer links havel_gui at all: Qt enters the process exclusively through
-// havel_toolkit_qt.so, loaded by UIManager::ensureQtToolkit. This file is the
+// havel_toolkit_qt.so, loaded by UIManager::ensureToolkit. This file is the
 // replacement installer - it lives in the core so it is available to every
 // embedder that wants the toolkit bridge, and it stays Qt-free.
 //
-// It does two things, both ordered exactly like the old flow:
-//   1. ensureQtToolkit() dlopens the toolkit plugin and runs its
-//      install_factories slot, which performs the registrations havel_gui's
-//      static initializer used to run before main() (UI/screenshot/clipboard
-//      backends, pixel service, screen provider). If dlopen fails - the Qt
-//      version skew this whole seam exists for - it logs once and the slots
-//      stay empty: degraded, not unbootable.
-//   2. It adds the same pipeline host functions the Qt bridge added. Their
-//      bodies are null-guarded identically: clipboard.get/set/clear and
-//      io.getClipboard return null/false unless the host provisioned a
-//      clipboard manager, and gui.notify returns false unless it provisioned
-//      a GUI manager. No embedder provisions those managers today
-//      (createHostAPI passes nullptr for every Qt manager), so the observable
-//      behaviour is byte-for-byte the historical one. A host that does
-//      provision a manager must answer through the toolkit ABI instead; the
-//      manager pointers themselves are Qt objects this TU must never touch.
+// It only adds the pipeline host functions the Qt bridge added. Toolkit
+// loading belongs to the executable (main.cpp), not to this core installer:
+// embedders that never install the bridge therefore carry no Qt dependency.
+// The bodies are null-guarded identically: clipboard.get/set/clear and
+// io.getClipboard return null/false unless the host provisioned a clipboard
+// manager, and gui.notify returns false unless it provisioned a GUI manager.
+// No embedder provisions those managers today (createHostAPI passes nullptr
+// for every Qt manager), so the observable behaviour is byte-for-byte the
+// historical one. A host that does provision a manager must answer through
+// the toolkit ABI instead; the manager pointers themselves are Qt objects
+// this TU must never touch.
 
 #include "havel-lang/compiler/vm/VM.hpp"
 #include "havel-lang/core/PipelineOptions.hpp"
 #include "havel-lang/runtime/HostContext.hpp"
-#include "host/ui/UIManager.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -90,10 +84,8 @@ Value toolkitNotify(const std::vector<Value> &args, const HostContext *ctx) {
 } // namespace
 
 void installToolkitBridge(PipelineOptions &options, const HostContext *ctx) {
-  // Load the Qt toolkit and run its install_factories slot. On failure this
-  // logs once (dlopen error) and the in-process registrations stay empty.
-  havel::host::UIManager::instance().ensureQtToolkit();
-
+  // The executable loads the toolkit before installing this bridge. Keeping
+  // plugin loading out of the core installer leaves embedders Qt-free.
   options.host_functions["clipboard.get"] = [ctx](const auto &args) {
     return toolkitClipboardGet(args, ctx);
   };

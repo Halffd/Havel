@@ -41,7 +41,7 @@ int main(int argc, char* argv[]) {
     // the same ordering havel_gui's static initializer used to guarantee.
     // If the plugin cannot load (Qt version skew), this logs once and the
     // features degrade instead of the binary failing to boot.
-    havel::host::UIManager::instance().ensureQtToolkit();
+    havel::host::UIManager::instance().ensureToolkit();
 #if HAVEL_PLATFORM_LINUX && defined(HAVE_X11)
     XInitThreads();
 #endif

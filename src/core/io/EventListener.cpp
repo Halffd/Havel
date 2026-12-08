@@ -34,7 +34,7 @@ namespace havel {
 // Defined by the GUI side (havel_gui) only when Qt is linked into the
 // process. Weak so embedders without Qt (havel-wm) do not acquire a Qt
 // dependency from the core archive.
-void notifyQtExitLoop(int code) __attribute__((weak));
+void notifyHostExitLoop(int code) __attribute__((weak));
 
 std::string EventListener::GetActiveInputsString() const {
   if (activeInputs.empty())
@@ -628,8 +628,8 @@ void EventListener::PumpOnce() {
     auto *vm = executionEngine->getVM();
     if (vm && vm->exit_requested_.load()) {
       int code = vm->exit_code_.load();
-      if (&havel::notifyQtExitLoop)
-        havel::notifyQtExitLoop(code);
+      if (&havel::notifyHostExitLoop)
+        havel::notifyHostExitLoop(code);
       havel::exit(ExitReason::VmExit, code);
       return;
     }
@@ -838,8 +838,8 @@ void EventListener::EventLoop() {
           if (shutdownCallback_) {
             shutdownCallback_(code);
           }
-          if (&havel::notifyQtExitLoop)
-            havel::notifyQtExitLoop(code);
+          if (&havel::notifyHostExitLoop)
+            havel::notifyHostExitLoop(code);
         }
       }
     } else if (modules_) {

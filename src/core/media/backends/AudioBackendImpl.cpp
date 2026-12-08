@@ -10,6 +10,84 @@
 #include <algorithm>
 #include "utils/SafeExec.hpp"
 
+#ifdef HAVE_PIPEWIRE
+#include <dlfcn.h>
+
+namespace {
+
+// PipeWire remains an optional runtime backend, not a link-time dependency of
+// havel_core. Only the non-inline API functions need resolution; the registry
+// helpers are inline wrappers in PipeWire's public headers.
+struct PipeWireApi {
+  void *handle = nullptr;
+  bool valid = false;
+
+  decltype(&::pw_context_connect) pw_context_connect = nullptr;
+  decltype(&::pw_context_destroy) pw_context_destroy = nullptr;
+  decltype(&::pw_context_new) pw_context_new = nullptr;
+  decltype(&::pw_core_disconnect) pw_core_disconnect = nullptr;
+  decltype(&::pw_init) pw_init = nullptr;
+  decltype(&::pw_thread_loop_destroy) pw_thread_loop_destroy = nullptr;
+  decltype(&::pw_thread_loop_get_loop) pw_thread_loop_get_loop = nullptr;
+  decltype(&::pw_thread_loop_lock) pw_thread_loop_lock = nullptr;
+  decltype(&::pw_thread_loop_new) pw_thread_loop_new = nullptr;
+  decltype(&::pw_thread_loop_signal) pw_thread_loop_signal = nullptr;
+  decltype(&::pw_thread_loop_start) pw_thread_loop_start = nullptr;
+  decltype(&::pw_thread_loop_stop) pw_thread_loop_stop = nullptr;
+  decltype(&::pw_thread_loop_unlock) pw_thread_loop_unlock = nullptr;
+  decltype(&::pw_thread_loop_wait) pw_thread_loop_wait = nullptr;
+
+  // POSIX dlsym returns void*; converting to each declaration's exact function
+  // pointer type is the required operation for this API boundary.
+  template <typename Fn> Fn resolve(const char *name) const {
+    return reinterpret_cast<Fn>(dlsym(handle, name));
+  }
+
+  PipeWireApi() {
+    handle = dlopen("libpipewire-0.3.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return;
+    valid = (pw_context_connect = resolve<decltype(pw_context_connect)>("pw_context_connect")) &&
+            (pw_context_destroy = resolve<decltype(pw_context_destroy)>("pw_context_destroy")) &&
+            (pw_context_new = resolve<decltype(pw_context_new)>("pw_context_new")) &&
+            (pw_core_disconnect = resolve<decltype(pw_core_disconnect)>("pw_core_disconnect")) &&
+            (pw_init = resolve<decltype(pw_init)>("pw_init")) &&
+            (pw_thread_loop_destroy = resolve<decltype(pw_thread_loop_destroy)>("pw_thread_loop_destroy")) &&
+            (pw_thread_loop_get_loop = resolve<decltype(pw_thread_loop_get_loop)>("pw_thread_loop_get_loop")) &&
+            (pw_thread_loop_lock = resolve<decltype(pw_thread_loop_lock)>("pw_thread_loop_lock")) &&
+            (pw_thread_loop_new = resolve<decltype(pw_thread_loop_new)>("pw_thread_loop_new")) &&
+            (pw_thread_loop_signal = resolve<decltype(pw_thread_loop_signal)>("pw_thread_loop_signal")) &&
+            (pw_thread_loop_start = resolve<decltype(pw_thread_loop_start)>("pw_thread_loop_start")) &&
+            (pw_thread_loop_stop = resolve<decltype(pw_thread_loop_stop)>("pw_thread_loop_stop")) &&
+            (pw_thread_loop_unlock = resolve<decltype(pw_thread_loop_unlock)>("pw_thread_loop_unlock")) &&
+            (pw_thread_loop_wait = resolve<decltype(pw_thread_loop_wait)>("pw_thread_loop_wait"));
+  }
+};
+
+PipeWireApi &pipewireApi() {
+  // Deliberately process-lifetime: backend destructors may still issue calls
+  // during static teardown, so dlclose here would introduce a shutdown race.
+  static PipeWireApi api;
+  return api;
+}
+
+} // namespace
+
+#define pw_context_connect pipewireApi().pw_context_connect
+#define pw_context_destroy pipewireApi().pw_context_destroy
+#define pw_context_new pipewireApi().pw_context_new
+#define pw_core_disconnect pipewireApi().pw_core_disconnect
+#define pw_init pipewireApi().pw_init
+#define pw_thread_loop_destroy pipewireApi().pw_thread_loop_destroy
+#define pw_thread_loop_get_loop pipewireApi().pw_thread_loop_get_loop
+#define pw_thread_loop_lock pipewireApi().pw_thread_loop_lock
+#define pw_thread_loop_new pipewireApi().pw_thread_loop_new
+#define pw_thread_loop_signal pipewireApi().pw_thread_loop_signal
+#define pw_thread_loop_start pipewireApi().pw_thread_loop_start
+#define pw_thread_loop_stop pipewireApi().pw_thread_loop_stop
+#define pw_thread_loop_unlock pipewireApi().pw_thread_loop_unlock
+#define pw_thread_loop_wait pipewireApi().pw_thread_loop_wait
+#endif
+
 namespace havel {
 
 // ============================================================
@@ -518,6 +596,7 @@ static void pw_on_registry_global_remove(void *data, uint32_t id) {
 }
 
 bool AudioBackendImpl::initNativePipeWire() {
+  if (!pipewireApi().valid) return false;
   pw_init(nullptr, nullptr);
   pw_loop = pw_thread_loop_new("havel-audio-pw", nullptr);
   if (!pw_loop) return false;

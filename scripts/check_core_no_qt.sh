@@ -43,7 +43,7 @@ BRIDGE_DIR="${REPO_DIR}/src/host/module/bridges"
 # Qt symbols as they appear in demangled nm output. Matches Qt class
 # constructors/methods (QString::, QWidget::), Qt meta-object machinery
 # (QObject, QMetaObject, moc_), and namespace-qualified Qt enums.
-QT_SYM_RE='(^|[^A-Za-z0-9_])(Q[A-Z][A-Za-z0-9_]*::|QObject|QMetaObject|QVariant|QString|QByteArray|moc_[A-Za-z0-9_]+|Qt::)'
+QT_SYM_RE='(^|[^A-Za-z0-9_])(Q[A-Z][A-Za-z0-9_]*::|QObject|QMetaObject|QVariant|QString|QByteArray|moc_[A-Za-z0-9_]+|Qt::|UIManager::ensureQtToolkit|notifyQtExitLoop)'
 
 # havel_core objects still known to reference Qt (service layer, not yet
 # extracted). Keep sorted; see part 3 above.

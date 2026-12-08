@@ -1,0 +1,36 @@
+// Regression test: KeyTap must arm its hotkeys.
+//
+// what: build a KeyTap, call setup(), and assert that both the press and
+//   the release hotkey are registered with the expected key strings.
+// why: KeyTap builds its hotkey names with brace interpolation
+//   ("{_p}{@key}" and "{_downStr()}:up"). Havel interpolates ${name}, not
+//   {name} - a brace without the dollar sign is literal text. The hotkey
+//   parser then rejected the literal strings:
+//     [ERROR] Invalid key: 'key}' in hotkey: {_p}{@key}
+//     [ERROR] Invalid key: '{_downStr()}' in hotkey: {_downStr()}:up
+//   so NEITHER binding ever armed and the tap/combo detection was silently
+//   dead - setup() returned normally and the class looked fine.
+// expected: both bindings are registered, with the key names KeyTap
+//   actually intends: "@|lwin" and "@|lwin:up".
+// Side-effect free: registers hotkeys in the headless test process and
+//   asserts on hotkey.list(); no input is injected.
+
+use keytap
+use hotkey
+
+kt = keytap.KeyTap('lwin', (){true}, (){true})
+kt.setup()
+
+bindings = hotkey.list()
+keys = bindings.map(fn(b) { b.key })
+
+assert(keys.includes('@|lwin'),
+       "the press hotkey was not registered: ${keys}")
+assert(keys.includes('@|lwin:up'),
+       "the release hotkey was not registered: ${keys}")
+
+print("PASS keytap-hotkeys-armed")
+
+// The registered hotkeys keep the event loop alive; exit explicitly, like
+// the other hotkey smoke tests.
+exit(0)

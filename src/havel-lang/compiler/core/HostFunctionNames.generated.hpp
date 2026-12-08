@@ -51,6 +51,7 @@ inline constexpr const char *kHostFunctionNames[] = {
     "app",
     "app.disableReload",
     "app.enableReload",
+    "app.eval",
     "app.exit",
     "app.getCpuCores",
     "app.getEnv",

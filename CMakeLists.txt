@@ -3807,6 +3807,34 @@ if(ENABLE_TESTS AND GTest_FOUND)
     )
     add_test(NAME io_x11_exit_cleanup_order_test COMMAND io_x11_exit_cleanup_order_test)
 
+    # havel::X11IOBackend::Cleanup - the exit-cleanup ORDER was not enough.
+    # The order guard tested DisplayManager::IsInitialized(), a plain read of
+    # a static pointer with no synchronisation, while DisplayManager::Close()
+    # frees the connection on whichever thread called havel::exit() (the
+    # REPL's event-pump thread). The close could land between the check and
+    # the XSync, and the request then ran against freed memory - SIGSEGV in
+    # _XReply (coredump 3006494, 2026-11-27, REPL exit). The display mutex
+    # makes the check-then-use sequence atomic with respect to the close.
+    add_executable(io_x11_exit_cleanup_race_test
+        tests/io_x11_exit_cleanup_race_ut.cpp
+    )
+    target_include_directories(io_x11_exit_cleanup_race_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(io_x11_exit_cleanup_race_test PRIVATE cxx_std_23)
+    target_link_libraries(io_x11_exit_cleanup_race_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME io_x11_exit_cleanup_race_test COMMAND io_x11_exit_cleanup_race_test)
+
     # havel::ShouldRetrySelectInput - the rule that decides whether the X11
     # adapter re-requests the root window event subscription. The X server
     # refuses XSelectInput on the root window (BadAccess) while another

@@ -54,9 +54,26 @@ void X11IOBackend::Cleanup() {
   // already be closed by the time this runs; touching it would crash in
   // XSync. Only use the pointer while DisplayManager still owns a live
   // display.
-  if (display_ && DisplayManager::IsInitialized()) {
-    UnregisterAll();
-    display_ = nullptr;
+  //
+  // IsInitialized() alone is not enough: it is a check-then-use race.
+  // DisplayManager::Close() runs on whichever thread called havel::exit()
+  // (the REPL's event-pump thread), while this cleanup can run on the main
+  // thread. The check can pass, the close can then free the connection, and
+  // the XSync below runs against freed memory - SIGSEGV in _XReply.
+  // DisplayManager::WithDisplay() holds the display mutex across both the
+  // liveness check and the use, and Close() takes the same mutex before it
+  // frees the connection.
+  if (display_) {
+    DisplayManager::WithDisplay([this](Display *dpy) {
+      if (dpy != display_) {
+        // DisplayManager was reopened with a different connection; this
+        // backend's pointer is stale and must not be used.
+        display_ = nullptr;
+        return;
+      }
+      UnregisterAll();
+      display_ = nullptr;
+    });
   }
 }
 
@@ -195,9 +212,19 @@ bool X11IOBackend::UnregisterHotkey(int keycode, int modifiers, bool isButton) {
 
 void X11IOBackend::UnregisterAll() {
     if (!display_) return;
-    XUngrabKey(display_, AnyKey, AnyModifier, DefaultRootWindow(display_));
-    XUngrabButton(display_, AnyButton, AnyModifier, DefaultRootWindow(display_));
-    XSync(display_, x11::XFalse);
+    // Same lifetime rule as Cleanup(): the connection is owned by
+    // DisplayManager and may be closed by another thread (the exit path)
+    // between the liveness check and the X requests. WithDisplay() holds
+    // the display mutex for the whole sequence.
+    DisplayManager::WithDisplay([this](Display *dpy) {
+      if (dpy != display_) {
+        display_ = nullptr;
+        return;
+      }
+      XUngrabKey(display_, AnyKey, AnyModifier, DefaultRootWindow(display_));
+      XUngrabButton(display_, AnyButton, AnyModifier, DefaultRootWindow(display_));
+      XSync(display_, x11::XFalse);
+    });
 }
 
 bool X11IOBackend::GrabKeyboard() {

@@ -43,11 +43,17 @@ class KeyTap {
   fn _downStr() {
     _p = "@|"
     if @grab == false { _p = "@|~" }
-    "{_p}{@key}"
+    // Havel interpolates ${name}, not {name} - a brace without the dollar
+    // sign is literal text. The old "{_p}{@key}" registered the hotkey with
+    // the literal string "{_p}{@key}", and the hotkey parser rejected it
+    // ("Invalid key: 'key}'"), so the tap/combo hotkeys never armed.
+    "${_p}${@key}"
   }
 
   fn _upStr() {
-    "{_downStr()}:up"
+    // A function call cannot be interpolated directly: bind it first.
+    _d = _downStr()
+    "${_d}:up"
   }
 
   fn setup() {

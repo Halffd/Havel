@@ -782,6 +782,29 @@ static void test_capi_globals_and_pcall() {
     PASS();
 }
 
+static void test_capi_string_conversion_lifetime() {
+    TEST("capi: string conversions preserve earlier argument pointers");
+    HavelState* H = havel_newstate();
+    if (!H) { FAIL("havel_newstate returned null"); return; }
+
+    const std::string expectedFirst =
+        "first argument with enough length to require heap storage";
+    const std::string expectedSecond =
+        "second argument with a different heap allocation size";
+    havel_pushstring(H, expectedFirst.c_str());
+    const char* first = havel_tostring(H, 0);
+    havel_pushstring(H, expectedSecond.c_str());
+    const char* second = havel_tostring(H, 1);
+
+    bool ok = first && second && expectedFirst == first && expectedSecond == second;
+    havel_close(H);
+    if (!ok) {
+        FAIL("the second conversion invalidated the first argument string");
+        return;
+    }
+    PASS();
+}
+
 static int capi_test_cfunction(HavelState* H) {
     // The host-function wrapper clears the stack and pushes call arguments
     // at 0-based indices; the return value is stack.back().
@@ -842,6 +865,7 @@ int main() {
     test_capi_lifecycle_and_loadstring();
     test_capi_stack_and_types();
     test_capi_globals_and_pcall();
+    test_capi_string_conversion_lifetime();
     test_capi_cfunction_call();
 
     std::cout << "\n=== Results: " << passed << " passed, " << failed << " failed ===" << std::endl;

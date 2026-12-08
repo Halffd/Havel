@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdarg>
+#include <array>
 #include <memory>
 #include <vector>
 #include <string>
@@ -340,11 +341,16 @@ int64_t havel_tointeger(HavelState* H, int idx) {
 }
 
 const char* havel_tostring(HavelState* H, int idx) {
-    static std::string buf;
+    // Host functions convert several arguments before copying them. One
+    // shared string invalidates earlier results when the next assignment
+    // frees its capacity, so rotate independent thread-local buffers.
+    static thread_local std::array<std::string, 16> buffers;
+    static thread_local size_t next_buffer = 0;
     int t = havel_gettop(H);
     int i = idx >= 0 ? idx : t + idx;
     if (i < 0 || i >= t) return "";
     const auto& v = H->stack[i];
+    auto& buf = buffers[next_buffer++ % buffers.size()];
     if (H->vm) {
         // Authoritative resolver for both VM id kinds (chunk-table
         // StringValId, heap StringId). H->strings must not be consulted

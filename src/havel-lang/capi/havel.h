@@ -96,6 +96,8 @@ int havel_isthread(HavelState *H, int idx);
 int havel_toboolean(HavelState *H, int idx);
 double havel_tonumber(HavelState *H, int idx);
 int64_t havel_tointeger(HavelState *H, int idx);
+// The returned pointer remains valid for the next 16 havel_tostring calls
+// on the current thread. Copy it when a longer lifetime is needed.
 const char *havel_tostring(HavelState *H, int idx);
 size_t havel_rawlen(HavelState *H, int idx);
 

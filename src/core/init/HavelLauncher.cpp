@@ -3410,9 +3410,18 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
           // Config hash folds in the runtime build id, the ELF target,
           // and the core/full profile: the ELF links the runtime's
           // static libs, so a runtime change must invalidate.
+          //
+          // The binary's OWN build id (pipelineFp carries the ELF GNU
+          // build-id, which changes exactly when the link inputs change)
+          // is part of the key too. HAVEL_MODULE_BUILD_ID alone is
+          // computed at CONFIGURE time from a fixed ABI-header list, so
+          // a change to the AOT link command or the generated stub
+          // (both in HavelLauncher.cpp, not an ABI header) left the key
+          // unchanged and the cache served a STALE ELF - the rebuilt
+          // binary kept the old stub and the old link line.
           const std::string aotConfigHash =
               inc::fingerprintString(std::string(HAVEL_MODULE_BUILD_ID_STR(HAVEL_MODULE_BUILD_ID)) +
-                                     ":" + normalizeTargetOS(cfg.targetOS) + ":" +
+                                     ":" + pipelineFp + ":" + normalizeTargetOS(cfg.targetOS) + ":" +
                                      (coreProfile ? "core" : "full"))
                   .value;
           inc::IncrementalConfig aotConfig;
@@ -3509,6 +3518,15 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
 
               // Generate arrays for function metadata
               stub << "#include <cstdint>\n";
+              // The AOT binary embeds a full VM (havel_vm_init_standalone*),
+              // so runtime source compilation works - but only if the
+              // parse+compile pipeline is installed behind the VM's module
+              // compiler hook. Without this, eval() (and any runtime
+              // `use` of a source module) aborts with
+              // "eval(): no compiler available in this runtime".
+              // Forward-declared rather than included: the stub is compiled
+              // by a bare clang++ invocation with no project include path.
+              stub << "namespace havel::compiler { bool registerSourceModuleCompilerHook(); }\n";
               stub << "extern \"C\" uint64_t __main__(void*, uint64_t*, uint32_t);\n";
               stub << "extern \"C\" void* " << initWithFuncsSymbol << "(\n";
               stub << "    const char**, uint32_t,\n";
@@ -3520,6 +3538,10 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
               stub << "    const uint32_t*, const uint64_t*, uint32_t,\n";
               stub << "    const char*);\n";
               stub << "int main() {\n";
+              // Install the parse+compile pipeline before the VM starts, so
+              // eval() and runtime `use` of source modules work in the AOT
+              // binary. Mirrors src/main.cpp's startup order.
+              stub << "    havel::compiler::registerSourceModuleCompilerHook();\n";
               stub << "    const char* strings[] = {\n";
               const auto &chunkStrings = chunk->getAllStrings();
               for (size_t i = 0; i < chunkStrings.size(); ++i) {
@@ -3686,14 +3708,46 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
             linkCmd = "clang++ -flto -fuse-ld=lld \"" + stubPath + "\" \"" + nativeObjPath +
                       "\" -o \"" + binPath + "\" -Wl,--export-dynamic";
             std::string exePath = Env::executable();
+            std::string libDir;
             if (!exePath.empty()) {
-              std::string libDir = std::filesystem::path(exePath).parent_path().string();
+              libDir = std::filesystem::path(exePath).parent_path().string();
               linkCmd += " -L\"" + libDir + "\"";
             }
             if (coreProfile) {
-              linkCmd += " -lhavel_aot_core_shim -lhavel_lang_core";
+              // The core shim's havel_vm_init_standalone_core path calls
+              // into the host API (createHostContext, initializeServiceRegistry,
+              // IO::IO, HotkeyManager, ...). Those live in libhavel_core.a,
+              // so the core profile needs it too - without it the link
+              // fails with a wall of undefined havel:: symbols.
+              linkCmd += " -lhavel_aot_core_shim -lhavel_lang_core -lhavel_core";
+              // The runtime still references the ORC JIT constructor and the
+              // cranelift backend shim (hclb_*), both excluded from
+              // libhavel_lang_core's source list. Pull them from the
+              // compiler archive and the cranelift backend archive.
+              linkCmd += " -lhavel_compiler";
+              if (!libDir.empty()) {
+                linkCmd += " -L\"" + libDir + "/cranelift-backend\"";
+              }
+              linkCmd += " -lhavel_cranelift_backend";
             } else {
-              linkCmd += " -lhavel_lang -lhavel_core";
+              // The full profile links the SAME archives the havel
+              // executable links: havel_lang is an INTERFACE umbrella
+              // (CMakeLists.txt:2846) expanding to havel_runtime +
+              // havel_compiler, so it has no archive of its own and
+              // "-lhavel_lang" fails with "unable to find library".
+              // libhavel_core.a supplies the host API symbols the AOT
+              // stub's havel_vm_init_standalone* path needs.
+              linkCmd += " -lhavel_runtime -lhavel_compiler -lhavel_core";
+              // The cranelift backend archive carries hclb_* (the JIT
+              // backend shim); without it the link fails on
+              // hclb_create_with_symbols and friends. It lives in a
+              // subdirectory of the build tree, so add that directory to
+              // the search path rather than hardcoding a relative path
+              // (the link runs with an arbitrary cwd).
+              if (!libDir.empty()) {
+                linkCmd += " -L\"" + libDir + "/cranelift-backend\"";
+              }
+              linkCmd += " -lhavel_cranelift_backend";
               // havel_modules is a static archive only when module plugins
               // are disabled (CMakeLists.txt:1057-1060). With
               // ENABLE_MODULE_PLUGINS=ON, havel_modules is an INTERFACE

@@ -1,0 +1,60 @@
+// What: parenthesized UI elements, colon-named options, nested blocks,
+//       interpolation, optional chaining, and nullish coalescing.
+// Why: the declarative UI parser previously accepted only a bare string after
+//      an element name and treated parenthesized children as parent methods.
+// Expected: the requested panel syntax builds the equivalent element tree and
+//           forwards named options as the window options object.
+
+roots = []
+
+fn makeElement(kind, value) {
+  el = {kind: kind, value: value, children: []}
+  el.add = fn(child) {
+    el.children.push(child)
+    el
+  }
+  el
+}
+
+ui = {
+  window: fn(title, opts) {
+    el = makeElement("window", {title: title, opts: opts})
+    roots.push(el)
+    el
+  },
+  row: fn() { makeElement("row", null) },
+  text: fn(content) { makeElement("text", content) }
+}
+
+output = {w: 1920}
+workspaces = {active: 3}
+clock = {now: fn() {
+  {format: fn(fmt) { "18:42" }}
+}}
+window = {focused: fn() { null }}
+
+ui {
+    window("panel", x: 0, y: 0, w: output.w, h: 32) {
+        row {
+            text("workspaces: ${workspaces.active}")
+            text(clock.now().format("%H:%M"))
+            text(window.focused()?.title ?? "")
+        }
+    }
+}
+
+assert(#roots == 1, "ui block creates one root window")
+panel = roots[0]
+assert(panel.value.title == "panel", "positional window title is preserved")
+assert(panel.value.opts.x == 0, "x option is forwarded")
+assert(panel.value.opts.y == 0, "y option is forwarded")
+assert(panel.value.opts.w == 1920, "w option evaluates output.w")
+assert(panel.value.opts.h == 32, "h option is forwarded")
+assert(#panel.children == 1, "window owns its row")
+
+row = panel.children[0]
+assert(row.kind == "row", "bare row block creates a row element")
+assert(#row.children == 3, "row owns all three text elements")
+assert(row.children[0].value == "workspaces: 3", "text interpolation is evaluated")
+assert(row.children[1].value == "18:42", "nested clock calls are evaluated")
+assert(row.children[2].value == "", "optional chaining and nullish fallback are evaluated")

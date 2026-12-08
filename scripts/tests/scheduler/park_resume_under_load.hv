@@ -1,0 +1,39 @@
+// Pins: park_resume_under_load — a goroutine parked on a
+// fiber-suspending host call (EXTERNAL wait) must keep making progress
+// while the pump runs. Before dbe9f3a99, hasPendingWork() ignored
+// event-driven awaiters: the tick that would drain the
+// ASYNC_HOST_COMPLETE event was skipped, and the parked goroutine never
+// woke (the "all goroutines stop but hotkeys still trigger" stall).
+// what: joiner goroutine parks on thread.join in a loop; ticker
+//   goroutine sleeps and counts; both must reach their targets.
+// expected: joiner-done polls>=20, ticker-done done>=40, PASS.
+// Before the fix: joiner froze at 0-1 parks.
+// Manual-run: scripts/tests/ is not auto-collected.
+//   havel --headless -m scripts/tests/scheduler/park_resume_under_load.hv
+polls = 0
+done = 0
+go fn joiner() {
+  loop {
+    t = thread.spawn(fn() {})
+    thread.join(t)
+    polls = polls + 1
+    if polls >= 20 { break }
+  }
+  fs.append("/tmp/sched_probe.log", "joiner-done polls=$polls\n")
+}
+go fn ticker() {
+  loop {
+    sleep(50)
+    done = done + 1
+    if done >= 40 { break }
+  }
+  fs.append("/tmp/sched_probe.log", "ticker-done done=$done\n")
+}
+sleep(6000)
+fs.append("/tmp/sched_probe.log", "final polls=$polls done=$done\n")
+if polls >= 20 && done >= 40 {
+  fs.append("/tmp/sched_probe.log", "PASS park_resume_under_load\n")
+  exit(0)
+}
+fs.append("/tmp/sched_probe.log", "FAIL park_resume_under_load polls=$polls done=$done\n")
+exit(1)

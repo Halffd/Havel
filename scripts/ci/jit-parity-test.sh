@@ -54,7 +54,7 @@ fi
 # valuesEqualDeep, not numeric coercion).
 CANDIDATES="for_loop_range for_loop_array for_loop_break loop_with_break \
 do_while closure_loop_capture chunk_navigator test_sorted_bare_global \
-test_issue_jit_string_ordering"
+test_issue_jit_string_ordering test_eval_tiering"
 
 # Known failures: the gate reports these LOUDLY as skips with the bug
 # reference. They are never silently dropped. Remove the entry when the

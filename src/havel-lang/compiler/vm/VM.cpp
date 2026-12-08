@@ -1146,9 +1146,19 @@ Value VM::executePersistent(const BytecodeChunk &chunk, const std::string &funct
     stack.pop_back();
   }
 
+  // Pin the result across the resumeGC() below. The value was just popped
+  // off the stack, so the collector - which only scans the stack, locals,
+  // globals and pinned external roots - can no longer see it. A heap result
+  // (string, array, object) would be swept while it is still the return
+  // value of this call. The pin is released when this scope ends, after
+  // the caller has the value back.
+  auto persistent_result_root = makeRoot(persistent_result);
+
   current_chunk = saved_chunk;
   resumeGC();
 
+  if (persistent_result_root.get())
+    persistent_result = *persistent_result_root.get();
   return persistent_result;
 }
 
@@ -3247,7 +3257,8 @@ void VM::doCall(Value callee_value, std::vector<Value> args) {
       if (stashed_return_ip_ >= 0) {
         cf.ip = static_cast<uint32_t>(stashed_return_ip_);
       } else {
-        cf.ip = currentFrame().ip + 1;
+        // C-API coroutine resumes have no interpreter caller frame.
+        cf.ip = frame_count_ > 0 ? currentFrame().ip + 1 : 0;
       }
       cf.locals = locals;
       {
@@ -5145,7 +5156,9 @@ void VM::doReturn() {
         immutable_locals_.clear();
         current_coroutine_id_ = caller.coroutine_id;
 
-        currentFrame().ip = caller.ip;
+        if (frame_count_ > 0) {
+          currentFrame().ip = caller.ip;
+        }
 
         stack.clear();
         for (auto it = caller.stack.begin(); it != caller.stack.end(); ++it) {
@@ -5199,6 +5212,13 @@ void VM::tickScheduler(bool wait_for_sleepers) {
   // scheduler; re-check each tick so a goroutine that parked a moment
   // later still receives its result instead of sleeping forever.
   sched->sweepAbandonedExternals();
+  // Drain pending conditional-hotkey var changes. The full
+  // processGoroutines loop drains at its tick end (HavelEngine.hpp),
+  // but the REPL/hotkey pumps drive tickScheduler — without this, a
+  // `plk = true` from a goroutine or a REPL line did not re-arm
+  // `when plk` hotkeys until a hotkey getter read or a keypress
+  // happened to drain it (repl+script scheduler gap 1).
+  drainConditionalHotkeyPending();
 
   // bc.tick() semantics: a script explicitly advancing the scheduler
   // expects sleeping goroutines to make progress across ticks (the

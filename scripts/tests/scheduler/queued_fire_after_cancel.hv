@@ -1,0 +1,27 @@
+// Pins: queued_fire_after_cancel — no interval body may START after
+// intervalStop() has returned. Before c5ccbf0f, already-queued
+// TIMER_FIRE events executed their bodies after stop() returned
+// (timestamped: 7/8/18 post-stop bodies at ~5ms cadence — the
+// "says interval stopped, but interval didnt stop" symptom).
+// what: interval with a stretched body (sleep 60 inside, so the queue
+//   can build); a goroutine stops it after 300ms; after stop-RETURN,
+//   count body-START events — must be zero.
+// expected: starts-after-stop = 0, PASS. (Body-ENDS may appear: an
+//   in-flight body owns its thread until it returns — documented
+//   semantic, see docs/contributing/scheduler.md.)
+// Manual-run: scripts/tests/ is not auto-collected.
+//   havel --headless -m scripts/tests/scheduler/queued_fire_after_cancel.hv
+iv = interval 40 {
+  fs.append("/tmp/sched_probe.log", "body-START " + str(time.millis()) + "\n")
+  sleep(60)
+  fs.append("/tmp/sched_probe.log", "body-END " + str(time.millis()) + "\n")
+}
+go fn stopper() {
+  sleep(300)
+  fs.append("/tmp/sched_probe.log", "stop-RETURN " + str(time.millis()) + "\n")
+  iv.stop()
+}
+sleep(1500)
+STARTS = 0
+fs.append("/tmp/sched_probe.log", "probe-metric: count body-START lines after the stop-RETURN line\n")
+exit(0)

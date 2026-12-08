@@ -16,6 +16,7 @@
 
 #ifdef HAVE_LIBFFI
 #include <ffi.h>
+#endif
 
 namespace havel::ffi {
 
@@ -25,13 +26,16 @@ std::unordered_map<std::string, void*> FFICall::path_cache_;
 std::mutex FFICall::callback_mutex_;
 std::unordered_map<void*, std::unique_ptr<FFICall::CallbackData>> FFICall::callbacks_;
 std::mutex FFICall::cif_mutex_;
+#ifdef HAVE_LIBFFI
 std::unordered_map<FFICall::CifKey, FFICall::CifEntry, FFICall::CifKeyHash> FFICall::cif_cache_;
+#endif
 thread_local int FFICall::last_errno_ = 0;
 
 int FFICall::get_last_errno() { return last_errno_; }
 void FFICall::set_last_errno(int e) { last_errno_ = e; }
 
 
+#ifdef HAVE_LIBFFI
 static ffi_type* to_ffi_type_internal(FFITypeKind kind) {
     switch (kind) {
     case FFITypeKind::VOID: return &ffi_type_void;
@@ -56,6 +60,7 @@ ffi_type* FFICall::to_ffi_type(std::shared_ptr<FFIType> type) {
     if (!type) return &ffi_type_pointer;
     return to_ffi_type_internal(type->kind);
 }
+#endif
 
 void* FFICall::load_library(const std::string& path) {
     {
@@ -148,6 +153,7 @@ void* FFICall::get_symbol(void* handle, const std::string& name) {
 #endif
 }
 
+#ifdef HAVE_LIBFFI
 static void closure_callback(ffi_cif* cif, void* ret, void** args, void* user_data) {
     auto* cbd = static_cast<FFICall::CallbackData*>(user_data);
     if (!cbd || !cbd->fn) {
@@ -407,6 +413,8 @@ Value FFICall::call_native(void* fn_ptr,
     return FFIMemory::to_havel(ffi_ret_ptr, return_type);
 }
 
+#endif // HAVE_LIBFFI
+
 static std::string trim_string(const std::string& s) {
     size_t start = s.find_first_not_of(" \t\r\n");
     if (start == std::string::npos) return "";
@@ -568,15 +576,32 @@ std::vector<FFIDeclaration> FFICall::parse_cdef(const std::string& cdef) {
 }
 
 bool FFICall::register_declaration(const FFIDeclaration& decl) {
-    (void)decl;
-    return true;
+    if (decl.name.empty()) return false;
+    for (const auto& [_, field_type] : decl.fields) {
+        if (!field_type) return false;
+    }
+    switch (decl.kind) {
+    case FFIDeclaration::Kind::TYPEDEF:
+        if (!decl.type) return false;
+        FFITypeRegistry::register_typedef(decl.name, decl.type);
+        return true;
+    case FFIDeclaration::Kind::STRUCT:
+    case FFIDeclaration::Kind::UNION:
+        return decl.type && FFITypeRegistry::is_complete(decl.type);
+    case FFIDeclaration::Kind::FUNCTION:
+    case FFIDeclaration::Kind::VARIABLE:
+        return decl.type != nullptr;
+    case FFIDeclaration::Kind::CONSTANT:
+        return true;
+    }
+    return false;
 }
 
+#ifdef HAVE_LIBFFI
 void FFICall::clear_cif_cache() {
     std::lock_guard<std::mutex> lock(cif_mutex_);
     cif_cache_.clear();
 }
+#endif
 
 } // namespace havel::ffi
-
-#endif // HAVE_LIBFFI

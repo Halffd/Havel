@@ -774,6 +774,95 @@ Only classes using `@` have receiver semantics.
 9. No garbage printing	Only print on error or final result
 10. Regression test named after bug	test_issue_42_upvalue_capture.hv
 
+## Agent Discipline: Stop Exploring, Start Engineering
+
+The objective is to complete the requested task, not to produce an exhaustive
+exploration transcript.
+
+### 1. Exploration Has a Budget
+
+- Inspect the relevant implementation paths once.
+- Use targeted searches instead of repeatedly running the same command.
+- Once the implementation path and constraints are established, stop exploring
+  and implement.
+- Do not repeat a command unless the previous result was incomplete, stale, or
+  materially changed.
+- If a command produces no new information, do not rerun it without a specific
+  hypothesis.
+- After two unsuccessful attempts at the same approach, change strategy.
+
+### 2. Make Reasonable Engineering Decisions
+
+Do not ask the user to decide ordinary implementation details.
+
+Choose the smallest implementation consistent with the existing architecture,
+conventions, and requirements.
+
+Ask only when:
+
+- A genuinely irreversible decision is required.
+- Requirements conflict.
+- User data could be affected.
+- Multiple architectures have materially different long-term consequences that
+  cannot be resolved from the existing design.
+
+Do not ask permission to perform an already requested task.
+
+### 3. Environmental Failures Are Not Automatic Stop Conditions
+
+When the environment is constrained:
+
+1. Identify the actual failure.
+2. Determine whether it is related to the change.
+3. Use a smaller or more targeted verification.
+4. Preserve available evidence.
+5. Continue with independent work.
+
+Do not repeatedly retry a test that is predictably blocked by the same
+environmental condition.
+
+Do not claim environmental failures prove correctness.
+
+Do not abandon the entire task because one optional verification step is
+unavailable.
+
+### 4. No Repetitive Narration
+
+Do not emit progress messages describing every command, file inspection, or
+attempted approach.
+
+Do not repeat the same diagnosis in multiple messages.
+
+Do not produce long explanations of why a command timed out unless the timeout
+materially changes the engineering decision.
+
+Keep internal exploration internal.
+
+### 5. Completion Reports Must Be Concise
+
+Default final report:
+
+- **Changed:** What was implemented.
+- **Verified:** Tests and actual results.
+- **Unverified:** Only material remaining gaps.
+- **Commit:** Hash, if committed.
+
+Do not include a full exploration history.
+
+Do not repeatedly apologize for environmental limitations.
+
+Do not ask the user to perform work that the agent can reasonably complete
+itself.
+
+### 6. Never Confuse Activity With Progress
+
+Repeated searches, repeated failed builds, repeated explanations, and repeated
+requests for permission are not progress.
+
+When stuck, identify the missing information and choose a different method.
+
+The goal is a verified implementation, not an impressive transcript.
+
 ## Debugging Discipline
 
 Debugging is an evidence-driven process. Do not discard evidence when changing hypotheses.
@@ -1354,14 +1443,67 @@ If the evidence does not establish completion, continue investigating or report 
 
 ## Build and command execution policy
 
-* Run builds, tests, and other long-running commands in the foreground whenever possible.
-* Never background a build using `&`, `nohup`, `setsid`, or similar mechanisms unless explicitly requested.
-* Never start duplicate builds while an earlier build is still running.
-* Do not repeatedly poll commands using `sleep` loops. Prefer waiting for the original command to return its exit status.
-* Do not use repeated sleep-and-grep cycles to monitor build progress.
-* For commands that exceed the available foreground timeout, use a persistent terminal or a supported wait mechanism rather than launching another build.
-* Report the actual exit status and relevant final output. Do not claim success merely because an executable exists.
-* Preserve existing build processes and artifacts unless explicitly instructed to terminate or clean them.
+### Persistent execution
+
+Do not treat tool-call completion as process completion.
+
+For builds, full test suites, sanitizer runs, Docker builds, package
+operations, large downloads, and other potentially long-running
+commands, use a persistent background execution facility. A background
+job must have:
+
+- a unique job ID;
+- captured stdout and stderr;
+- a queryable running/completed state;
+- a recorded exit status;
+- a recorded execution duration.
+
+Job lifecycle:
+
+1. Start the operation exactly once.
+2. Record its job ID.
+3. Poll the existing job rather than launching another copy.
+4. Retrieve relevant output while it runs.
+5. Wait for an actual terminal status before reporting completion.
+
+Do not interpret a polling timeout as process failure. Do not restart
+a job merely because a polling operation returned before the process
+completed. Do not kill a running job solely because it is taking
+longer than expected.
+
+### Foreground execution
+
+Use foreground execution for short, predictable commands and
+interactive operations. Use background execution for operations with
+unpredictable or potentially long execution times. Do not apply a
+universal execution-time threshold without considering the command's
+purpose and expected behavior — a running job is not a failed job.
+
+### Duplicate execution prevention
+
+Before starting an expensive operation, check whether an equivalent
+job is already running (`./build.sh locks`, `./build.sh jobs`). Never
+launch duplicate builds or test suites as a response to a missing or
+delayed tool response. Preserve job IDs and execution records across
+context compaction and agent handoffs. Do not use repeated
+sleep-and-grep cycles to monitor progress; poll the job record or
+wait for the terminal status.
+
+### Verification
+
+A background job is not verified merely because it started.
+A successful verification requires:
+
+- the original command to have completed;
+- its actual exit status to be available;
+- required output or test results to be captured;
+- all mandatory verification gates to have been satisfied.
+
+Report the actual exit status and relevant final output. Do not claim
+success merely because an executable exists. If the execution facility
+becomes unavailable, report the operation as BLOCKED or INCONCLUSIVE —
+never as passed.
+
 * Do not use sudo to work around permission errors in shared directories.
   A permission error in /host is itself a finding — report it, do not route
   around it. (Observed: a session built a shared build dir as root via

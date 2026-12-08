@@ -1,7 +1,5 @@
 #include "FFITypes.hpp"
 
-#ifdef HAVE_LIBFFI
-
 namespace havel::ffi {
 
 std::unordered_map<std::string, std::shared_ptr<FFIType>>& FFITypeRegistry::named_types() {
@@ -276,5 +274,3 @@ void FFITypeRegistry::register_typedef(const std::string& name, std::shared_ptr<
 }
 
 } // namespace havel::ffi
-
-#endif // HAVE_LIBFFI

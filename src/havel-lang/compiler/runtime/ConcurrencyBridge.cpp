@@ -226,10 +226,17 @@ Value ConcurrencyBridge::threadJoin(const std::vector<Value> &args) {
       // This drives the goroutine to completion via vm_->call()
       if (g->state == Scheduler::GoroutineState::Created) {
         Value result = vm_->call(g->callable, g->locals);
-        g->state = Scheduler::GoroutineState::Done;
+        // Route the Done transition through markGoroutineDone(): the raw
+        // `g->state = Done` write it replaces left the goroutine's pointer
+        // sitting in its run queue as a zombie (queue poisoning - pickNext
+        // logs [POP-DONE] and skips, but the slot is wasted until cleanup).
+        // markGoroutineDone stores with release ordering AND purges the
+        // queues under priority_mutex_, matching the yield()/yieldCurrent-
+        // AndCheckTimers() discipline.
         if (g->fiber) {
           g->fiber->state = FiberState::DONE;
         }
+        sched->markGoroutineDone(g);
         // Publish so a later join of the same target sees the same value.
         sched->publishCompletion(g, result);
         return result;

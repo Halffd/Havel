@@ -234,6 +234,8 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.setLock")));
     vm->setHostObjectField(keyboardObj, "reset",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.reset")));
+    vm->setHostObjectField(keyboardObj, "block_input",
+                           Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.block_input")));
     vm->setModuleNamespace("keyboard", Value::makeObjectId(keyboardObj.id));
 
     // Devices object: input device enumeration and routing.

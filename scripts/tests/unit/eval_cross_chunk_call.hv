@@ -1,0 +1,33 @@
+// Tests that eval() can call a function defined in the CALLING script.
+// Before the fix, the caller's function was a bare function-table index in
+// the caller's chunk. eval's chunk reused that index, so the call resolved
+// against the wrong chunk and died with "Argument count mismatch for tail
+// call to function index 0 (expected at most 0, got 1)".
+fn scriptLevelFn(x) {
+  return x * 2
+}
+
+val result = eval("scriptLevelFn(7)")
+if result != 14 {
+  print("FAIL eval-cross-chunk-call: expected 14, got " + str(result))
+  process.exit(255)
+}
+
+// The same function called with no arguments must also resolve correctly.
+fn noArgFn() {
+  return 99
+}
+val result2 = eval("noArgFn()")
+if result2 != 99 {
+  print("FAIL eval-cross-chunk-call: expected 99, got " + str(result2))
+  process.exit(255)
+}
+
+// Calling through app.eval must take the same path.
+val result3 = app.eval("scriptLevelFn(3)")
+if result3 != 6 {
+  print("FAIL eval-cross-chunk-call: expected 6, got " + str(result3))
+  process.exit(255)
+}
+
+return 14

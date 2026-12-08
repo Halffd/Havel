@@ -1,4 +1,5 @@
 #include "StateModule.hpp"
+#include "JsonValue.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <cstdlib>
@@ -54,51 +55,6 @@ bool saveFile(const std::string& path, const json& data) {
         return false;
     }
     return true;
-}
-
-json valueToJson(const VMApi& api, const Value& val) {
-    if (val.isNull()) return nullptr;
-    if (val.isBool()) return val.asBool();
-    if (val.isInt()) return val.asInt();
-    if (val.isDouble()) return val.asDouble();
-    if (val.isStringId() || val.isStringValId())
-        return api.resolveString(val);
-    if (val.isObjectId()) {
-        json obj = json::object();
-        for (const auto& key : api.getObjectKeys(val))
-            obj[key] = valueToJson(api, api.getField(val, key));
-        return obj;
-    }
-    if (val.isArrayId()) {
-        json arr = json::array();
-        uint32_t len = api.length(val);
-        for (uint32_t i = 0; i < len; i++)
-            arr.push_back(valueToJson(api, api.getAt(val, i)));
-        return arr;
-    }
-    return nullptr;
-}
-
-Value jsonToValue(const VMApi& api, const json& j) {
-    if (j.is_null()) return Value::makeNull();
-    if (j.is_boolean()) return Value::makeBool(j.get<bool>());
-    if (j.is_number_integer()) return Value::makeInt(j.get<int64_t>());
-    if (j.is_number_unsigned()) return Value::makeInt(static_cast<int64_t>(j.get<uint64_t>()));
-    if (j.is_number_float()) return Value::makeDouble(j.get<double>());
-    if (j.is_string()) return api.makeString(j.get<std::string>());
-    if (j.is_object()) {
-        auto obj = api.makeObject();
-        for (auto it = j.begin(); it != j.end(); ++it)
-            api.setField(obj, it.key(), jsonToValue(api, it.value()));
-        return obj;
-    }
-    if (j.is_array()) {
-        auto arr = api.makeArray();
-        for (const auto& item : j)
-            api.push(arr, jsonToValue(api, item));
-        return arr;
-    }
-    return Value::makeNull();
 }
 
 } // namespace

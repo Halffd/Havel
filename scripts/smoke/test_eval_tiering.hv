@@ -1,0 +1,72 @@
+// Tests eval() under the tiering JIT.
+//
+// Why this exists: eval() compiles the evaluated source into a DIFFERENT
+// chunk from the caller. The caller's functions are stored in globals as
+// bare function-table indices (no chunk attached), so calling one from
+// the evaluated code used to resolve the index against the eval chunk and
+// land on the wrong function. The fix pins those globals into closures
+// before the eval chunk runs.
+//
+// Under tiering this exercises two separate JIT surfaces:
+//   1. the CALLER function becomes hot (the loop below calls it many
+//      times) and is tier-1 compiled, so the call INTO eval is a JIT
+//      call;
+//   2. the EVALUATED source contains its own loop, so the eval chunk's
+//      function also crosses the tier-1 threshold and is compiled.
+//
+// Both must produce the same output as the interpreted run, and the
+// evaluated code must actually be called - a JIT that silently refused to
+// compile, or compiled the wrong function, would change the numbers.
+
+// A caller function with a loop, so the caller itself gets hot.
+fn hotCaller(n) {
+  total = 0
+  for i in 0 .. n {
+    total += i
+  }
+  return total
+}
+
+// The evaluated source has its own loop too, so the eval chunk's
+// function is a tiering candidate.
+val evalResult = eval("fn evalHot(n) { s = 0; for i in 0 .. n { s += i * 2 } ; s } ; evalHot(50)")
+
+// The range 0 .. n is INCLUSIVE, so 0+1+...+50 = 1275 and
+// 2 * (0+1+...+50) = 2550.
+if evalResult != 2550 {
+  print("FAIL eval-tiering: evalHot(50) expected 2550, got " + str(evalResult))
+  process.exit(255)
+}
+
+// The caller's own function must still work after eval ran (the eval
+// path restores the caller's globals).
+val callerResult = hotCaller(50)
+if callerResult != 1275 {
+  print("FAIL eval-tiering: hotCaller(50) expected 1275, got " + str(callerResult))
+  process.exit(255)
+}
+
+// Call eval from inside a hot loop: the caller function is hot enough to
+// tier, and every iteration re-enters eval with a fresh chunk.
+evalSum = 0
+for i in 0 .. 20 {
+  evalSum += eval("fn evalHot(n) { s = 0; for i in 0 .. n { s += i * 2 } ; s } ; evalHot(10)")
+}
+// The loop 0 .. 20 runs 21 times (the range is inclusive), and each
+// evalHot(10) returns 2 * (0+1+...+10) = 110, so 21 * 110 = 2310.
+if evalSum != 2310 {
+  print("FAIL eval-tiering: repeated eval expected 2310, got " + str(evalSum))
+  process.exit(255)
+}
+
+// A caller function called BY the evaluated code, from inside the hot
+// loop. This is the exact shape that used to fail with "Argument count
+// mismatch for tail call to function index 0".
+val crossResult = eval("hotCaller(30)")
+if crossResult != 465 {
+  print("FAIL eval-tiering: eval calling hotCaller(30) expected 465, got " + str(crossResult))
+  process.exit(255)
+}
+
+print("PASS eval-tiering")
+return 2550

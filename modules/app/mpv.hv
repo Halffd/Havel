@@ -1,102 +1,228 @@
-use socket
+use "net/socket" as sock
 use "std/json" as json
 
-class MPV {
-    // connection state
-    @path
-    @sock
-    @connected = false
-    @receiverRunning = false
-    @recvBuffer = ""
+val DEFAULT_SOCKET = "/tmp/mpvsocket"
+val OBSERVED_PROPERTIES = [
+    "pause",
+    "time-pos",
+    "duration",
+    "volume",
+    "speed",
+    "filename",
+    "fullscreen"
+]
 
-    // async request tracking
-    @nextRequestId = 1
-    @pending = {}
+// Fixed command arrays are immutable by convention and shared by all instances.
+val COMMANDS = {
+    playPause: ["cycle", "pause"],
+    stop: ["stop"],
+    quit: ["quit"],
+    playlistNext: ["playlist-next"],
+    playlistPrev: ["playlist-prev"],
+    playlistClear: ["playlist-clear"],
+    toggleMute: ["cycle", "mute"],
+    toggleFullscreen: ["cycle", "fullscreen"],
+    toggleOntop: ["cycle", "ontop"],
+    nextSubtitle: ["cycle", "sub"],
+    prevSubtitle: ["cycle", "sub", "down"],
+    toggleSubs: ["cycle", "sub-visibility"],
+    nextAudio: ["cycle", "audio"],
+    prevAudio: ["cycle", "audio", "down"],
+    screenshot: ["screenshot"],
+    subSeekPrev: ["sub-seek", -1],
+    subSeekNext: ["sub-seek", 1],
+    subSeekCurrent: ["sub-seek", 0],
+    toggleSecondarySubs: ["cycle", "secondary-sub-visibility"],
+    nextChapter: ["add", "chapter", 1],
+    prevChapter: ["add", "chapter", -1]
+}
 
-    // event system
-    @listeners = {}
+class EventBus {
+    listeners
 
-    // cached properties
-    @pause = false
-    @timePos = 0
-    @duration = 0
-    @volume = 100
-    @speed = 1.0
-    @filename = ""
-    @fullscreen = false
-
-    // computed values
-    @progress = 0
-
-    // Dummy init for class.new (does nothing)
-    fn init() {}
-
-    // Factory method - creates and initializes instance
-    @@fn new(path="/tmp/mpvsocket") {
-        val instance = {
-            _class: MPV,
-            path: path,
-            sock: null,
-            connected: false,
-            receiverRunning: false,
-            recvBuffer: "",
-            nextRequestId: 1,
-            pending: {},
-            listeners: {},
-            pause: false,
-            timePos: 0,
-            duration: 0,
-            volume: 100,
-            speed: 1.0,
-            filename: "",
-            fullscreen: false,
-            progress: 0
-        }
-        instance.connect()
-        instance.observeDefaults()
-        instance.startReceiver()
-        instance
+    fn @() {
+        @listeners = {}
     }
 
-    fn connect() {
-        @sock = socket.UnixSocket()
-        @connected = @sock.connect(@path)
-        @connected
-    }
-
-    fn reconnect() {
-        if @sock != null {
-            @sock.close()
-        }
-        @connected = false
-        @connect()
-        // Re-register observers after reconnect
-        if @connected {
-            @observeDefaults()
-        }
-    }
-
-    fn ensureConnection() {
-        if !@connected {
-            @reconnect()
-        }
-        @connected
-    }
-
-    fn on(event, cb) {
+    fn on(event, handler) {
         if !@listeners.has(event) {
             @listeners[event] = []
         }
-        @listeners[event].push(cb)
+        @listeners[event].push(handler)
+        handler
     }
 
     fn emit(event, data=null) {
-        if !@listeners.has(event) {
-            return
+        if @listeners.has(event) {
+            for handler in @listeners[event] {
+                handler(data)
+            }
         }
-        for cb in @listeners[event] {
-            cb(data)
+    }
+
+    fn clear(event=null) {
+        if event == null {
+            @listeners = {}
+        } else {
+            @listeners[event] = []
         }
+    }
+}
+
+class MPVConnection {
+    path
+    fd
+    connected
+
+    fn @(path=DEFAULT_SOCKET) {
+        @path = path
+        @fd = -1
+        @connected = false
+    }
+
+    fn connect() {
+        @close()
+        fd = sock.create(sock.AF_UNIX, sock.SOCK_STREAM, 0)
+        if fd >= 0 {
+            rc = sock.connect(fd, @path, 0, sock.AF_UNIX)
+            if rc == 0 {
+                @fd = fd
+                @connected = true
+                sock.setNonBlocking(@fd)
+            } else {
+                sock.close(fd)
+            }
+        }
+        @connected
+    }
+
+    fn reconnect(path=null) {
+        if path != null {
+            @path = path
+        }
+        @connect()
+    }
+
+    fn alive() {
+        @connected && @fd >= 0
+    }
+
+    fn send(data) {
+        sent = -1
+        if @alive() {
+            sent = sock.sendAll(@fd, data, 0)
+        }
+        sent
+    }
+
+    fn recv(maxSize=8192) {
+        chunk = null
+        if @alive() {
+            chunk = sock.recv(@fd, maxSize, 0)
+        }
+        chunk
+    }
+
+    fn pollRead(timeoutMs=100) {
+        ready = false
+        if @alive() {
+            ready = sock.pollRead(@fd, timeoutMs)
+        }
+        ready
+    }
+
+    fn close() {
+        if @fd >= 0 {
+            sock.shutdown(@fd, sock.SHUT_RDWR)
+            sock.close(@fd)
+        }
+        @fd = -1
+        @connected = false
+    }
+}
+
+class MPVController {
+    conn
+    bus
+    defaultPath
+    connected
+    receiverRunning
+    recvBuffer
+    nextRequestId
+    nextObserverId
+    requestTimeoutMs
+    pending
+    observed
+    properties
+    pause
+    timePos
+    duration
+    volumeLevel
+    speed
+    filename
+    fullscreen
+    progress
+    lastError
+
+    fn init(path=DEFAULT_SOCKET) {
+        @defaultPath = path
+        @conn = MPVConnection(path)
+        @bus = EventBus()
+        @connected = false
+        @receiverRunning = false
+        @recvBuffer = ""
+        @nextRequestId = 1
+        @nextObserverId = 1
+        @requestTimeoutMs = 5000
+        @pending = {}
+        @observed = {}
+        @properties = {}
+        @pause = false
+        @timePos = 0
+        @duration = 0
+        @volumeLevel = 100
+        @speed = 1.0
+        @filename = ""
+        @fullscreen = false
+        @progress = 0
+        @lastError = null
+        @connect()
+    }
+
+    fn connect() {
+        @connected = @conn.connect()
+        if @connected {
+            @observed = {}
+            @startReceiver()
+            @observeDefaults()
+        }
+        @connected
+    }
+
+    fn reconnect(path=null) {
+        @pending = {}
+        @observed = {}
+        @connected = @conn.reconnect(path)
+        if @connected {
+            @startReceiver()
+            @observeDefaults()
+        }
+        @connected
+    }
+
+    fn ensureConnection() {
+        if !@isConnected() {
+            @reconnect()
+        }
+        @isConnected()
+    }
+
+    fn isConnected() {
+        @conn != null && @conn.alive()
+    }
+
+    fn alive() {
+        @isConnected()
     }
 
     fn requestId() {
@@ -106,172 +232,258 @@ class MPV {
     }
 
     fn send(command) {
-        print("[send] command: ${command} type: ${type(command)}")
-        if !@ensureConnection() {
-            return null
-        }
-        rid = @requestId()
-        req = {
-            command: command,
-            request_id: rid
-        }
-        print("[send] req: ${req}")
-        payload = json.stringify(req) + "\n"
-        print("[send] payload type: ${type(payload)} value: ${payload}")
-        sent = @sock.send(payload)
-        if sent < 0 {
-            @reconnect()
-            sent = @sock.send(payload)
-            if sent < 0 {
-                return null
+        rid = null
+        if @ensureConnection() {
+            rid = @requestId()
+            request = {command: command, request_id: rid}
+            payload = "${json.stringify(request)}\n"
+            @pending[rid] = null
+            sent = @conn.send(payload)
+            if sent < #payload {
+                @pending = {}
+                if @reconnect() {
+                    @pending[rid] = null
+                    sent = @conn.send(payload)
+                }
+            }
+            if sent < #payload {
+                if @pending.has(rid) {
+                    @pending.delete("${rid}")
+                }
+                @lastError = "send failed"
+                rid = null
             }
         }
-        @pending[rid] = null
         rid
     }
 
     fn cmd(command) {
+        response = null
         rid = @send(command)
-        if rid == null {
-            return null
+        if rid != null {
+            waited = 0
+            while @pending.has(rid) && @pending[rid] == null && waited < @requestTimeoutMs {
+                @poll()
+                sleep(1)
+                waited += 1
+            }
+            if @pending.has(rid) {
+                response = @pending[rid]
+                @pending.delete("${rid}")
+            }
+            if response == null {
+                @lastError = "request timeout"
+            }
         }
-        while @pending[rid] == null {
-            sleep(0.001)
+        response
+    }
+
+    fn sendRaw(raw) {
+        sent = -1
+        if @ensureConnection() {
+            sent = @conn.send("${raw}\n")
         }
-        result = @pending[rid]
-        delete @pending[rid]
+        sent
+    }
+
+    // Event callbacks run on the caller's fiber. Call poll() from event loops.
+    fn startReceiver() {
+        @receiverRunning = true
+        @poll()
+    }
+
+    fn stopReceiver() {
+        @receiverRunning = false
+    }
+
+    fn poll() {
+        chunks = 0
+        if @isConnected() {
+            chunk = @conn.recv(8192)
+            while chunk != null {
+                if chunk == "" {
+                    @_handleDisconnect()
+                    chunk = null
+                } else {
+                    @_consume(chunk)
+                    chunks += 1
+                    chunk = @conn.recv(8192)
+                }
+            }
+        }
+        chunks
+    }
+
+    fn _handleDisconnect() {
+        @conn.close()
+        @connected = false
+        @pending = {}
+        @observed = {}
+        @recvBuffer = ""
+    }
+
+    fn _consume(chunk) {
+        @recvBuffer = "${@recvBuffer}${chunk}"
+        lines = @recvBuffer.split("\n")
+        @recvBuffer = lines.pop()
+        lineIndex = 0
+        while lineIndex < lines.len() {
+            line = lines[lineIndex]
+            lineIndex += 1
+            if line.trim() != "" {
+                msg = json_native.parse(line)
+                if msg == null {
+                    throw "Invalid JSON from mpv: ${line}"
+                }
+                if msg.has("request_id") {
+                    if @pending.has(msg.request_id) {
+                        @pending[msg.request_id] = msg
+                    }
+                } else if msg.has("event") && @receiverRunning {
+                    @handleEvent(msg)
+                }
+            }
+        }
+    }
+
+    fn handleEvent(msg) {
+        if msg.event == "property-change" && msg.has("name") {
+            value = null
+            if msg.has("data") {
+                value = msg.data
+            }
+            @_cacheProperty(msg.name, value)
+            @bus.emit("property:${msg.name}", value)
+            @bus.emit("property-change", msg)
+        } else {
+            @bus.emit(msg.event, msg)
+        }
+    }
+
+    fn _cacheProperty(name, value) {
+        @properties[name] = value
+        if name == "pause" {
+            @pause = value
+        } else if name == "time-pos" {
+            @timePos = value
+        } else if name == "duration" {
+            @duration = value
+        } else if name == "volume" {
+            @volumeLevel = value
+        } else if name == "speed" {
+            @speed = value
+        } else if name == "filename" {
+            @filename = value
+        } else if name == "fullscreen" {
+            @fullscreen = value
+        }
+    }
+
+    fn getCached(name, fallback=null) {
+        value = fallback
+        if @properties.has(name) {
+            value = @properties[name]
+        }
+        value
+    }
+
+    fn getProperty(name) {
+        value = null
+        response = @cmd(["get_property", name])
+        if response != null && response.error == "success" && response.has("data") {
+            value = response.data
+            @_cacheProperty(name, value)
+        }
+        value
+    }
+
+    fn setProperty(name, value) {
+        response = @cmd(["set_property", name, value])
+        if response != null && response.error == "success" {
+            @_cacheProperty(name, value)
+        }
+        response
+    }
+
+    fn observeDefaults() {
+        for name in OBSERVED_PROPERTIES {
+            @observe(name)
+        }
+    }
+
+    fn observe(name) {
+        result = null
+        if @observed.has(name) {
+            result = @observed[name]
+        } else {
+            observerId = @nextObserverId
+            @nextObserverId += 1
+            rid = @send(["observe_property", observerId, name])
+            if rid != null {
+                @observed[name] = observerId
+                result = observerId
+            }
+        }
         result
     }
 
-    fn startReceiver() {
-        if @receiverRunning {
-            return
-        }
-        @receiverRunning = true
-        // Capture self explicitly for the thread closure
+    fn observeProperty(name, handler) {
+        @bus.on("property:${name}", handler)
+        @observe(name)
+    }
+
+    fn on(event, handler) {
+        @bus.on(event, handler)
+    }
+
+    fn emit(event, data=null) {
+        @bus.emit(event, data)
+    }
+
+    fn clear(event=null) {
+        @bus.clear(event)
+    }
+
+    fn onPause(handler) {
+        @observeProperty("pause", handler)
+    }
+
+    fn onSeek(handler) {
+        @on("seek", handler)
+    }
+
+    fn onFileLoaded(handler) {
+        @on("file-loaded", handler)
+    }
+
+    fn bindProgress(handler) {
         self = @
-        thread.spawn(fn(self) {
-            while self.receiverRunning {
-                if !self.ensureConnection() {
-                    sleep(1)
-                    continue
-                }
-                chunk = self.sock.recv(8192)
-                if chunk == "" {
-                    self.connected = false
-                    sleep(1)
-                    continue
-                }
-                self.recvBuffer += chunk
-                while self.recvBuffer.has("\n") {
-                    idx = self.recvBuffer.find("\n")
-                    line = self.recvBuffer.sub(0, idx)
-                    self.recvBuffer = self.recvBuffer.sub(idx + 1)
-                    if line.trim() == "" {
-                        continue
-                    }
-                    msg = json.parse(line)
-                    if msg.has("request_id") {
-                        self.pending[msg.request_id] = msg
-                    }
-                    else if msg.has("event") {
-                        self.handleEvent(msg)
-                    }
+        @on("property-change", fn(msg) {
+            if msg.name == "time-pos" || msg.name == "duration" {
+                if self.duration > 0 {
+                    self.progress = self.timePos / self.duration
+                    handler(self.progress)
                 }
             }
         })
     }
 
-    fn handleEvent(msg) {
-        ev = msg.event
-        if ev == "property-change" {
-            name = msg.name
-            if name == "pause" {
-                @pause = msg.data
-            }
-            else if name == "time-pos" {
-                @timePos = msg.data
-            }
-            else if name == "duration" {
-                @duration = msg.data
-            }
-            else if name == "volume" {
-                @volume = msg.data
-            }
-            else if name == "speed" {
-                @speed = msg.data
-            }
-            else if name == "filename" {
-                @filename = msg.data
-            }
-            else if name == "fullscreen" {
-                @fullscreen = msg.data
-            }
-            @emit("property-change", msg)
-        }
-        else if ev == "pause" {
-            @pause = msg.data
-        }
-        else if ev == "seek" {
-            @emit("seek", msg)
-        }
-        else if ev == "file-loaded" {
-            @filename = @getProperty("filename")
-            @emit("file-loaded", @filename)
-        }
-        else if ev == "playback-restart" {
-            @emit("playback-restart")
-        }
-        @emit(ev, msg)
-    }
-
-    fn observeDefaults() {
-        @observe("pause")
-        @observe("time-pos")
-        @observe("duration")
-        @observe("volume")
-        @observe("speed")
-        @observe("filename")
-        @observe("fullscreen")
-    }
-
-    fn observe(name) {
-        @send([
-            "observe_property",
-            0,
-            name
-        ])
-    }
-
-    fn getProperty(name) {
-        resp = @cmd([
-            "get_property",
-            name
-        ])
-        if resp == null {
-            return null
-        }
-        resp.data
-    }
-
-    fn setProperty(name, value) {
-        @cmd([
-            "set_property",
-            name,
-            value
-        ])
-    }
-
     fn playPause() {
-        @cmd(["cycle", "pause"])
+        @cmd(COMMANDS.playPause)
+    }
+
+    fn play() {
+        @setProperty("pause", false)
     }
 
     fn stop() {
-        @cmd(["stop"])
+        @cmd(COMMANDS.stop)
     }
 
     fn quit() {
-        @cmd(["quit"])
+        rid = @send(COMMANDS.quit)
+        @close()
+        rid
     }
 
     fn loadfile(file) {
@@ -283,226 +495,262 @@ class MPV {
     }
 
     fn next() {
-        @cmd(["playlist-next"])
+        @playlistNext()
     }
 
     fn previous() {
-        @cmd(["playlist-prev"])
+        @playlistPrev()
     }
 
-    fn seek(seconds) {
-        @cmd([
-            "seek",
-            seconds,
-            "relative"
-        ])
+    fn seek(seconds, mode="relative") {
+        @cmd(["seek", seconds, mode])
+    }
+
+    fn seekForward(seconds=3) {
+        @cmd(["seek", seconds, "relative"])
+    }
+
+    fn seekBackward(seconds=3) {
+        distance = 0 - seconds
+        @cmd(["seek", distance, "relative"])
     }
 
     fn seekAbsolute(seconds) {
-        @cmd([
-            "seek",
-            seconds,
-            "absolute"
-        ])
+        @seek(seconds, "absolute")
     }
 
     fn seekPercent(percent) {
-        @cmd([
-            "seek",
-            percent,
-            "absolute-percent"
-        ])
+        @seek(percent, "absolute-percent")
     }
 
     fn volumeUp(delta=5) {
-        @cmd([
-            "add",
-            "volume",
-            delta
-        ])
+        @cmd(["add", "volume", delta])
     }
 
     fn volumeDown(delta=5) {
-        @cmd([
-            "add",
-            "volume",
-            -delta
-        ])
+        amount = 0 - delta
+        @cmd(["add", "volume", amount])
     }
 
-    fn setVolume(v) {
-        @cmd([
-            "set",
-            "volume",
-            v
-        ])
+    fn setVolume(level) {
+        @setProperty("volume", level)
+    }
+
+    fn volume(level) {
+        @setVolume(level)
     }
 
     fn toggleMute() {
-        @cmd([
-            "cycle",
-            "mute"
-        ])
+        @cmd(COMMANDS.toggleMute)
     }
 
-    fn speedUp(f=1.1) {
-        @cmd([
-            "multiply",
-            "speed",
-            f
-        ])
+    fn speedUp(factor=1.1) {
+        @cmd(["multiply", "speed", factor])
     }
 
-    fn slowDown(f=1.1) {
-        @cmd([
-            "multiply",
-            "speed",
-            1.0 / f
-        ])
+    fn slowDown(factor=1.1) {
+        @cmd(["multiply", "speed", 1.0 / factor])
+    }
+
+    fn setSpeed(value) {
+        @setProperty("speed", value)
     }
 
     fn resetSpeed() {
-        @setProperty(
-            "speed",
-            1.0
-        )
-    }
-
-    fn toggleFullscreen() {
-        @cmd([
-            "cycle",
-            "fullscreen"
-        ])
-    }
-
-    fn toggleOntop() {
-        @cmd([
-            "cycle",
-            "ontop"
-        ])
-    }
-
-    fn nextSubtitle() {
-        @cmd([
-            "cycle",
-            "sub"
-        ])
-    }
-
-    fn prevSubtitle() {
-        @cmd([
-            "cycle",
-            "sub",
-            "down"
-        ])
-    }
-
-    fn toggleSubs() {
-        @cmd([
-            "cycle",
-            "sub-visibility"
-        ])
-    }
-
-    fn nextAudio() {
-        @cmd([
-            "cycle",
-            "audio"
-        ])
-    }
-
-    fn prevAudio() {
-        @cmd([
-            "cycle",
-            "audio",
-            "down"
-        ])
-    }
-
-    fn screenshot() {
-        @cmd([
-            "screenshot"
-        ])
-    }
-
-    fn scriptMessage(name, args=[]) {
-        cmd = ["script-message", name]
-        for a in args {
-            cmd.push(a)
-        }
-        @cmd(cmd)
-    }
-
-    fn sendRaw(raw) {
-        @sock.send(raw + "\n")
-    }
-
-    fn bindProgress(cb) {
-        @on("property-change", fn(_) {
-            if @duration > 0 {
-                @progress = @timePos / @duration
-                cb(@progress)
-            }
-        })
+        @setSpeed(1.0)
     }
 
     fn addSpeed(delta) {
-        @cmd([
-            "add",
-            "speed",
-            delta
-        ])
+        @cmd(["add", "speed", delta])
     }
 
-    fn addSubScale(delta) {
-        @cmd([
-            "add",
-            "sub-scale",
-            delta
-        ])
+    fn cycle(property) {
+        @cmd(["cycle", property])
+    }
+
+    fn toggleFullscreen() {
+        @cmd(COMMANDS.toggleFullscreen)
+    }
+
+    fn toggleOntop() {
+        @cmd(COMMANDS.toggleOntop)
+    }
+
+    fn nextSubtitle() {
+        @cmd(COMMANDS.nextSubtitle)
+    }
+
+    fn prevSubtitle() {
+        @cmd(COMMANDS.prevSubtitle)
+    }
+
+    fn toggleSubs() {
+        @cmd(COMMANDS.toggleSubs)
+    }
+
+    fn subDelay(delta) {
+        @addSubDelay(delta)
     }
 
     fn addSubDelay(delta) {
-        @cmd([
-            "add",
-            "sub-delay",
-            delta
-        ])
+        @cmd(["add", "sub-delay", delta])
     }
 
-    fn subSeek(dir) {
-        @cmd([
-            "sub-seek",
-            dir
-        ])
+    fn subDelayForward(delta=0.1) {
+        @addSubDelay(delta)
     }
 
-    fn ipcSet(path) {
-        @path = path
-        @reconnect(path)
+    fn subDelayBackward(delta=0.1) {
+        amount = 0 - delta
+        @addSubDelay(amount)
     }
 
-    fn ipcReset() {
-        @ipcSet("/tmp/mpvsocket")
+    fn subScaleUp(delta=0.1) {
+        @addSubScale(delta)
+    }
+
+    fn subScaleDown(delta=0.1) {
+        amount = 0 - delta
+        @addSubScale(amount)
+    }
+
+    fn addSubScale(delta) {
+        @cmd(["add", "sub-scale", delta])
+    }
+
+    fn subSeek(direction) {
+        @cmd(["sub-seek", direction])
+    }
+
+    fn subSeekPrev() {
+        @cmd(COMMANDS.subSeekPrev)
+    }
+
+    fn subSeekNext() {
+        @cmd(COMMANDS.subSeekNext)
+    }
+
+    fn subSeekCurrent() {
+        @cmd(COMMANDS.subSeekCurrent)
+    }
+
+    fn toggleSecondarySubs() {
+        @cmd(COMMANDS.toggleSecondarySubs)
     }
 
     fn copySubtitle() {
         @scriptMessage("copy_current_subtitle")
     }
 
-    fn close() {
-        @receiverRunning = false
-        if @sock != null {
-            @sock.close()
-        }
-        @connected = false
+    fn nextAudio() {
+        @cmd(COMMANDS.nextAudio)
     }
 
-    fn isConnected() {
-        @connected && @sock != null && @sock.isAlive()
+    fn prevAudio() {
+        @cmd(COMMANDS.prevAudio)
+    }
+
+    fn audioDelayUp(delta=0.1) {
+        @cmd(["add", "audio-delay", delta])
+    }
+
+    fn audioDelayDown(delta=0.1) {
+        amount = 0 - delta
+        @cmd(["add", "audio-delay", amount])
+    }
+
+    fn zoomIn(delta=0.1) {
+        @cmd(["add", "video-zoom", delta])
+    }
+
+    fn zoomOut(delta=0.1) {
+        amount = 0 - delta
+        @cmd(["add", "video-zoom", amount])
+    }
+
+    fn resetZoom() {
+        @setProperty("video-zoom", 0)
+    }
+
+    fn panX(delta=0.1) {
+        @cmd(["add", "video-pan-x", delta])
+    }
+
+    fn panY(delta=0.1) {
+        @cmd(["add", "video-pan-y", delta])
+    }
+
+    fn resetPan() {
+        @setProperty("video-pan-x", 0)
+        @setProperty("video-pan-y", 0)
+    }
+
+    fn playlistNext() {
+        @cmd(COMMANDS.playlistNext)
+    }
+
+    fn playlistPrev() {
+        @cmd(COMMANDS.playlistPrev)
+    }
+
+    fn playlistClear() {
+        @cmd(COMMANDS.playlistClear)
+    }
+
+    fn playlistRemove(index) {
+        @cmd(["playlist-remove", index])
+    }
+
+    fn playlistMove(source, destination) {
+        @cmd(["playlist-move", source, destination])
+    }
+
+    fn nextChapter() {
+        @cmd(COMMANDS.nextChapter)
+    }
+
+    fn prevChapter() {
+        @cmd(COMMANDS.prevChapter)
+    }
+
+    fn setChapter(chapter) {
+        @setProperty("chapter", chapter)
+    }
+
+    fn screenshot() {
+        @cmd(COMMANDS.screenshot)
+    }
+
+    fn scriptMessage(name, args=[]) {
+        command = ["script-message", name]
+        for arg in args {
+            command.push(arg)
+        }
+        @cmd(command)
+    }
+
+    fn ipcSet(path) {
+        @reconnect(path)
+    }
+
+    fn ipcReset() {
+        @ipcSet(@defaultPath)
     }
 
     fn isPlaying() {
-        not @pause
+        @isConnected() && @pause == false
     }
+
+    fn close() {
+        @stopReceiver()
+        @conn.close()
+        @connected = false
+        @pending = {}
+        @observed = {}
+    }
+}
+
+// Keep the historical mp.MPV(path) construction API.
+fn MPV(path=DEFAULT_SOCKET) {
+    MPVController(path)
 }

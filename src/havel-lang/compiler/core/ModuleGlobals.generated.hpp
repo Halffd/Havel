@@ -58,6 +58,7 @@ inline constexpr const char *kModuleGlobals[] = {
     "interval",
     "io",
     "jit",
+    "json_native",
     "keyboard",
     "log",
     "lua",

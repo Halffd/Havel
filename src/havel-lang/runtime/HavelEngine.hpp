@@ -349,7 +349,62 @@ public:
             delete payload;
             if (!vm_)
               return;
+            compiler::VM *vm_raw = vm_.get();
             try {
+              // Drop callbacks for intervals stopped / timeouts cancelled
+              // after their TIMER_FIRE event was queued. This handler WINS
+              // the onEvent slot in every HavelEngine-based mode (it is
+              // registered AFTER vm_->setEventQueue, overwriting the VM's
+              // own handler), so the c5ccbf0f timer_id guard in
+              // executePendingTimerCallbacks never runs here — without
+              // this check, queued fires executed their bodies after the
+              // script's stop()/cancel() had returned ("says interval
+              // stopped, but interval didnt stop"). The heap objects
+              // survive until GC sweeps them; their flags are the
+              // authoritative cancellation signal.
+              if (!is_timeout) {
+                // interval fire: payload.timer_id is the IntervalRef id
+                // (both fromClosure and fromCallbackId interval
+                // producers set it to the interval id)
+                auto *interval = vm_raw->getHeap().interval(fire.timer_id);
+                if (!interval || !interval->isRunning()) {
+                  ::havel::debug("[HavelEngine] dropping TIMER_FIRE for "
+                                 "stopped/removed interval id={}",
+                                 fire.timer_id);
+                  return;
+                }
+              } else {
+                auto *timeout = vm_raw->getHeap().timeout(fire.timer_id);
+                if (!timeout || timeout->isCancelled()) {
+                  ::havel::debug("[HavelEngine] dropping TIMER_FIRE for "
+                                 "cancelled/removed timeout id={}",
+                                 fire.timer_id);
+                  return;
+                }
+              }
+              // Per-callback work bound. When no total budget is
+              // configured (max_instructions_ == 0, the production-daemon
+              // default), a timer body could loop forever and wedge the
+              // whole pump — proven 2026-12-03: an interval body with an
+              // infinite loop hung the process (RC=124). Arm a default of
+              // 50M instructions for the callback scope (matching hvtest's
+              // default), restore after. When a limit IS configured
+              // (hvtest), leave it alone.
+              const uint64_t saved_max = vm_raw->maxInstructions();
+              const bool budget_owner = (saved_max == 0);
+              if (budget_owner) {
+                vm_raw->setMaxInstructions(50000000ULL);
+              }
+              struct BudgetRestore {
+                compiler::VM *vm;
+                uint64_t saved;
+                bool own;
+                ~BudgetRestore() {
+                  if (own) {
+                    vm->setMaxInstructions(saved);
+                  }
+                }
+              } budget_restore{vm_raw, saved_max, budget_owner};
               compiler::Value result = fire.has_callback_id
                                            ? vm_->invokeCallback(fire.callback_id, {})
                                            : vm_->callFunction(fire.closure, {});

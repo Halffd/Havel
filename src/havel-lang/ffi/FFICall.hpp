@@ -43,7 +43,9 @@ public:
     static std::vector<struct FFIDeclaration> parse_cdef(const std::string& cdef);
     static bool register_declaration(const struct FFIDeclaration& decl);
 
+#ifdef HAVE_LIBFFI
     static void clear_cif_cache();
+#endif
 
     // errno captured immediately after the last ffi_call() invocation.
     // Thread-local so concurrent FFI calls don't interfere.

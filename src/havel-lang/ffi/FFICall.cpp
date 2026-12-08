@@ -26,7 +26,9 @@ std::unordered_map<std::string, void*> FFICall::path_cache_;
 std::mutex FFICall::callback_mutex_;
 std::unordered_map<void*, std::unique_ptr<FFICall::CallbackData>> FFICall::callbacks_;
 std::mutex FFICall::cif_mutex_;
+#ifdef HAVE_LIBFFI
 std::unordered_map<FFICall::CifKey, FFICall::CifEntry, FFICall::CifKeyHash> FFICall::cif_cache_;
+#endif
 thread_local int FFICall::last_errno_ = 0;
 
 int FFICall::get_last_errno() { return last_errno_; }
@@ -595,9 +597,11 @@ bool FFICall::register_declaration(const FFIDeclaration& decl) {
     return false;
 }
 
+#ifdef HAVE_LIBFFI
 void FFICall::clear_cif_cache() {
     std::lock_guard<std::mutex> lock(cif_mutex_);
     cif_cache_.clear();
 }
+#endif
 
 } // namespace havel::ffi

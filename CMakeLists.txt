@@ -1419,7 +1419,6 @@ list(APPEND COMMON_LIBS
     OpenGL::GL
     ${WAYLAND_LIBRARIES}
     ${DBUS_LIBRARIES}
-    ${PIPEWIRE_LIBRARIES}
     ${ALSA_LIBRARIES}
     Threads::Threads
 )
@@ -1904,7 +1903,7 @@ endforeach()
 if(NOT WINDOWS)
     string(APPEND _NATIVE_LINK_FLAGS " -lX11 -lXext -lXtst")
     string(APPEND _NATIVE_LINK_FLAGS " -lreadline")
-    string(APPEND _NATIVE_LINK_FLAGS " -lpipewire-0.3 -lasound")
+    string(APPEND _NATIVE_LINK_FLAGS " -lasound")
     string(APPEND _NATIVE_LINK_FLAGS " -ltesseract -lleptonica")
     string(APPEND _NATIVE_LINK_FLAGS " -lopencv_core -lopencv_imgproc -lopencv_imgcodecs")
 else()

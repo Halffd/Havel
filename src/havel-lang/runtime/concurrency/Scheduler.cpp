@@ -539,6 +539,35 @@ size_t Scheduler::suspendedAwaitingResume() const {
   return count;
 }
 
+bool Scheduler::hasStallIndicator() const {
+  std::lock_guard lock(goroutines_mutex_);
+  auto now = std::chrono::steady_clock::now();
+  for (const auto &[id, g] : goroutines_) {
+    if (!g || g->state.load(std::memory_order_acquire) != GoroutineState::Suspended)
+      continue;
+    if (g->persistent)
+      continue; // hotkey/update: parked by design, woken by wakeHotkey
+    // Overdue sleeper: wakeSleepingGoroutines should have promoted it.
+    {
+      std::lock_guard wm(g->wait_handle_mutex_);
+      if (g->wait_handle.type == AwaitableType::SLEEP &&
+          g->wait_handle.deadline != std::chrono::steady_clock::time_point{} &&
+          g->wait_handle.deadline < now)
+        return true;
+      // Parked with NO wait target and NO sleep: nothing will ever wake
+      // it (the lost-FFI-resume shape). HotkeyWait parked goroutines are
+      // persistent (excluded above); a non-persistent HotkeyWait would
+      // be anomalous, so count it too.
+      if (g->wait_handle.type == AwaitableType::NONE) {
+        auto sr = g->suspension_reason.load(std::memory_order_acquire);
+        if (sr == SuspensionReason::None || sr == SuspensionReason::HotkeyWait)
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool Scheduler::hasHotkeyWaitSuspended() const {
   std::lock_guard lock(goroutines_mutex_);
   for (const auto &[id, g] : goroutines_) {

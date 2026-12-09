@@ -721,11 +721,13 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
           // Only log when this null-stall actually persists: the pickNext-null
           // state is a *normal* transient whenever two goroutines are asleep at
           // once (the usual dual sleep+main pattern). Rate-limit to once per
-          // wall-clock second so healthy runs stay quiet and only a genuine
-          // freeze (same goroutines idle for seconds) becomes visible/decidable.
+          // wall-clock second, AND gate on a genuine lost-wakeup shape
+          // (hasStallIndicator: overdue sleeper or parked-with-no-wait-target)
+          // so healthy runs - including fully-idle hotkey daemons parked in
+          // HotkeyWait by design - stay quiet.
           static time_t s_last_stall_log = 0;
           time_t now_sec = ::time(nullptr);
-          if (now_sec != s_last_stall_log) {
+          if (now_sec != s_last_stall_log && scheduler_->hasStallIndicator()) {
             s_last_stall_log = now_sec;
             scheduler_->dumpGoroutineStates("pickNext-null stall");
           }

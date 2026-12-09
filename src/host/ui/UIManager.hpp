@@ -50,7 +50,7 @@ public:
     // most once per process. Returns the loaded ABI, or nullptr when it is
     // unavailable - the Qt version-skew case, which degrades to a logged
     // message instead of an unbootable binary.
-    const HavelToolkitABI *ensureQtToolkit();
+    const HavelToolkitABI *ensureToolkit();
 
     void registerToolkitExtensions(const ToolkitPlugin &toolkit) const;
 

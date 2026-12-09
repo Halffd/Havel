@@ -243,7 +243,7 @@ std::optional<ToolkitPlugin> UIManager::tryLoadToolkit(UIBackend::Api api) const
   return loader.loadToolkitPlugin(name);
 }
 
-const HavelToolkitABI *UIManager::ensureQtToolkit() {
+const HavelToolkitABI *UIManager::ensureToolkit() {
   // dlopen at most once per process: havel_gui's static initializer also
   // ran exactly once, before main(). On failure the loader already logged
   // the dlopen error; the in-process factory slots simply stay empty and

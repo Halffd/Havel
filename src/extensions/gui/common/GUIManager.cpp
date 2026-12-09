@@ -13,7 +13,7 @@ namespace havel {
 
 // Defined here (havel_gui) so core/io/EventListener.cpp can notify a live
 // Qt event loop on VM exit without libhavel_core.a referencing Qt symbols.
-void notifyQtExitLoop(int code) {
+void notifyHostExitLoop(int code) {
   if (QCoreApplication::instance()) QCoreApplication::exit(code);
 }
 

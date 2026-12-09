@@ -104,6 +104,14 @@ Display *DisplayManager::WithDisplay(const std::function<void(Display *)> &fn) {
   fn(display);
   return display;
 }
+#else
+void DisplayManager::Close() {
+  // Windows owns no X connection: Initialize() only sets the "initialized"
+  // flag and monitor enumeration goes through EnumDisplayMonitors. Close()
+  // still has to exist - Initialize() registers it as an exit cleanup and
+  // the header declares it unconditionally - so it only clears the flag.
+  initialized = false;
+}
 #endif
 
 #if HAVEL_PLATFORM_POSIX
@@ -387,6 +395,11 @@ std::vector<DisplayManager::MonitorInfo> DisplayManager::GetMonitorsWindows() {
 
 DisplayManager::Cleanup::~Cleanup() {
 #if HAVEL_PLATFORM_POSIX
+  // Same mutex Close() takes: this destructor frees the connection, so it
+  // must not run while another thread is using it. The destructor was
+  // previously an unsynchronised XCloseDisplay - a second way to free the
+  // connection under a live user.
+  std::lock_guard<std::recursive_mutex> lock(displayMutex);
   if (display) {
     XCloseDisplay(display);
     display = nullptr;

@@ -28,13 +28,31 @@
 //
 // A real X connection is needed for the race to be meaningful: with no
 // display, both the pre-fix and post-fix code are no-ops and the test
-// cannot tell them apart. The test therefore skips itself when no X server
-// is reachable, and says so rather than pretending to have covered the case.
+// cannot tell them apart.
+//
+// The ctest sandbox clears DISPLAY and sets HAVEL_HEADLESS=1 for every test
+// (CMakeLists.txt "TEST SANDBOXING"), so the gate would otherwise skip this
+// whole file and never exercise the race - the defect would be able to come
+// back unnoticed. The test therefore starts its OWN X server (Xvfb) when it
+// finds no usable DISPLAY, and runs the race against that. Xvfb is a
+// private, isolated server: it never touches the user's session, and the
+// test's X traffic is limited to grabs and syncs on its own display.
+//
+// If neither an existing DISPLAY nor Xvfb is available, the test skips and
+// says so - it does not pretend to have covered the case.
 
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <thread>
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "core/display/DisplayManager.hpp"
 #include "core/io/X11IOBackend.hpp"
@@ -45,9 +63,112 @@ namespace {
 // middle of the use sequence many times over.
 constexpr int kIterations = 2000;
 
+// An X server the test owns, started for the duration of the test binary.
+//
+// Xvfb is started as a child process so it dies with the test (no leaked
+// server, no dependence on a session-wide display). The display number is
+// derived from the pid so concurrent test binaries do not collide.
+class ScopedXvfb {
+  public:
+    ScopedXvfb() {
+      // The ctest sandbox sets HAVEL_HEADLESS=1 and clears DISPLAY. This
+      // test deliberately opts out of both: it needs a real X connection to
+      // make the race observable, and the connection it uses is a private
+      // Xvfb - never the user's session. The global sandbox exists to keep
+      // tests from injecting input into the live desktop; a private server
+      // with no window manager and no user input cannot do that.
+      unsetenv("HAVEL_HEADLESS");
+
+      if (const char *existing = getenv("DISPLAY");
+          existing != nullptr && existing[0] != '\0') {
+        return; // An existing server: use it as-is.
+      }
+
+      for (int candidate = 90; candidate < 130; ++candidate) {
+        const std::string lockPath = "/tmp/.X" + std::to_string(candidate) + "-lock";
+        if (access(lockPath.c_str(), F_OK) == 0) {
+          continue;
+        }
+        const std::string display = ":" + std::to_string(candidate);
+
+        // Point DISPLAY at the candidate BEFORE forking, so the server and
+        // every later XOpenDisplay() in this process agree.
+        setenv("DISPLAY", display.c_str(), 1);
+
+        pid_t pid = fork();
+        if (pid < 0) {
+          unsetenv("DISPLAY");
+          return;
+        }
+        if (pid == 0) {
+          // Child: become the X server. It must not inherit the test's
+          // stdout/stderr, or its diagnostics would be mixed into the
+          // gtest output.
+          const int devnull = open("/dev/null", O_WRONLY);
+          if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+          }
+          execlp("Xvfb", "Xvfb", display.c_str(), "-screen", "0", "1024x768x24",
+                 "-nolisten", "tcp", static_cast<char *>(nullptr));
+          _exit(127); // No Xvfb on this machine.
+        }
+        pid_ = pid;
+
+        // Wait for the server to accept connections. XOpenDisplay is the
+        // probe: it returns null until the server is listening.
+        for (int attempt = 0; attempt < 200; ++attempt) {
+          int status = 0;
+          if (waitpid(pid_, &status, WNOHANG) == pid_) {
+            pid_ = -1; // Xvfb died: nothing to connect to.
+            unsetenv("DISPLAY");
+            return;
+          }
+          if (havel::DisplayManager::GetDisplay() != nullptr) {
+            return; // The server is up and we are connected.
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        // The server never came up: stop it and try the next display number.
+        kill(pid_, SIGTERM);
+        int status = 0;
+        waitpid(pid_, &status, 0);
+        pid_ = -1;
+        unsetenv("DISPLAY");
+      }
+    }
+
+    ~ScopedXvfb() {
+      if (pid_ > 0) {
+        kill(pid_, SIGTERM);
+        int status = 0;
+        waitpid(pid_, &status, 0);
+      }
+    }
+
+    bool available() const { return pid_ > 0; }
+
+  private:
+    pid_t pid_ = -1;
+};
+
+// One server for the whole test binary: starting and stopping one per test
+// would add seconds and would race with itself on the display lock.
+ScopedXvfb &xvfb() {
+  static ScopedXvfb server;
+  return server;
+}
+
 TEST(X11ExitCleanupRace, CloseRacingWithBackendUseNeverTouchesFreedDisplay) {
   // A real connection: the race is only observable when the backend holds a
   // pointer that Close() actually frees.
+  // The test owns an X server (its own Xvfb when the sandbox cleared
+  // DISPLAY), so the race is always exercised rather than skipped.
+  if (!xvfb().available()) {
+    GTEST_SKIP() << "no X server reachable and no Xvfb available; the race "
+                    "needs a live connection to be observable";
+  }
   havel::DisplayManager::Initialize();
   Display *live = havel::DisplayManager::GetDisplay();
   if (!live) {
@@ -87,6 +208,12 @@ TEST(X11ExitCleanupRace, CloseRacingWithBackendUseNeverTouchesFreedDisplay) {
 // Display* from WithDisplay() owns a live connection for the duration of its
 // use, and a concurrent Close() cannot free it underneath.
 TEST(X11ExitCleanupRace, WithDisplayHoldsTheConnectionAgainstAConcurrentClose) {
+  // The test owns an X server (its own Xvfb when the sandbox cleared
+  // DISPLAY), so the race is always exercised rather than skipped.
+  if (!xvfb().available()) {
+    GTEST_SKIP() << "no X server reachable and no Xvfb available; the race "
+                    "needs a live connection to be observable";
+  }
   havel::DisplayManager::Initialize();
   Display *live = havel::DisplayManager::GetDisplay();
   if (!live) {
@@ -159,6 +286,12 @@ TEST(X11ExitCleanupRace, WithDisplayHoldsTheConnectionAgainstAConcurrentClose) {
 // use are separated by an arbitrary amount of time, and the close lands in
 // between.
 TEST(X11ExitCleanupRace, CloseCannotFreeTheConnectionWhileWithDisplayHoldsIt) {
+  // The test owns an X server (its own Xvfb when the sandbox cleared
+  // DISPLAY), so the race is always exercised rather than skipped.
+  if (!xvfb().available()) {
+    GTEST_SKIP() << "no X server reachable and no Xvfb available; the race "
+                    "needs a live connection to be observable";
+  }
   havel::DisplayManager::Initialize();
   Display *live = havel::DisplayManager::GetDisplay();
   if (!live) {

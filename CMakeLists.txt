@@ -3842,6 +3842,40 @@ if(ENABLE_TESTS AND GTest_FOUND)
     )
     add_test(NAME io_x11_exit_cleanup_race_test COMMAND io_x11_exit_cleanup_race_test)
 
+    # havel::runExitCleanups - the cleanup ORDER was the defect, not the
+    # guards. The exit path registers the owner of the X connection
+    # (DisplayManager::Close) before its users (IO::cleanup), and running
+    # the cleanups in registration order freed the connection while the
+    # users still held a Display* - the process died in _XReply:
+    #
+    #   runExitCleanups -> IO::cleanup -> X11IOBackend::Cleanup
+    #                    -> XSync -> _XReply   (SIGSEGV)
+    #
+    # That is the stack in the user's REPL coredump (2026-11-22) and in
+    # coredump 3006494 (2026-11-27). The fix runs the cleanups in reverse
+    # registration order (LIFO): the users unwind first, the owner frees
+    # the connection last. The test states that rule directly, so it is
+    # checked on every machine and needs no X server.
+    add_executable(exit_cleanup_order_test
+        tests/exit_cleanup_order_ut.cpp
+    )
+    target_include_directories(exit_cleanup_order_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(exit_cleanup_order_test PRIVATE cxx_std_23)
+    target_link_libraries(exit_cleanup_order_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME exit_cleanup_order_test COMMAND exit_cleanup_order_test)
+
     # havel::ShouldRetrySelectInput - the rule that decides whether the X11
     # adapter re-requests the root window event subscription. The X server
     # refuses XSelectInput on the root window (BadAccess) while another

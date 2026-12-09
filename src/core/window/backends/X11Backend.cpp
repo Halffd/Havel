@@ -70,14 +70,33 @@ wID X11Backend::getActiveWindow() {
   }
 
   Display *display = DisplayManager::GetDisplay();
-  if (!display) { havel::error("[X11Backend] GetDisplay returned null"); }
   if (!display) {
-    if (!InitializeX11()) return 0;
+    // Stale-while-revalidate: a dead/transient display connection must
+    // NOT read as "no active window". Consumers (modeEval, conditional
+    // hotkeys) treat a 0 as a real focus loss and flip mode → disarm all
+    // conditionals; a momentary X11 failure then blocks every hotkey
+    // until the next successful flip. Return the last-known-good window
+    // instead; the 100ms poll re-queries and heals the cache when the
+    // connection returns.
+    if (!InitializeX11()) {
+      if (activeCache_.id != 0)
+        return activeCache_.id;
+      return 0;
+    }
     display = DisplayManager::GetDisplay();
+    if (!display) {
+      if (activeCache_.id != 0)
+        return activeCache_.id;
+      return 0;
+    }
   }
 
   Atom activeWindowAtom = XInternAtom(display, "_NET_ACTIVE_WINDOW", x11::XFalse);
-  if (activeWindowAtom == x11::XNone) return 0;
+  if (activeWindowAtom == x11::XNone) {
+    if (activeCache_.id != 0)
+      return activeCache_.id;
+    return 0;
+  }
 
   Atom actualType;
   int actualFormat;
@@ -91,11 +110,19 @@ wID X11Backend::getActiveWindow() {
   // (input focus / client list / enumerate), which may legitimately be an
   // inner window that needs a stable top-level ancestor.
   bool fromEwmh = false;
+  // Any query succeeding means the connection is healthy: a resulting 0
+  // is then a GENUINE no-active-window state (desktop focus). If every
+  // query errors, the connection is broken - serve last-known-good
+  // below instead of reporting a phantom focus loss (which flips
+  // mode/plk and disarms every conditional hotkey until the next
+  // successful flip).
+  bool anyQuerySucceeded = false;
 
   if (XGetWindowProperty(display, DefaultRootWindow(display), activeWindowAtom,
                           0, 1, x11::XFalse, XA_WINDOW, &actualType,
                           &actualFormat, &nitems, &bytesAfter,
                           &prop) == x11::XSuccess) {
+    anyQuerySucceeded = true;
     if (prop) {
       activeWindow = *reinterpret_cast<Window *>(prop);
       fromEwmh = true;
@@ -107,6 +134,7 @@ wID X11Backend::getActiveWindow() {
     Window focusedWindow = 0;
     int revertTo = 0;
     if (XGetInputFocus(display, &focusedWindow, &revertTo) != 0) {
+      anyQuerySucceeded = true;
       if (focusedWindow != 0 && focusedWindow != 1 && focusedWindow != DefaultRootWindow(display)) {
         activeWindow = focusedWindow;
       }
@@ -160,6 +188,13 @@ wID X11Backend::getActiveWindow() {
       }
       current = parentReturn;
     }
+  }
+
+  // Broken connection, no fallback succeeded: do NOT report a phantom
+  // "no active window" - keep the last-known-good id so mode watchers
+  // and conditional hotkeys ride the transient failure out.
+  if (activeWindow == 0 && !anyQuerySucceeded && activeCache_.id != 0) {
+    return activeCache_.id;
   }
 
   if (activeWindow != activeCache_.id) {

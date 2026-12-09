@@ -1,4 +1,5 @@
 #include "ui_shim.hpp"
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -248,12 +249,61 @@ void havel_ui_shim_set_pos(void* backend, int64_t id, int x, int y) {
     } catch (...) {}
 }
 
+// Accept both "font-size" and "fontSize" from scripts. The properties the
+// stylesheet reader consults are camelCase (fontSize, fontFamily, padding),
+// so a kebab-case key has to be normalized or the value never applies.
+static std::string normalizeStyleKey(const char* key) {
+    if (!key) return {};
+    std::string out;
+    bool upper = false;
+    for (const char* p = key; *p; ++p) {
+        if (*p == '-') {
+            upper = true;
+            continue;
+        }
+        if (upper) {
+            out += static_cast<char>(std::toupper(static_cast<unsigned char>(*p)));
+            upper = false;
+        } else {
+            out += *p;
+        }
+    }
+    return out;
+}
+
+// Font size, padding and the other numeric style properties are stored as
+// int64. The shim only has a C string, so a purely numeric value has to be
+// converted or applyStylesheet's int64 check rejects it and the style is
+// silently dropped.
+static bool numericStyleValue(const std::string& value, int64_t& out) {
+    if (value.empty()) return false;
+    size_t i = 0;
+    if (value[0] == '+' || value[0] == '-') i = 1;
+    if (i >= value.size()) return false;
+    int64_t acc = 0;
+    for (; i < value.size(); ++i) {
+        char c = value[i];
+        if (c < '0' || c > '9') return false;
+        acc = acc * 10 + (c - '0');
+        if (acc > (1 << 30)) return false;
+    }
+    out = (value[0] == '-') ? -acc : acc;
+    return true;
+}
+
 void havel_ui_shim_set_style(void* backend, int64_t id, const char* key, const char* value) {
     try {
         auto elem = findElem(be(backend), id);
         if (elem && key) {
-            PropValue pv = value ? PropValue(std::string(value)) : PropValue(nullptr);
-            be(backend)->applyStyle(elem, key, pv);
+            const std::string normKey = normalizeStyleKey(key);
+            PropValue pv;
+            int64_t numeric = 0;
+            if (value && numericStyleValue(value, numeric)) {
+                pv = PropValue(numeric);
+            } else {
+                pv = value ? PropValue(std::string(value)) : PropValue(nullptr);
+            }
+            be(backend)->applyStyle(elem, normKey, pv);
         }
     } catch (...) {}
 }

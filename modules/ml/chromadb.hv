@@ -1,0 +1,235 @@
+// chromadb.hv — vector-store module for Havel
+//
+// Ports src/engine/rag.py from TeyvatTranslator: retrieval-augmented
+// vocabulary search with embeddings and an LRU query cache. The source app
+// indexes Genshin terms with sentence-transformers into a Chroma collection,
+// queries by semantic similarity, and falls back to keyword matching when the
+// stack is absent.
+//
+// This module keeps both paths. Embeddings run in Python (_hml_backend.py)
+// because Havel has no tensor runtime; the bridge is py.import, since py.run
+// cannot return a value and py.call only imports modules. When the bridge or
+// the stack is missing, the same functions run the source app's keyword and
+// character-similarity fallback, so callers never branch on availability.
+
+use py
+use json
+
+COLLECTION_NAME = "genshin_vocab"
+QUERY_CACHE_MAX = 100
+FUZZY_THRESHOLD = 0.7
+
+_state = {ready: false, failed: null, handle: null, terms: [], exactIndex: {},
+          queryCache: {}, queryOrder: []}
+
+// py.import materializes the backend's callables; a helper that returns null
+// (module absent, optional dependency missing) must not be fed to json.parse,
+// which throws on null.
+fn _parseJson(value) {
+  if value == null { return null }
+  if type(value) != "string" { return null }
+  if value == "" { return null }
+  json.parse(value)
+}
+
+fn _backend() {
+  if _state.handle != null { return _state.handle }
+  if _state.failed != null && _state.failed != "" { return null }
+  if !py.available() {
+    _state.failed = "py bridge unavailable"
+    return null
+  }
+  _h = py.import("_hml_backend")
+  if _h == null {
+    _state.failed = "_hml_backend not importable"
+    return null
+  }
+  _state.handle = _h
+  _h
+}
+
+fn available() {
+  _backend() != null
+}
+
+// Loads the embedding model and binds the collection. Idempotent.
+fn _ensureStore() {
+  if _state.ready { return true }
+  _h = _backend()
+  if _h == null { return false }
+  _status = _parseJson(_h.load_store())
+  if _status == null || !_status.ok {
+    _state.failed = _status != null && _status.error != null ? _status.error : "store load failed"
+    return false
+  }
+  _state.ready = true
+  _state.failed = null
+  true
+}
+
+fn backend() {
+  if usingEmbeddings() { return "chromadb+sentence-transformers" }
+  "keyword fallback"
+}
+
+fn usingEmbeddings() {
+  _ensureStore()
+}
+
+// Indexes the vocabulary. Re-indexing is skipped when the collection already
+// holds the same number of documents, so repeated launches are cheap.
+fn index(terms) {
+  if terms == null { return false }
+  _state.terms = terms
+  _exact = {}
+  i = 0
+  while i < #terms {
+    _t = terms[i]
+    if _t.mandarin != null && _t.mandarin != "" { _exact[_t.mandarin] = _t }
+    i = i + 1
+  }
+  _state.exactIndex = _exact
+  _h = _backend()
+  if _h == null { return false }
+  _status = _parseJson(_h.index_terms(terms))
+  _status != null && _status.ok
+}
+
+fn getContext(text, topK) {
+  if topK == null || topK <= 0 { topK = 5 }
+  _cached = _queryCacheGet(text, topK)
+  if _cached != null { return _cached }
+  if usingEmbeddings() { _semanticSearch(text, topK) }
+  else { _keywordSearch(text, topK) }
+}
+
+fn _queryCacheGet(text, topK) {
+  key = text + "|" + str(topK)
+  if _state.queryCache.has(key) {
+    index = _state.queryOrder.indexOf(key)
+    if index >= 0 { _state.queryOrder.remove(index); _state.queryOrder.push(key) }
+    _state.queryCache[key]
+  } else { null }
+}
+
+fn _queryCachePut(key, value) {
+  if _state.queryCache.has(key) {
+    index = _state.queryOrder.indexOf(key)
+    if index >= 0 { _state.queryOrder.remove(index) }
+  }
+  _state.queryCache[key] = value
+  _state.queryOrder.push(key)
+  while #_state.queryOrder > QUERY_CACHE_MAX {
+    drop = _state.queryOrder[0]
+    _state.queryOrder.remove(0)
+    _state.queryCache.delete(drop)
+  }
+}
+
+fn _semanticSearch(text, topK) {
+  hits = []
+  _h = _backend()
+  if _h == null { return _keywordSearch(text, topK) }
+  _result = _parseJson(_h.semantic_search(text, topK))
+  if _result != null && _result.ok {
+    i = 0
+    while i < #_result.idxs {
+      _idx = int(_result.idxs[i])
+      if _idx >= 0 && _idx < #_state.terms { hits.push(_state.terms[_idx]) }
+      i = i + 1
+    }
+  }
+  _queryCachePut(text + "|" + str(topK), hits)
+  hits
+}
+
+fn _keywordSearch(text, topK) {
+  hits = []
+  seen = {}
+  exact = _state.exactIndex
+  if exact != null && exact.has(text) && !seen.has(text) {
+    hits.push(exact[text])
+    seen[text] = true
+  }
+  i = 0
+  while i < #_state.terms {
+    term = _state.terms[i]
+    mandarin = term.mandarin != null ? term.mandarin : ""
+    if mandarin != "" && text.find(mandarin) >= 0 && !seen.has(mandarin) {
+      hits.push(term)
+      seen[mandarin] = true
+    }
+    i = i + 1
+  }
+  if #hits == 0 {
+    i = 0
+    while i < #_state.terms {
+      term = _state.terms[i]
+      mandarin = term.mandarin != null ? term.mandarin : ""
+      if mandarin != "" && !seen.has(mandarin) {
+        score = _charSimilarity(text, mandarin)
+        if score >= FUZZY_THRESHOLD {
+          copy = {}
+          for k in term.keys() { copy[k] = term[k] }
+          copy["similarity"] = score
+          hits.push(copy)
+          seen[mandarin] = true
+        }
+      }
+      i = i + 1
+    }
+    hits = _sortByScore(hits)
+  } else {
+    hits = _sortByLength(hits)
+  }
+  if #hits > topK { hits = hits[0:topK] }
+  _queryCachePut(text + "|" + str(topK), hits)
+  hits
+}
+
+fn _charSimilarity(text1, text2) {
+  if text1 == "" || text2 == "" { return 0.0 }
+  left = {}
+  right = {}
+  for ch in text1 { left[ch] = true }
+  for ch in text2 { right[ch] = true }
+  union = {}
+  for ch in left.keys() { union[ch] = true }
+  for ch in right.keys() { union[ch] = true }
+  if #union == 0 { return 0.0 }
+  intersect = 0
+  for ch in left.keys() { if right.has(ch) { intersect = intersect + 1 } }
+  intersect / #union
+}
+
+fn _sortByScore(hits) {
+  a = []
+  i = 0
+  while i < #hits { a.push(hits[i]); i = i + 1 }
+  i = 1
+  while i < #a {
+    j = i
+    while j > 0 && a[j - 1].similarity < a[j].similarity {
+      tmp = a[j]; a[j] = a[j - 1]; a[j - 1] = tmp
+      j = j - 1
+    }
+    i = i + 1
+  }
+  a
+}
+
+fn _sortByLength(hits) {
+  a = []
+  i = 0
+  while i < #hits { a.push(hits[i]); i = i + 1 }
+  i = 1
+  while i < #a {
+    j = i
+    while j > 0 && #a[j - 1].mandarin < #a[j].mandarin {
+      tmp = a[j]; a[j] = a[j - 1]; a[j - 1] = tmp
+      j = j - 1
+    }
+    i = i + 1
+  }
+  a
+}

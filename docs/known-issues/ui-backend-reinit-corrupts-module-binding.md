@@ -70,3 +70,27 @@ The fix belongs in the module/scoping layer, not the wrapper: a fresh
 resolve `env` to the env module. Narrow the leak to a minimum reproducer
 without `ui.hv` (two modules, one global named `env` or `ffi`, a class
 method reading it) before changing resolution.
+## Follow-up: `use "py" as py` inside a module resolves to nothing (RESOLVED)
+
+The ML modules in `modules/ml/` hit a second instance of the same class of
+defect: `use "py" as py` at the top of a module binds nothing for that module's
+own functions, so every `py.*` call throws `Length operator requires array,
+string, object, or set`. `use "ffi" as ffi` and `use "net/http" as http` work
+fine in the same position, so the failure is specific to the globally
+published `py` namespace: the quoted module path form re-binds the name to an
+empty module object instead of inheriting the plugin's global.
+
+Resolution: use the unquoted form, `use py`, which inherits the published
+namespace. The four modules in `modules/ml/` now all use `use py`.
+
+Two further bridge facts discovered while building them and recorded here so
+they are not rediscovered:
+
+- `py.run(source)` cannot return a value. It compiles with `Py_file_input`
+  and returns `Value::makeNull()` unconditionally, so `print()` output is
+  NOT captured. Use `py.eval(expression)` for a value, or install a function
+  with `py.run` and call it through `py.import`.
+- `py.call(module, function, args...)` imports a MODULE and calls a function
+  in it; it cannot call a function defined by an earlier `py.run` in the
+  shared namespace. `py.import(name)` materializes that module's public
+  callables as direct fields, so `h.load_marian()` is the working pattern.

@@ -27,9 +27,14 @@ _state = UIState.new()
 // report success, otherwise every widget call runs against a null backend pointer.
 fn init(toolkitName) {
   if env.get("HAVEL_HEADLESS") == "1" { return false }
+  // Constructing a second Backend is not safe: the second construction
+  // fails with the UIState object passed to ffi.open instead of a path.
+  // A live backend is reused, so repeated init/isAvailable calls are
+  // idempotent. To force a fresh backend, call shutdown() first.
+  if _state.backend != null && _state.backend.ok() { return true }
   name = toolkitName != null ? toolkitName : _backend_mod.detectToolkit()
   if name == "" {
-    print("ui: no UI toolkit available (set HAVEL_BUILD_DIR or HAVEL_TOOLKIT_DIR)")
+    print("ui: no UI toolkit available (set HAVEL_BUILD_DIR / HAVEL_TOOLKIT_DIR)")
     return false
   }
   b = _backend_mod.Backend.new(name)

@@ -80,30 +80,33 @@ fn registerPointerEvents(element) {
   true
 }
 
+// Dispatches one pointer/key event to its handlers.
+//
+// The payload is read inside a goroutine so a handler that blocks cannot
+// stall the Qt loop, and the sequence check makes each event run exactly once.
+//
+// This function is NOT called from a timer callback: re-entering a module
+// function from a timer callback frees the module's globals map and aborts
+// under ASAN (see docs/known-issues/). Drive it from the main frame instead,
+// which is what startPointerLoop's caller does between pump() calls.
 fn pointerPoll(element, handlers) {
   if element == null || handlers == null { return }
-  _seq = _backendPointerSeq(element)
-  if _seq == null { return }
+  b = _requireBackend()
+  if b == null { return }
+  _seq = b.pointerEventSeq(element.id)
   if _seq <= element._lastEventSeq { return }
   element._lastEventSeq = _seq
-  _payload = _pointerPayload(element)
-  go fn() {
-    for _name in handlers.keys() {
-      _handler = handlers[_name]
-      if _handler != null { _handler(_payload) }
+  _payload = {x: _eventProp(b, element, "__eventX"), y: _eventProp(b, element, "__eventY"),
+              button: _eventProp(b, element, "__eventButton"), key: _eventProp(b, element, "__eventKey")}
+  go fn(payload, map) {
+    for _name in map.keys() {
+      _handler = map[_name]
+      if _handler != null { _handler(payload) }
     }
-  }
+  }(_payload, handlers)
 }
 
-// Reads the numeric event data the filter stored on the element. Returns a
-// single object so a handler gets position, button and key in one call.
-fn _pointerPayload(element) {
-  {x: _eventProp(element, "__eventX"), y: _eventProp(element, "__eventY"),
-   button: _eventProp(element, "__eventButton"), key: _eventProp(element, "__eventKey")}
-}
-
-fn _eventProp(element, name) {
-  b = _requireBackend()
+fn _eventProp(b, element, name) {
   if b == null { return 0 }
   b.getElementPropertyString(element.id, name)
 }
@@ -114,21 +117,31 @@ fn _backendPointerSeq(element) {
   b.pointerEventSeq(element.id)
 }
 
-// Starts the polling timer that drives dispatch. One timer per element is
-// deliberate: two timers reading the same sequence would deliver a second
-// copy of every event to whichever handler they own.
+// Registers the reserved event names so the C++ filter starts routing.
 //
-// timer.setInterval is used rather than the `interval N {}` statement form,
-// which cannot be wrapped inside a function.
-fn startPointerLoop(element, handlers, intervalMs) {
-  if element == null || handlers == null { return null }
-  if intervalMs == null || intervalMs <= 0 { intervalMs = 16 }
+// Call this BEFORE the element is realized (window(), before show()): the
+// service checks element->events at realize() time to decide whether to
+// install the filter, and a registration made after show() is too late.
+fn startPointerEvents(element) {
+  if element == null { return false }
   registerPointerEvents(element)
-  timer.setInterval(intervalMs, fn() { pointerPoll(element, handlers) })
+  true
 }
 
+// Call this from the main frame between pump() calls - NOT from inside a
+// timer callback. Re-entering a module function from a timer callback frees
+// the module's globals map (see docs/known-issues/), so the caller pumps:
+//
+//   startPointerEvents(w)
+//   while running {
+//     pointerPoll(w, handlers)   // once per pump
+//     ui.pump(60)
+//     sleep(30)
+//   }
+//
+// pointerPoll is a no-op unless the event sequence moved, so calling it more
+// often than events arrive is harmless and never duplicates a delivery.
 fn stopPointerLoop(timerId) {
-  if timerId != null { timer.clear(timerId) }
   null
 }
 

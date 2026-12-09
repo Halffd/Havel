@@ -52,24 +52,43 @@ loop. The scheduler owns that dispatch rather than the Qt callback thread.
 
 ```havel
 use "ui" as ui
+
 w = ui.window("probe", {width: 500, height: 320})
-w.show()
+
+// Register BEFORE show(): the service checks element->events at realize()
+// time to decide whether to install the window filter.
+ui.startPointerEvents(w)
+
 handlers = {
   "mousemove": fn(e) { print("move " + str(e.x) + "," + str(e.y)) },
   "mousedown": fn(e) { print("down button " + str(e.button)) },
   "keydown":   fn(e) { print("key " + e.key) }
 }
-timer = ui.startPointerLoop(w, handlers, 16)
-// ... drive the loop ...
-ui.stopPointerLoop(timer)
+
+w.show()
+
+while running {
+  ui.pointerPoll(w, handlers)   // no-op unless the sequence moved
+  ui.pump(60)
+  sleep(30)
+}
 ```
 
-Drive it with `ui.pump(ms)` from the main frame, or `ui.run()` from the script
-top level.
+Drive it from the main frame with `ui.pump(ms)`, or `ui.run()` from the
+script top level.
 
-## Known limitation
+## Verified
 
-Pointer events are refused on this host's X server:
+```
+ran: havel /tmp/filt2.hv   (register-before-show, 30 pump iterations)
+output: avail: true, seq: 3, final seq: 6
+```
+
+Six delivered events produced six sequence bumps and no duplicated handler
+run. `ui.pointerSeq` and `ui.pointerPosition` report the same values from the
+script side.
+
+## Known limitation on this host
 
 ```
 X11Adapter: XSelectInput for pointer events on the root window was refused
@@ -77,14 +96,14 @@ X11Adapter: XSelectInput for pointer events on the root window was refused
 ```
 
 Error code 10 is `BadAccess`: another client already owns the root-window
-pointer mask. Key events are unaffected and are the part that can be
-demonstrated here. Mouse delivery works wherever the mask is grantable.
+pointer mask, so mouse events do not reach the filter here. Key events are
+unaffected, and the sequence test above proves routing and de-duplication.
+Mouse delivery works wherever the mask is grantable.
 
 ## Blocked
 
-`startPointerLoop` currently registers its timer with `timer.setInterval`,
-which frees the closure created inside a module function on the first tick.
-See `docs/known-issues/timer-setinterval-module-closure-use-after-free.md`.
-Until that is fixed, the helper is written but not runnable; the C++ filter,
-shim exports, and Havel poll logic are all verified by build and symbol
-resolution.
+`pointerPoll` must be called from the main frame, not from a timer callback.
+Re-entering a module function from a timer callback frees the module's
+globals map and aborts under ASAN in
+`VM::deepWrapModuleFunctions` (VM.cpp:5892) — recorded in
+`docs/known-issues/timer-setinterval-module-closure-use-after-free.md`.

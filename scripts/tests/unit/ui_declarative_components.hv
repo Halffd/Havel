@@ -1,0 +1,91 @@
+// What: declarative aliases, named component options, and event handlers.
+// Why: button/column were not normalized to the public btn/col constructors,
+//      and named onClick/onChange values were passed as constructor options.
+// Expected: aliases build the right elements, named arguments reach their
+//           parameters, and both event forms register executable callbacks.
+
+roots = []
+clicks = 0
+
+fn makeElement(kind, props) {
+  el = {kind: kind, props: props, children: [], events: {}}
+  el.add = fn(child) {
+    el.children.push(child)
+    el
+  }
+  el.on = fn(name, handler) {
+    el.events[name] = handler
+    el
+  }
+  el
+}
+
+ui = {
+  window: fn(title, opts) {
+    el = makeElement("window", {title: title, opts: opts})
+    roots.push(el)
+    el
+  },
+  btn: fn(label) { makeElement("btn", {label: label}) },
+  col: fn() { makeElement("col", {}) },
+  checkbox: fn(label, checked) { makeElement("checkbox", {label: label, checked: checked}) },
+  slider: fn(min, max, value) { makeElement("slider", {min: min, max: max, value: value}) },
+  progress: fn(value, max) { makeElement("progress", {value: value, max: max}) },
+  icon: fn(name) { makeElement("icon", {name: name}) },
+  spacer: fn(size) { makeElement("spacer", {size: size}) },
+  toggle: fn(label, value) { makeElement("toggle", {label: label, value: value}) }
+}
+
+ui {
+    window("Controls", width: 640, height: 480, x: 10, y: 20) {
+        column {
+            button("Save", onClick: fn() { clicks += 1 })
+            checkbox("Enabled", checked: true) {
+                onChange => { clicks += 1 }
+            }
+            slider(min: 0, max: 100, value: 40)
+            progress(value: 40, max: 100)
+            icon("settings")
+            spacer(size: 12)
+            toggle("Dark", value: true)
+        }
+    }
+}
+
+assert(#roots == 1, "one controls window is created")
+win = roots[0]
+assert(win.props.opts.width == 640, "window width option")
+assert(win.props.opts.height == 480, "window height option")
+assert(win.props.opts.x == 10 && win.props.opts.y == 20, "window position options")
+assert(#win.children == 1 && win.children[0].kind == "col", "column maps to col")
+column = win.children[0]
+assert(#column.children == 7, "column contains every declared component")
+
+assert(column.children[0].kind == "btn", "button maps to btn")
+assert(column.children[0].props.label == "Save", "button label")
+assert(column.children[0].events.click != null, "named onClick registers click")
+column.children[0].events.click()
+assert(clicks == 1, "named onClick callback executes")
+
+assert(column.children[1].kind == "checkbox", "checkbox component")
+if column.children[1].props.checked != true {
+    print("checkbox checked=" + str(column.children[1].props.checked))
+}
+assert(column.children[1].props.checked == true, "checkbox checked option")
+assert(column.children[1].events.change != null, "arrow onChange registers change")
+column.children[1].events.change()
+assert(clicks == 2, "arrow onChange callback executes")
+
+assert(column.children[2].kind == "slider", "slider component")
+assert(column.children[2].props.min == 0, "slider minimum")
+assert(column.children[2].props.max == 100, "slider maximum")
+assert(column.children[2].props.value == 40, "slider value")
+assert(column.children[3].kind == "progress", "progress component")
+assert(column.children[3].props.value == 40 && column.children[3].props.max == 100,
+       "progress value and maximum")
+assert(column.children[4].kind == "icon" && column.children[4].props.name == "settings",
+       "icon component and name")
+assert(column.children[5].kind == "spacer" && column.children[5].props.size == 12,
+       "spacer component and size")
+assert(column.children[6].kind == "toggle" && column.children[6].props.value == true,
+       "toggle component and value")

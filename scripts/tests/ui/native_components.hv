@@ -1,0 +1,26 @@
+// Manual-run native component regression. Run with QT_QPA_PLATFORM=offscreen.
+// Verifies the real backend factories and named kwargs without showing a window.
+
+use ui
+
+w = ui.window("Native", {w: 320, h: 200, x: 5, y: 6})
+assert(type(w) == "object", "window factory")
+assert(type(ui.panel("left")) == "object", "panel factory")
+assert(type(ui.modal("Dialog")) == "object", "modal factory")
+assert(type(ui.btn(label = "Save")) == "object", "named button label")
+assert(type(ui.checkbox(label = "Enabled", checked = true)) == "object", "named checkbox options")
+assert(type(ui.slider(min = 0, max = 100, value = 40)) == "object", "named slider options")
+assert(type(ui.progress(value = 40, max = 100)) == "object", "named progress options")
+assert(type(ui.icon(name = "settings")) == "object", "named icon name")
+assert(type(ui.spacer(size = 12)) == "object", "named spacer size")
+assert(type(ui.toggle(label = "Dark", value = true)) == "object", "named toggle options")
+assert(type(ui.dropdown(options = ["A", "B"])) == "object", "named dropdown options")
+assert(type(ui.table(rows = 2, cols = 3)) == "object", "named table dimensions")
+assert(type(ui.flex(direction = "column")) == "object", "named flex direction")
+assert(type(ui.canvas(width = 100, height = 50)) == "object", "named canvas dimensions")
+
+button = ui.btn("Events")
+assert(type(button.on("click", fn() { 1 })) == "object", "native event registration")
+w.close()
+print("native components: PASS")
+process.exit(0)

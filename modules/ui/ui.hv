@@ -56,18 +56,26 @@ fn _initElement(el, id, elementType) {
   el._children = []
   el._parent = null
   el._eventHandlers = {}
+  el.x = 0
+  el.y = 0
+  el.width = 0
+  el.height = 0
   el
 }
 
 
 class Element {
-  id, _type, _children, _parent, _eventHandlers
+  id, _type, _children, _parent, _eventHandlers, x, y, width, height
   fn @(id, elementType) {
     @id = id
     @_type = elementType
     @_children = []
     @_parent = null
     @_eventHandlers = {}
+    @x = 0
+    @y = 0
+    @width = 0
+    @height = 0
   }
 
   fn add(child) {
@@ -106,12 +114,16 @@ class Element {
   }
 
   fn setSize(w, h) {
+    @width = w
+    @height = h
     b = _requireBackend()
     if b != null { b.setSize(@id, w, h) }
     self
   }
 
   fn setPos(x, y) {
+    @x = x
+    @y = y
     b = _requireBackend()
     if b != null { b.setPos(@id, x, y) }
     self
@@ -120,6 +132,10 @@ class Element {
   fn listen(eventType, handler) {
     @_eventHandlers[eventType] = handler
     self
+  }
+
+  fn on(eventType, handler) {
+    self.listen(eventType, handler)
   }
 
   fn unlisten(eventType) {
@@ -151,8 +167,13 @@ class Window : Element {
     id = b != null ? b.window(title != null ? title : "Window") : -1
     _initElement(self, id, "window")
     if opts != null {
-      if opts.has("width") && opts.has("height") {
-        self.setSize(opts.width, opts.height)
+      width = opts.has("w") ? opts.w : opts.has("width") ? opts.width : null
+      height = opts.has("h") ? opts.h : opts.has("height") ? opts.height : null
+      if width != null && height != null {
+        self.setSize(width, height)
+      }
+      if opts.has("x") && opts.has("y") {
+        self.setPos(opts.x, opts.y)
       }
     }
     self
@@ -465,6 +486,7 @@ fn window(title, opts) { Window.new(title, opts) }
 fn panel(side) { Panel.new(side) }
 fn modal(title) { Modal.new(title) }
 fn btn(label) { Btn.new(label) }
+fn button(label) { btn(label) }
 fn text(content) { Text.new(content) }
 fn label(content) { Label.new(content) }
 fn input(placeholder) { Input.new(placeholder) }
@@ -480,6 +502,7 @@ fn progress(value, max) { Progress.new(value, max) }
 fn spinner() { Spinner.new() }
 fn row() { Row.new() }
 fn col() { Col.new() }
+fn column() { col() }
 fn grid(cols) { Grid.new(cols) }
 fn table(rows, cols) { Table.new(rows, cols) }
 fn flex(direction) { Flex.new(direction) }

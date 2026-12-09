@@ -5,7 +5,7 @@
 // Expected: all fluent methods return self, value() returns "", add() skips
 //           parent/child links without a backend.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()
@@ -21,7 +21,14 @@ assert(win.hide() == win, "hide returns self")
 assert(win.close() == win, "close returns self")
 assert(win.setTitle("New") == win, "setTitle returns self")
 assert(win.setSize(640, 480) == win, "setSize returns self")
+assert(win.width == 640 && win.height == 480, "setSize records geometry")
 assert(win.setPos(10, 20) == win, "setPos returns self")
+assert(win.x == 10 && win.y == 20, "setPos records position")
+assert(win.on("click", fn() { 1 }) == win, "on registers an event and returns self")
+assert(win._eventHandlers.click != null, "on stores the callback")
+configured = ui.window("Configured", {w: 320, h: 200, x: 5, y: 6})
+assert(configured.width == 320 && configured.height == 200, "window w/h options set size")
+assert(configured.x == 5 && configured.y == 6, "window x/y options set position")
 assert(win.style("color", "red") == win, "style returns self")
 assert(win.value("typed") == "", "value setter has no result without a backend")
 assert(win.value() == "", "value getter returns empty string")

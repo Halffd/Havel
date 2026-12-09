@@ -5,7 +5,7 @@
 // Expected: widgets get id -1, fluent methods stay chainable, string/boolean
 //           helpers return documented empty values.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()

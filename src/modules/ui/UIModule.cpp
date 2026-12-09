@@ -69,28 +69,60 @@ static bool toBool(const Value &v) {
   return false;
 }
 
+static Value getArgValue(const VMApi &api, const std::vector<Value> &args,
+                         size_t index, const char *keyword = nullptr) {
+  if (args.size() <= index) return Value::makeNull();
+  const auto &candidate = args[index];
+  if (keyword && candidate.isObjectId() &&
+      api.getField(candidate, "__kwargs").isBool()) {
+    auto named = api.getField(candidate, keyword);
+    if (!named.isNull()) return named;
+  }
+  return candidate;
+}
+
 static std::string getStringArg(const VMApi &api,
                                 const std::vector<Value> &args,
                                 size_t index,
-                                const std::string &defaultVal = "") {
-  if (args.size() <= index)
-    return defaultVal;
-  return api.toString(args[index]);
+                                const std::string &defaultVal = "",
+                                const char *keyword = nullptr) {
+  auto value = getArgValue(api, args, index, keyword);
+  return value.isNull() ? defaultVal : api.toString(value);
 }
 
-static int getIntArg(const std::vector<Value> &args, size_t index,
-                     int defaultVal = 0) {
-  if (args.size() <= index)
-    return defaultVal;
-  return toInt(args[index]);
+static int getIntArg(const VMApi &api, const std::vector<Value> &args,
+                     size_t index, int defaultVal = 0,
+                     const char *keyword = nullptr) {
+  auto value = getArgValue(api, args, index, keyword);
+  return value.isNull() ? defaultVal : toInt(value);
 }
+
+static bool getBoolArg(const VMApi &api, const std::vector<Value> &args,
+                       size_t index, bool defaultVal = false,
+                       const char *keyword = nullptr) {
+  auto value = getArgValue(api, args, index, keyword);
+  return value.isNull() ? defaultVal : toBool(value);
+}
+
+static Value uiElementOn(const VMApi &api, const std::vector<Value> &args);
 
 static void attachElementToObject(const VMApi &api, Value obj,
                                   std::shared_ptr<ui::UIElement> element) {
   registerElement(element);
   api.setField(obj, "__element",
                Value::makeInt(static_cast<int64_t>(element->id)));
-  api.setField(obj, "on", api.makeFunctionRef("ui.element.on"));
+
+  // Function-ref fields do not receive the receiver as an argument. Bind it
+  // explicitly so `element.on("click", fn)` sees [element, event, callback].
+  std::string eventHandler = "ui.element." + std::to_string(element->id) + ".on";
+  api.registerFunction(eventHandler, [api, obj](const std::vector<Value> &args) {
+    std::vector<Value> forwarded;
+    forwarded.reserve(args.size() + 1);
+    forwarded.push_back(obj);
+    forwarded.insert(forwarded.end(), args.begin(), args.end());
+    return uiElementOn(api, forwarded);
+  });
+  api.setField(obj, "on", api.makeFunctionRef(eventHandler));
   api.setField(obj, "style", api.makeFunctionRef("ui.element.style"));
 }
 
@@ -104,11 +136,17 @@ static Value uiWindow(const VMApi &api, const std::vector<Value> &args) {
 
   if (args.size() > 1 && args[1].isObjectId()) {
     auto widthVal = api.getField(args[1], "width");
+    if (widthVal.isNull()) widthVal = api.getField(args[1], "w");
     if (!widthVal.isNull())
       elem->set("width", static_cast<int64_t>(toInt(widthVal)));
     auto heightVal = api.getField(args[1], "height");
+    if (heightVal.isNull()) heightVal = api.getField(args[1], "h");
     if (!heightVal.isNull())
       elem->set("height", static_cast<int64_t>(toInt(heightVal)));
+    auto xVal = api.getField(args[1], "x");
+    if (!xVal.isNull()) elem->set("x", static_cast<int64_t>(toInt(xVal)));
+    auto yVal = api.getField(args[1], "y");
+    if (!yVal.isNull()) elem->set("y", static_cast<int64_t>(toInt(yVal)));
     auto resizeVal = api.getField(args[1], "resizable");
     if (!resizeVal.isNull())
       elem->set("resizable", toBool(resizeVal));
@@ -127,8 +165,43 @@ static Value uiWindow(const VMApi &api, const std::vector<Value> &args) {
   return obj;
 }
 
+static Value uiPanel(const VMApi &api, const std::vector<Value> &args) {
+  std::string side = getStringArg(api, args, 0, "left", "side");
+  auto elem = requireUIBackend(api)->panel(side);
+  auto obj = api.makeObject();
+  attachElementToObject(api, obj, elem);
+  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  return obj;
+}
+
+static Value uiModal(const VMApi &api, const std::vector<Value> &args) {
+  std::string title = getStringArg(api, args, 0, "Dialog", "title");
+  auto elem = requireUIBackend(api)->modal(title);
+  auto obj = api.makeObject();
+  attachElementToObject(api, obj, elem);
+  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  return obj;
+}
+
+static Value uiToggle(const VMApi &api, const std::vector<Value> &args) {
+  std::string label = getStringArg(api, args, 0, "", "label");
+  bool value = getBoolArg(api, args, 1, false, "value");
+  auto elem = requireUIBackend(api)->toggle(label, value);
+  auto obj = api.makeObject();
+  attachElementToObject(api, obj, elem);
+  return obj;
+}
+
+static Value uiIcon(const VMApi &api, const std::vector<Value> &args) {
+  std::string name = getStringArg(api, args, 0, "", "name");
+  auto elem = requireUIBackend(api)->icon(name);
+  auto obj = api.makeObject();
+  attachElementToObject(api, obj, elem);
+  return obj;
+}
+
 static Value uiBtn(const VMApi &api, const std::vector<Value> &args) {
-  std::string label = getStringArg(api, args, 0, "Button");
+  std::string label = getStringArg(api, args, 0, "Button", "label");
   auto elem = requireUIBackend(api)->btn(label);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -136,7 +209,7 @@ static Value uiBtn(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiText(const VMApi &api, const std::vector<Value> &args) {
-  std::string content = getStringArg(api, args, 0, "");
+  std::string content = getStringArg(api, args, 0, "", "content");
   auto elem = requireUIBackend(api)->text(content);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -144,7 +217,7 @@ static Value uiText(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiLabel(const VMApi &api, const std::vector<Value> &args) {
-  std::string content = getStringArg(api, args, 0, "");
+  std::string content = getStringArg(api, args, 0, "", "content");
   auto elem = requireUIBackend(api)->label(content);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -152,7 +225,7 @@ static Value uiLabel(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiInput(const VMApi &api, const std::vector<Value> &args) {
-  std::string placeholder = getStringArg(api, args, 0, "");
+  std::string placeholder = getStringArg(api, args, 0, "", "placeholder");
   auto elem = requireUIBackend(api)->input(placeholder);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -161,7 +234,7 @@ static Value uiInput(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiTextarea(const VMApi &api, const std::vector<Value> &args) {
-  std::string placeholder = getStringArg(api, args, 0, "");
+  std::string placeholder = getStringArg(api, args, 0, "", "placeholder");
   auto elem = requireUIBackend(api)->textarea(placeholder);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -170,8 +243,8 @@ static Value uiTextarea(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiCheckbox(const VMApi &api, const std::vector<Value> &args) {
-  std::string label = getStringArg(api, args, 0, "");
-  bool checked = args.size() > 1 ? toBool(args[1]) : false;
+  std::string label = getStringArg(api, args, 0, "", "label");
+  bool checked = getBoolArg(api, args, 1, false, "checked");
   auto elem = requireUIBackend(api)->checkbox(label, checked);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -179,9 +252,9 @@ static Value uiCheckbox(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiSlider(const VMApi &api, const std::vector<Value> &args) {
-  int min = getIntArg(args, 0, 0);
-  int max = getIntArg(args, 1, 100);
-  int value = getIntArg(args, 2, 0);
+  int min = getIntArg(api, args, 0, 0, "min");
+  int max = getIntArg(api, args, 1, 100, "max");
+  int value = getIntArg(api, args, 2, 0, "value");
   auto elem = requireUIBackend(api)->slider(min, max, value);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -190,10 +263,11 @@ static Value uiSlider(const VMApi &api, const std::vector<Value> &args) {
 
 static Value uiDropdown(const VMApi &api, const std::vector<Value> &args) {
   std::vector<std::string> options;
-  if (args.size() > 0 && args[0].isArrayId()) {
-    size_t len = api.length(args[0]);
+  auto optionValues = getArgValue(api, args, 0, "options");
+  if (optionValues.isArrayId()) {
+    size_t len = api.length(optionValues);
     for (size_t i = 0; i < len; i++) {
-      options.push_back(api.toString(api.getAt(args[0], i)));
+      options.push_back(api.toString(api.getAt(optionValues, i)));
     }
   }
   auto elem = requireUIBackend(api)->dropdown(options);
@@ -203,7 +277,7 @@ static Value uiDropdown(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiImage(const VMApi &api, const std::vector<Value> &args) {
-  std::string path = getStringArg(api, args, 0, "");
+  std::string path = getStringArg(api, args, 0, "", "path");
   auto elem = requireUIBackend(api)->image(path);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -219,7 +293,7 @@ static Value uiDivider(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiSpacer(const VMApi &api, const std::vector<Value> &args) {
-  int size = getIntArg(args, 0, 10);
+  int size = getIntArg(api, args, 0, 10, "size");
   auto elem = requireUIBackend(api)->spacer(size);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -227,8 +301,8 @@ static Value uiSpacer(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiProgress(const VMApi &api, const std::vector<Value> &args) {
-  int value = getIntArg(args, 0, 0);
-  int max = getIntArg(args, 1, 100);
+  int value = getIntArg(api, args, 0, 0, "value");
+  int max = getIntArg(api, args, 1, 100, "max");
   auto elem = requireUIBackend(api)->progress(value, max);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -248,7 +322,7 @@ static Value uiSpinner(const VMApi &api, const std::vector<Value> &args) {
 // ============================================================================
 
 static Value uiMenu(const VMApi &api, const std::vector<Value> &args) {
-  std::string title = getStringArg(api, args, 0, "Menu");
+  std::string title = getStringArg(api, args, 0, "Menu", "title");
   auto elem = requireUIBackend(api)->menu(title);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -257,8 +331,8 @@ static Value uiMenu(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiMenuItem(const VMApi &api, const std::vector<Value> &args) {
-  std::string label = getStringArg(api, args, 0, "Item");
-  std::string shortcut = getStringArg(api, args, 1, "");
+  std::string label = getStringArg(api, args, 0, "Item", "label");
+  std::string shortcut = getStringArg(api, args, 1, "", "shortcut");
   auto elem = requireUIBackend(api)->menuItem(label, shortcut);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -294,7 +368,7 @@ static Value uiCol(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiGrid(const VMApi &api, const std::vector<Value> &args) {
-  int cols = getIntArg(args, 0, 2);
+  int cols = getIntArg(api, args, 0, 2, "cols");
   auto elem = requireUIBackend(api)->grid(cols);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -303,8 +377,8 @@ static Value uiGrid(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiTable(const VMApi &api, const std::vector<Value> &args) {
-  int rows = getIntArg(args, 0, 3);
-  int cols = getIntArg(args, 1, 2);
+  int rows = getIntArg(api, args, 0, 3, "rows");
+  int cols = getIntArg(api, args, 1, 2, "cols");
   auto elem = requireUIBackend(api)->table(rows, cols);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -314,7 +388,7 @@ static Value uiTable(const VMApi &api, const std::vector<Value> &args) {
 static Value uiFlex(const VMApi &api, const std::vector<Value> &args) {
   std::string direction = "row";
   if (args.size() > 0 && !args[0].isArrayId()) {
-    direction = getStringArg(api, args, 0, "row");
+    direction = getStringArg(api, args, 0, "row", "direction");
   }
   auto elem = requireUIBackend(api)->flex(direction);
   auto obj = api.makeObject();
@@ -332,8 +406,8 @@ static Value uiScroll(const VMApi &api, const std::vector<Value> &args) {
 }
 
 static Value uiCanvas(const VMApi &api, const std::vector<Value> &args) {
-  int width = getIntArg(args, 0, 800);
-  int height = getIntArg(args, 1, 600);
+  int width = getIntArg(api, args, 0, 800, "width");
+  int height = getIntArg(api, args, 1, 600, "height");
   auto elem = requireUIBackend(api)->canvas(width, height);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
@@ -461,8 +535,8 @@ static Value uiCanvasLine(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasLine(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                     getIntArg(args, 3, 0), getIntArg(args, 4, 0));
+    elem->canvasLine(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                     getIntArg(api, args, 3, 0), getIntArg(api, args, 4, 0));
   }
   return args[0];
 }
@@ -471,8 +545,8 @@ static Value uiCanvasRect(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasRect(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                     getIntArg(args, 3, 0), getIntArg(args, 4, 0));
+    elem->canvasRect(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                     getIntArg(api, args, 3, 0), getIntArg(api, args, 4, 0));
   }
   return args[0];
 }
@@ -481,8 +555,8 @@ static Value uiCanvasFillRect(const VMApi &api, const std::vector<Value> &args) 
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasFillRect(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                         getIntArg(args, 3, 0), getIntArg(args, 4, 0));
+    elem->canvasFillRect(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                         getIntArg(api, args, 3, 0), getIntArg(api, args, 4, 0));
   }
   return args[0];
 }
@@ -491,8 +565,8 @@ static Value uiCanvasCircle(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasCircle(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                       getIntArg(args, 3, 0));
+    elem->canvasCircle(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                       getIntArg(api, args, 3, 0));
   }
   return args[0];
 }
@@ -501,8 +575,8 @@ static Value uiCanvasFillCircle(const VMApi &api, const std::vector<Value> &args
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasFillCircle(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                           getIntArg(args, 3, 0));
+    elem->canvasFillCircle(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                           getIntArg(api, args, 3, 0));
   }
   return args[0];
 }
@@ -514,8 +588,8 @@ static Value uiCanvasArc(const VMApi &api, const std::vector<Value> &args) {
     double start = 0.0, span = 360.0;
     if (args.size() > 4 && args[4].isDouble()) start = args[4].asDouble();
     if (args.size() > 5 && args[5].isDouble()) span = args[5].asDouble();
-    elem->canvasArc(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                    getIntArg(args, 3, 0), start, span);
+    elem->canvasArc(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                    getIntArg(api, args, 3, 0), start, span);
   }
   return args[0];
 }
@@ -524,7 +598,7 @@ static Value uiCanvasText(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasDrawText(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
+    elem->canvasDrawText(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
                          getStringArg(api, args, 3, ""));
   }
   return args[0];
@@ -534,7 +608,7 @@ static Value uiCanvasMoveTo(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasMoveTo(getIntArg(args, 1, 0), getIntArg(args, 2, 0));
+    elem->canvasMoveTo(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0));
   }
   return args[0];
 }
@@ -543,7 +617,7 @@ static Value uiCanvasLineTo(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasLineTo(getIntArg(args, 1, 0), getIntArg(args, 2, 0));
+    elem->canvasLineTo(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0));
   }
   return args[0];
 }
@@ -552,9 +626,9 @@ static Value uiCanvasBezier(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasBezier(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                       getIntArg(args, 3, 0), getIntArg(args, 4, 0),
-                       getIntArg(args, 5, 0), getIntArg(args, 6, 0));
+    elem->canvasBezier(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                       getIntArg(api, args, 3, 0), getIntArg(api, args, 4, 0),
+                       getIntArg(api, args, 5, 0), getIntArg(api, args, 6, 0));
   }
   return args[0];
 }
@@ -563,8 +637,8 @@ static Value uiCanvasImage(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty()) return Value::makeNull();
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
-    elem->canvasDrawImage(getIntArg(args, 1, 0), getIntArg(args, 2, 0),
-                          getIntArg(args, 3, 0), getIntArg(args, 4, 0),
+    elem->canvasDrawImage(getIntArg(api, args, 1, 0), getIntArg(api, args, 2, 0),
+                          getIntArg(api, args, 3, 0), getIntArg(api, args, 4, 0),
                           getStringArg(api, args, 5, ""));
   }
   return args[0];
@@ -616,7 +690,7 @@ static Value uiCanvasSetFont(const VMApi &api, const std::vector<Value> &args) {
   auto elem = getElementFromObject(api, args[0]);
   if (elem) {
     elem->canvasSetFont(getStringArg(api, args, 1, "sans-serif"),
-                        getIntArg(args, 2, 12));
+                        getIntArg(api, args, 2, 12));
   }
   return args[0];
 }
@@ -995,6 +1069,26 @@ void registerUIModule(const compiler::VMApi &api) {
 #endif
 
   // Element creation
+  api.registerFunction("ui.panel",
+                       [api](const std::vector<Value> &args) {
+                         return uiPanel(api, args);
+                       });
+
+  api.registerFunction("ui.modal",
+                       [api](const std::vector<Value> &args) {
+                         return uiModal(api, args);
+                       });
+
+  api.registerFunction("ui.toggle",
+                       [api](const std::vector<Value> &args) {
+                         return uiToggle(api, args);
+                       });
+
+  api.registerFunction("ui.icon",
+                       [api](const std::vector<Value> &args) {
+                         return uiIcon(api, args);
+                       });
+
   api.registerFunction("ui.window",
                        [api](const std::vector<Value> &args) {
                          return uiWindow(api, args);
@@ -1389,6 +1483,10 @@ void registerUIModule(const compiler::VMApi &api) {
   // Register global 'ui' object
   auto uiObj = api.makeObject();
 
+  api.setField(uiObj, "panel", api.makeFunctionRef("ui.panel"));
+  api.setField(uiObj, "modal", api.makeFunctionRef("ui.modal"));
+  api.setField(uiObj, "toggle", api.makeFunctionRef("ui.toggle"));
+  api.setField(uiObj, "icon", api.makeFunctionRef("ui.icon"));
   api.setField(uiObj, "window", api.makeFunctionRef("ui.window"));
   api.setField(uiObj, "btn", api.makeFunctionRef("ui.btn"));
   api.setField(uiObj, "text", api.makeFunctionRef("ui.text"));
@@ -1409,6 +1507,8 @@ void registerUIModule(const compiler::VMApi &api) {
   api.setField(uiObj, "row", api.makeFunctionRef("ui.row"));
   api.setField(uiObj, "col", api.makeFunctionRef("ui.col"));
   api.setField(uiObj, "grid", api.makeFunctionRef("ui.grid"));
+  api.setField(uiObj, "table", api.makeFunctionRef("ui.table"));
+  api.setField(uiObj, "flex", api.makeFunctionRef("ui.flex"));
   api.setField(uiObj, "scroll", api.makeFunctionRef("ui.scroll"));
   api.setField(uiObj, "canvas", api.makeFunctionRef("ui.canvas"));
   api.setField(uiObj, "alert", api.makeFunctionRef("ui.alert"));

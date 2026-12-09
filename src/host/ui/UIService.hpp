@@ -27,6 +27,9 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QProgressBar>
+#include <QKeyEvent>
+#include <QMetaEnum>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
@@ -126,6 +129,11 @@ public:
   // returns the exit code passed to quit()
   int runEventLoop();
 
+  // Latest pointer/key event sequence number for the window holding this
+  // element, or 0 when it has no window. Lets a poller dispatch exactly once
+  // per event without a value-returning callback ABI.
+  int64_t pointerEventSeq(ui::ElementId elementId) const;
+
   // quitEventLoop(exitCode) - quits the event loop with given exit code
   void quitEventLoop(int exitCode = 0);
 
@@ -202,6 +210,129 @@ public:
   ScreenshotManager *getScreenshotManager();
 
 private:
+  // Routes Qt mouse and key events to the UIElement tree that registered
+  // them. A single instance is installed per top-level window, so a press or
+  // a move fires exactly once per gesture no matter how many descendants
+  // subscribed. Without this shared filter each subscribing element would
+  // need its own filter and every handler would run more than once.
+  //
+  // The element tree is owned by the service and outlives every filter, so
+  // the filter keeps a non-owning view of the root element. Owning it would
+  // keep every subtree alive for as long as the window exists.
+  //
+  // Event data is also written into element props (__eventX/__eventY/...)
+  // because the pure-Havel UI path has no C ABI to marshal closure
+  // arguments; a polling reader on the Havel side drains those props.
+  class PointerEventFilter : public QObject {
+  public:
+    PointerEventFilter(ui::UIElement *element, QObject *parent = nullptr)
+        : QObject(parent), element_(element) {}
+
+    void setElement(ui::UIElement *element) { element_ = element; }
+
+    // Monotonic per-filter sequence, bumped once per delivered event. The
+    // Havel poller compares it to the value it last saw, which is what makes
+    // dispatch happen exactly once per event.
+    ui::ElementId eventSeq() const { return eventSeq_; }
+
+  protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+      if (!element_)
+        return QObject::eventFilter(watched, event);
+
+      switch (event->type()) {
+      case QEvent::MouseMove:
+        dispatchPointer(ui::EventType::MOUSEMOVE, watched, event);
+        break;
+      case QEvent::MouseButtonPress:
+        dispatchPointer(ui::EventType::MOUSEDOWN, watched, event);
+        break;
+      case QEvent::MouseButtonRelease:
+        dispatchPointer(ui::EventType::MOUSEUP, watched, event);
+        break;
+      case QEvent::KeyPress:
+        dispatchKey(ui::EventType::KEYDOWN, watched, event);
+        break;
+      case QEvent::KeyRelease:
+        dispatchKey(ui::EventType::KEYUP, watched, event);
+        break;
+      case QEvent::Resize:
+        dispatchResize(ui::EventType::RESIZE, watched, event);
+        break;
+      default:
+        break;
+      }
+      // Never consume: Qt's own widget handling must still run.
+      return QObject::eventFilter(watched, event);
+    }
+
+  private:
+    // Element-relative coordinates: global position minus the receiving
+    // widget's origin, which is what a script needs to place a selection box.
+    int relativeX(QWidget *receiver, const QPoint &global) const {
+      return receiver ? global.x() - receiver->mapToGlobal(QPoint(0, 0)).x() : global.x();
+    }
+
+    int relativeY(QWidget *receiver, const QPoint &global) const {
+      return receiver ? global.y() - receiver->mapToGlobal(QPoint(0, 0)).y() : global.y();
+    }
+
+    void dispatchPointer(const char *type, QObject *watched, QEvent *event) {
+      auto *mouseEvent = static_cast<QMouseEvent *>(event);
+      auto *receiver = qobject_cast<QWidget *>(watched);
+      const QPoint global = mouseEvent->globalPosition().toPoint();
+      walk(element_, type, relativeX(receiver, global), relativeY(receiver, global),
+           static_cast<int>(mouseEvent->button()));
+    }
+
+    void dispatchKey(const char *type, QObject *watched, QEvent *event) {
+      auto *keyEvent = static_cast<QKeyEvent *>(event);
+      // Qt's key() is a Qt::Key enum; scripts need a name. Prefer the typed
+      // text and fall back to the enum name.
+      std::string key = keyEvent->text().toStdString();
+      if (key.empty()) {
+        QMetaEnum meta = QMetaEnum::fromType<Qt::Key>();
+        const char *name = meta.valueToKey(static_cast<int>(keyEvent->key()));
+        key = name ? std::string(name) : std::to_string(keyEvent->key());
+      }
+      lastKey_ = key;
+      walk(element_, type, 0, 0, 0);
+    }
+
+    void dispatchResize(const char *type, QObject *watched, QEvent *event) {
+      auto *receiver = qobject_cast<QWidget *>(watched);
+      if (!receiver)
+        return;
+      walk(element_, type, receiver->width(), receiver->height(), 0);
+    }
+
+    void walk(ui::UIElement *element, const char *type, int x, int y, int button) {
+      if (!element)
+        return;
+      element->set("__eventX", static_cast<int64_t>(x));
+      element->set("__eventY", static_cast<int64_t>(y));
+      element->set("__eventButton", static_cast<int64_t>(button));
+      element->set("__eventType", std::string(type));
+      element->set("__eventKey", lastKey_);
+      element->set("__eventSeq", static_cast<int64_t>(++eventSeq_));
+
+      auto it = element->events.find(type);
+      if (it != element->events.end() &&
+          std::holds_alternative<ui::UIEventCallbackWithXY>(it->second)) {
+        auto callback = std::get<ui::UIEventCallbackWithXY>(it->second);
+        if (callback)
+          callback(x, y);
+      }
+      for (const auto &child : element->children) {
+        walk(child.get(), type, x, y, button);
+      }
+    }
+
+    ui::ElementId eventSeq_ = 0;
+    ui::UIElement *element_ = nullptr;
+    std::string lastKey_;
+  };
+
   std::map<int64_t, QTimer *> timers_;
   int64_t nextTimerId_ = 1;
   // Qt widget creation for each element type
@@ -240,6 +371,7 @@ private:
   void wireSliderEvents(QSlider *slider, ui::UIElement *element);
   void wireDropdownEvents(QComboBox *dropdown, ui::UIElement *element);
   void wireWindowEvents(QMainWindow *window, ui::UIElement *element);
+  void wirePointerEvents(ui::UIElement *element, QWidget *widget);
 
   // Style application
   void applyStylesheet(QWidget *widget, ui::UIElement *element);
@@ -250,6 +382,11 @@ private:
 
   // Next element ID
   ui::ElementId nextId_ = 1;
+
+  // One shared event filter per top-level window, so a mouse or key event is
+  // delivered once and walks the element subtree instead of multiplying
+  // filters per subscribing element.
+  std::unordered_map<QWidget *, PointerEventFilter *> pointerFilters_;
 
   // Callback for when all windows close
   std::function<void()> allWindowsClosedCallback_;

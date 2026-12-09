@@ -55,6 +55,102 @@ fn _requireBackend() {
   _state.backend
 }
 
+// Pointer/key event delivery for the pure-Havel path.
+//
+// Qt's filter writes x/y/button/key into element props and bumps one
+// sequence number per delivered event. registerPointerEvents hands that
+// reserved event name to the C++ side, and pointerPoll compares the current
+// sequence against the last one seen, so each event runs exactly once.
+//
+// Dispatch happens inside a goroutine per event so a handler that blocks
+// (clipboard, subprocess, sleep) never stalls the Qt loop, and the polling
+// timer is the only place the sequence is read.
+fn registerPointerEvents(element) {
+  _b = _requireBackend()
+  if _b == null || element == null { return false }
+  element._pointerEventNames = ["mousemove", "mousedown", "mouseup", "keydown", "keyup", "resize"]
+  i = 0
+  n = #element._pointerEventNames
+  while i < n {
+    _name = element._pointerEventNames[i]
+    _b.registerPointerEvent(element.id, _name, 1)
+    i = i + 1
+  }
+  element._lastEventSeq = 0
+  true
+}
+
+fn pointerPoll(element, handlers) {
+  if element == null || handlers == null { return }
+  _seq = _backendPointerSeq(element)
+  if _seq == null { return }
+  if _seq <= element._lastEventSeq { return }
+  element._lastEventSeq = _seq
+  _payload = _pointerPayload(element)
+  go fn() {
+    for _name in handlers.keys() {
+      _handler = handlers[_name]
+      if _handler != null { _handler(_payload) }
+    }
+  }
+}
+
+// Reads the numeric event data the filter stored on the element. Returns a
+// single object so a handler gets position, button and key in one call.
+fn _pointerPayload(element) {
+  {x: _eventProp(element, "__eventX"), y: _eventProp(element, "__eventY"),
+   button: _eventProp(element, "__eventButton"), key: _eventProp(element, "__eventKey")}
+}
+
+fn _eventProp(element, name) {
+  b = _requireBackend()
+  if b == null { return 0 }
+  b.getElementPropertyString(element.id, name)
+}
+
+fn _backendPointerSeq(element) {
+  b = _requireBackend()
+  if b == null { return null }
+  b.pointerEventSeq(element.id)
+}
+
+// Starts the polling timer that drives dispatch. One timer per element is
+// deliberate: two timers reading the same sequence would deliver a second
+// copy of every event to whichever handler they own.
+//
+// timer.setInterval is used rather than the `interval N {}` statement form,
+// which cannot be wrapped inside a function.
+fn startPointerLoop(element, handlers, intervalMs) {
+  if element == null || handlers == null { return null }
+  if intervalMs == null || intervalMs <= 0 { intervalMs = 16 }
+  registerPointerEvents(element)
+  timer.setInterval(intervalMs, fn() { pointerPoll(element, handlers) })
+}
+
+fn stopPointerLoop(timerId) {
+  if timerId != null { timer.clear(timerId) }
+  null
+}
+
+// Latest delivered event sequence for the window holding this element, or
+// null when the backend cannot be reached. Exported for tests and for
+// handlers that need to know whether an event is new.
+fn pointerSeq(element) {
+  b = _requireBackend()
+  if b == null { return null }
+  b.pointerEventSeq(element.id)
+}
+
+// Current cursor position for an element, read from the props the Qt filter
+// writes. Returns {x, y} or null when no pointer event has arrived yet.
+fn pointerPosition(element) {
+  b = _requireBackend()
+  if b == null { return null }
+  x = b.getElementPropertyString(element.id, "__eventX")
+  if x == "" || x == null { return null }
+  {x: int(x), y: int(b.getElementPropertyString(element.id, "__eventY"))}
+}
+
 fn _initElement(el, id, elementType) {
   el.id = id
   el._type = elementType
@@ -126,6 +222,7 @@ class Element {
     @_eventHandlers[eventType] = handler
     self
   }
+
 
   fn unlisten(eventType) {
     @_eventHandlers.delete(eventType)

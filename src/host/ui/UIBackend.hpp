@@ -130,6 +130,12 @@ public:
 
     // Event loop management (routed through UI module)
     virtual int runEventLoop() = 0;
+
+    // Latest pointer/key event sequence for the window holding this element,
+    // or 0 when it has no window. Lets a poller dispatch exactly once per
+    // event without a value-returning callback ABI.
+    virtual int64_t pointerEventSeq(ui::ElementId elementId) { (void)elementId; return 0; }
+
     virtual void quitEventLoop(int exitCode = 0) = 0;
 
     // Idle callback - called periodically during event loop (e.g. for goroutine scheduling)

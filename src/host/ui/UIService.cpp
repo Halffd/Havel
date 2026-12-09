@@ -9,8 +9,12 @@
 #include "utils/HeadlessRuntime.hpp"
 
 #include <QColorDialog>
+#include <QEvent>
+#include <QMetaEnum>
 #include <QFontDialog>
 #include <QInputDialog>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QSettings>
 #include <QGuiApplication>
 #include <QMenu>
@@ -671,6 +675,19 @@ void UIService::wireEvents(ui::UIElement *element, QWidget *widget) {
       wireWindowEvents(window, element);
     }
   }
+
+  // Mouse and key events are delivered by a single filter on the element's
+  // top-level window, which routes to every descendant that registered a
+  // handler. One filter per window keeps press/move handlers from firing
+  // more than once per event.
+  if (element->events.count(ui::EventType::MOUSEMOVE) ||
+      element->events.count(ui::EventType::MOUSEDOWN) ||
+      element->events.count(ui::EventType::MOUSEUP) ||
+      element->events.count(ui::EventType::KEYDOWN) ||
+      element->events.count(ui::EventType::KEYUP) ||
+      element->events.count(ui::EventType::KEYPRESS)) {
+    wirePointerEvents(element, widget);
+  }
 }
 
 void UIService::wireButtonEvents(QPushButton *btn, ui::UIElement *element) {
@@ -797,6 +814,43 @@ void UIService::wireWindowEvents(QMainWindow *window, ui::UIElement *element) {
       });
     }
   }
+}
+
+void UIService::wirePointerEvents(ui::UIElement *element, QWidget *widget) {
+  if (!element || !widget)
+    return;
+
+  // One filter per top-level window. Installing per element would multiply
+  // the number of filters for the same physical window and re-run every
+  // handler once per install.
+  QWidget *top = widget->window();
+  if (!top)
+    return;
+
+  const auto existing = pointerFilters_.find(top);
+  if (existing != pointerFilters_.end() && existing->second) {
+    existing->second->setElement(element);
+    return;
+  }
+
+  auto *filter = new PointerEventFilter(element, top);
+  top->installEventFilter(filter);
+  pointerFilters_[top] = filter;
+  // Qt needs mouse tracking on for move events to arrive between presses.
+  top->setMouseTracking(true);
+}
+
+// Latest event sequence number for the window holding this element, or 0
+// when the element has no window. The Havel poller compares this against the
+// value it last saw to know a new pointer or key event arrived.
+int64_t UIService::pointerEventSeq(ui::ElementId elementId) const {
+  auto it = widgets_.find(static_cast<int64_t>(elementId));
+  if (it == widgets_.end() || !it->second)
+    return 0;
+  auto fit = pointerFilters_.find(it->second->window());
+  if (fit == pointerFilters_.end() || !fit->second)
+    return 0;
+  return static_cast<int64_t>(fit->second->eventSeq());
 }
 
 // Style application

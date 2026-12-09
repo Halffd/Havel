@@ -32,6 +32,7 @@ class ShimState {
   fnInputText, fnInputInt,
   fnHasActiveWindows, fnIsAvailable,
   fnGetApiName, fnSetAppMetadata, fnLastError,
+  fnRegisterPointerEvent, fnPointerEventSeq, fnGetElementPropertyString,
   toolkitHandle, initialized
   fn @() {
     @handle = null
@@ -119,6 +120,9 @@ class ShimState {
     @fnGetApiName = null
     @fnSetAppMetadata = null
     @fnLastError = null
+    @fnRegisterPointerEvent = null
+    @fnPointerEventSeq = null
+    @fnGetElementPropertyString = null
     @
   }
 
@@ -253,6 +257,9 @@ class ShimState {
     @fnGetApiName = self.sym("havel_ui_shim_get_api_name")
     @fnSetAppMetadata = self.sym("havel_ui_shim_set_app_metadata")
     @fnLastError = self.sym("havel_ui_shim_last_error")
+    @fnRegisterPointerEvent = self.sym("havel_ui_shim_register_pointer_event")
+    @fnPointerEventSeq = self.sym("havel_ui_shim_pointer_event_seq")
+    @fnGetElementPropertyString = self.sym("havel_ui_shim_get_element_property_string")
   }
 }
 
@@ -360,6 +367,29 @@ class Backend {
   fn setStyle(id, key, value) { ffi.call(@shim.fnSetStyle, "void", ["pointer", "int64", "string", "string"], @uiBackend, id, key, value) }
   fn getValue(id) { ffi.call(@shim.fnGetValue, "string", ["pointer", "int64"], @uiBackend, id) }
   fn setValue(id, value) { ffi.call(@shim.fnSetValue, "void", ["pointer", "int64", "string"], @uiBackend, id, value) }
+
+  // Registers a reserved pointer/key event so the C++ side installs the
+  // shared window filter and routes this event.
+  fn registerPointerEvent(id, event, callbackId) {
+    if @shim.fnRegisterPointerEvent == null { return false }
+    ffi.call(@shim.fnRegisterPointerEvent, "void", ["pointer", "int64", "string", "int64"],
+             @uiBackend, id, event, callbackId)
+    true
+  }
+
+  // Latest delivered event sequence for the window holding this element.
+  // 0 means no window, which the Havel poller treats as "nothing happened".
+  fn pointerEventSeq(id) {
+    if @shim.fnPointerEventSeq == null { return 0 }
+    ffi.call(@shim.fnPointerEventSeq, "int64", ["pointer", "int64"], @uiBackend, id)
+  }
+
+  // Numeric event data the filter stored on the element, as a string.
+  fn getElementPropertyString(id, name) {
+    if @shim.fnGetElementPropertyString == null { return "" }
+    ffi.call(@shim.fnGetElementPropertyString, "string", ["pointer", "int64", "string"],
+             @uiBackend, id, name)
+  }
 
   fn canvasFlush(id) { ffi.call(@shim.fnCanvasFlush, "void", ["pointer", "int64"], @uiBackend, id) }
   fn canvasClear(id) { ffi.call(@shim.fnCanvasClear, "void", ["pointer", "int64"], @uiBackend, id) }

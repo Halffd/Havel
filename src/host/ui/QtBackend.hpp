@@ -93,6 +93,7 @@ public:
 
   // Event loop management (routed through UI module)
   int runEventLoop() override;
+  int64_t pointerEventSeq(ui::ElementId elementId) override;
   void quitEventLoop(int exitCode = 0) override;
 
   void setApplicationMetadata(const ApplicationMetadata &meta) override;

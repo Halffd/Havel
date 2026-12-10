@@ -514,7 +514,7 @@ fn gamma(z) {
     i = i + 1
   }
   t = v + g + 0.5
-  _sqrt(2.0 * 3.141592653589793) * math.pow(t, v + 0.5) * math.exp(0.0 - t) * acc
+  _sqrt(2.0 * 3.141592653589793) * (t ** (v + 0.5)) * math.exp(0.0 - t) * acc
 }
 
 fn lnGamma(z) {

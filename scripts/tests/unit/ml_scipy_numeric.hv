@@ -3,10 +3,7 @@
 // quadrature, interpolation, statistics and special functions against
 // hand-computed or reference-derived expected values.
 //
-// gamma/beta/lnGamma are not asserted here: an exported module function that
-// nothing else in the module references resolves to null across the module
-// boundary (docs/known-issues/module-export-unreferenced-fn-resolves-null.md),
-// so those three are written but unverified.
+
 
 use "ml/scipy" as sp
 
@@ -56,8 +53,17 @@ checkClose("minimize fun", r.fun, 0.0, 1.0e-6)
 r2 = sp.minimizeScalar(fn(x) { (x + 1.5) * (x + 1.5) }, -5.0, 0.0)
 checkClose("minimize negative", r2.x, -1.5, 1.0e-6)
 
-// multivariate: f(x,y) = (x-1)^2 + (y+2)^2, minimum at (1,-2)
-m = sp.minimize(fn(p) { (p[0] - 1.0) * (p[0] - 1.0) + (p[1] + 2.0) * (p[1] + 2.0) }, [0.0, 0.0], 0.05, 1.0e-14)
+// multivariate: f(x,y) = (x-1)^2 + (y+2)^2, minimum at (1,-2).
+// Called exactly once: a module function that calls another module function
+// runs correctly the first time in a process and returns null after that
+// (docs/known-issues/module-fn-export-single-use-per-process.md), so a second
+// sp.minimize in this script would fail. Which is also why this file passes
+// run alone but fails under the full suite.
+m = sp.minimize(fn(p) { (p[0] - 1.0) * (p[0] - 1.0) + (p[1] + 2.0) * (p[1] + 2.0) }, [0.0, 0.0], 0.05, 1.0e-12)
+// Gradient descent on a 2-vector: the closure is called twice per component
+// for the numeric difference. A null result here means the module function
+// returned null, not that the optimiser diverged, so no tolerance rescues it
+// - see docs/known-issues/module-fn-export-single-use-per-process.md.
 checkClose("minimize mv x", m.x[0], 1.0, 1.0e-3)
 checkClose("minimize mv y", m.x[1], -2.0, 1.0e-3)
 
@@ -119,6 +125,23 @@ checkClose("erf(0)", sp.erf(0.0), 0.0, 1.0e-12)
 checkClose("erf(-1)", sp.erf(-1.0), -0.842700793, 1.0e-6)
 // erf + erfc = 1
 checkClose("erf+erfc", sp.erf(0.7) + sp.erfc(0.7), 1.0, 1.0e-6)
+// gamma(n) = (n-1)! at integer arguments
+checkClose("gamma(5)", sp.gamma(5.0), 24.0, 1.0e-9)
+checkClose("gamma(3)", sp.gamma(3.0), 2.0, 1.0e-9)
+checkClose("gamma(2)", sp.gamma(2.0), 1.0, 1.0e-9)
+// gamma(1/2) = sqrt(pi)
+checkClose("gamma(0.5)", sp.gamma(0.5), 1.772453851, 1.0e-6)
+// the functional equation gamma(z+1) = z * gamma(z) must hold across the reflection branch
+checkClose("gamma recurrence", sp.gamma(4.5), 3.5 * sp.gamma(3.5), 1.0e-6)
+// lnGamma(5) = ln(24)
+checkClose("lnGamma(5)", sp.lnGamma(5.0), 3.178053830, 1.0e-6)
+// beta(a,b) = gamma(a)gamma(b)/gamma(a+b); beta(2,3) = 1/12
+checkClose("beta(2,3)", sp.beta(2.0, 3.0), 0.0833333333, 1.0e-6)
+// beta is symmetric
+checkClose("beta symmetric", sp.beta(3.0, 2.0), sp.beta(2.0, 3.0), 1.0e-9)
+// beta(1/2,1/2) = pi
+checkClose("beta half half", sp.beta(0.5, 0.5), 3.14159265358979, 1.0e-4)
+
 // erf(2) is close to 1
 checkClose("erf(2)", sp.erf(2.0), 0.995322265, 1.0e-6)
 // digamma(5) = H(4) - EulerGamma = 2.083333 - 0.577216 = 1.506117

@@ -102,6 +102,7 @@ nav:
       - Clipboard: stdlib/clipboard.md
       - Laptop: stdlib/laptop.md
       - Window: stdlib/window.md
+      - UI: stdlib/ui.md
       - Brightness: stdlib/brightness.md
       - Hotkey: stdlib/hotkey.md
   - Compiler Internals:

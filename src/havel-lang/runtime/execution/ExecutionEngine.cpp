@@ -496,8 +496,23 @@ void ExecutionEngine::handleSuspended(Scheduler::Goroutine* g) {
     if (debug_mode_) {
         std::cerr << "[ExecutionEngine] Goroutine suspended, waiting for external event\n";
     }
-  // Goroutine is already marked SUSPENDED by the suspension operation
-  // EventQueue will unpark it when the waiting condition is met
+  // A persistent hotkey that drains with no external wait reason must re-arm
+  // for its next trigger, matching HavelEngine::processGoroutines. Leaving it
+  // in Suspended+None makes every later wake set a flag that never runs.
+  if (g && g->persistent &&
+      g->suspension_reason.load(std::memory_order_acquire) ==
+          Scheduler::SuspensionReason::None) {
+    g->state = Scheduler::GoroutineState::Suspended;
+    g->suspension_reason.store(Scheduler::SuspensionReason::HotkeyWait,
+                               std::memory_order_release);
+    if (g->fiber) {
+      g->fiber->state = FiberState::SUSPENDED;
+      g->fiber->suspended_reason = SuspensionReason::HOTKEY_WAIT;
+    }
+    if (scheduler_->current() == g) {
+      scheduler_->clearCurrent();
+    }
+  }
 }
 
 void ExecutionEngine::handleReturned(Scheduler::Goroutine* g, Value result) {

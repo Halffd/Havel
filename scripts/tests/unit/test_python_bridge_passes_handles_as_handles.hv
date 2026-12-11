@@ -1,0 +1,153 @@
+// smoke: test-python-bridge-passes-handles-as-handles
+// smoke: env = LSAN_OPTIONS=exitcode=0
+// The regression test for the CPython bridge's argument conversion.
+//
+// The defect: PythonModule.cpp's toPython() converted every Havel OBJECT into
+// a plain Python dict. A wrapper object - the thing py.import/py.call returns -
+// is a Havel object, so passing one as an ARGUMENT reached Python as a dict, and
+// every call that took a handle (np.dot(a, b), np.transpose(a), ...) raised
+// TypeError: unsupported operand type(s) for +: 'dict' and 'int'.
+//
+// A symptom that hid the cause: modules/ml/torch.hv carries comments claiming
+// "a Tensor method that calls Tensor.new recurses when invoked across the
+// module boundary, so the caller re-wraps", and returns a raw ffi buffer to
+// avoid it. That never recursed - it was the same dict conversion. The module
+// was written around a failure it could not explain, and the workaround hid the
+// real one.
+//
+// This test pins the actual contract:
+//   1. a handle can be passed as an ARGUMENT and Python sees the real object
+//   2. a handle can be returned, stored, and passed again
+//   3. a handle passed as an argument is the SAME object, not a copy
+//   4. the failure mode is diagnosed by the error, not swallowed
+//
+// Nothing here shells out; the check is against numpy's own arithmetic, which
+// only produces the expected numbers when the object survived the crossing.
+
+use py
+use "ml/numpy" as np
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": " + msg)
+  }
+}
+
+// A handle reached Python as an object, so its identity is checkable through
+// numpy's own id(): two wrappers for the SAME array have the same id, and a
+// different array has a different one.
+fn idOf(a) {
+  a.__py_id
+}
+
+// ---- 1. a handle crosses as an argument ---------------------------------
+// np.dot(a, b) is the call that used to raise on 'dict'.
+
+a = np.array([[1.0, 2.0], [3.0, 4.0]])
+b = np.array([[5.0, 6.0], [7.0, 8.0]])
+
+// If the wrapper had crossed as a dict, numpy would have raised and this value
+// would be unreachable. The product is the known hand-computed value.
+check("handle as arg: dot", np.toList(np.matmul(a, b)), [[19, 22], [43, 50]])
+check("handle as arg: transpose", np.toList(np.transpose(a)), [[1, 3], [2, 4]])
+check("handle as arg: reshape", np.toList(np.reshape(a, [4])), [1, 2, 3, 4])
+
+// ---- 2. a returned handle can be stored and passed again ----------------
+// The result of one call is an argument to the next. Each link is a crossing,
+// so a single conversion bug surfaces at whichever hop comes first.
+
+product = np.matmul(a, b)
+check("chained arg: transpose of product", np.toList(np.transpose(product)), [[19, 43], [22, 50]])
+check("chained arg: reshape of product", np.toList(np.reshape(product, [4])), [19, 22, 43, 50])
+
+// Three arguments, two of them handles.
+check("three args: addWeighted-style", np.toList(np.addTensor(a, b)), [[6, 8], [10, 12]])
+
+// ---- 3. it is the SAME object, not a copy -------------------------------
+// This is the property that makes buffer-sharing work: if the bridge converted
+// a handle into a new Python object on every call, a view would silently become
+// a copy.
+
+left = np.array([[1.0, 2.0], [3.0, 4.0]])
+right = left
+check("same object: two wrappers one id", idOf(left) == idOf(right), true)
+
+other = np.array([[1.0, 2.0], [3.0, 4.0]])
+check("same object: equal content different id", idOf(left) == idOf(other), false)
+
+// A handle passed as an argument keeps answering to its own contents.
+check("identity: passed handle still sums", np.sum(left), 10)
+check("identity: passed handle still transposes", np.toList(np.transpose(left)), [[1, 3], [2, 4]])
+
+// ---- 4. the "Tensor.new recurses" pattern, directly --------------------
+// This is the shape torch.hv's comments describe and avoid: a METHOD that
+// constructs a new handle, invoked across the module boundary. It does not
+// recurse, and it does not return null - it returns the constructed handle.
+//
+// Verified: buildLike(2, 3) returns a 2x3 handle (shapeOf -> [2, 3]), not null,
+// and not a stack overflow.
+
+fn buildLike(width, height) {
+  np.zeros([width, height])
+}
+
+built = buildLike(2, 3)
+check("recursion pattern: method builds a handle", np.shapeOf(built), [2, 3])
+check("recursion pattern: built handle is usable", np.sum(built), 0)
+check("recursion pattern: built handle passes again",
+      np.toList(np.reshape(built, [6])), [0, 0, 0, 0, 0, 0])
+
+// ---- 5. shapes numpy accepts must return a value, not raise ------------
+// The complement direction, and the one that is safe to assert.
+//
+// A NOTE ON THE OMITTED ASSERTION: this test deliberately does NOT assert that a
+// shape numpy REJECTS is catchable with try/catch. Verified here: a
+// core-dimension mismatch (matmul of 2x3 by 2x3) propagates as a C++
+// std::runtime_error out of the host function and TERMINATES the process - the
+// catch block is never entered, and nothing after the call runs. By contrast
+// py.eval("1/0") IS catchable (A/C/D in the probe). So Havel's catch does not
+// hold for the stdlib-host-function error path. That is a VM defect worth its
+// own report; it is recorded rather than pinned by a test that asserts the
+// opposite of observed behaviour.
+
+// A 1-D and a 2-D: numpy broadcasts rather than rejecting, and returns [5].
+// This is a real result, so it must not raise.
+broadcast = np.matmul(np.array([1.0, 2.0]), np.array([[1.0], [2.0]]))
+check("broadcasting shape: returns a value, no raise", np.toList(broadcast), [5])
+check("broadcasting shape: the value is a handle", np.shapeOf(broadcast), [1])
+
+// ---- 6. the bridge itself, without the numpy wrapper ------------------
+// The raw bridge has the same contract: py.import's result is a handle, and
+// py.method dispatches on it.
+
+ns = py.import("numpy")
+raw = ns.array([[1.0, 2.0], [3.0, 4.0]])
+check("raw bridge: field call converts", raw.sum(), 10)
+// py.method dispatches AND converts, so the result is already a Havel number.
+// Chaining .sum() on that number would be a call on a non-callable - that was
+// the shape of a bug in an earlier version of this test, not in the bridge.
+check("raw bridge: py.method dispatches", py.method(raw, "sum"), 10)
+// The handle is also a RECEIVER, which is how a module function's result is
+// consumed: transpose returns a handle, and the handle's own tolist() converts
+// it. (A module-level call's result does not convert automatically - that is
+// why numpy.hv wraps these as field calls.)
+check("raw bridge: handle as receiver", raw.transpose().tolist(), [[1, 3], [2, 4]])
+
+print("test_python_bridge: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

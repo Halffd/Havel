@@ -1,0 +1,184 @@
+// h5py.hv — HDF5 module for Havel
+//
+// Python-backed: every call crosses the py bridge into h5py (verified ABSENT
+// on this machine, so nothing here is executed - the unit test pins
+// availability() instead). The module exists so a script has one Havel-side
+// API for the hierarchical binary format, with predictable behaviour when the
+// library is present, absent, or broken.
+//
+//   use "ml/h5py" as h5
+//   h5.available()                       -> true/false
+//   f = h5.open("data.h5", "r")          -> file handle
+//   h5.keys(f)                           -> top-level names
+//   h5.read(f, "group/dataset")          -> nested Havel arrays
+//   h5.write(f, "group/dataset", data)   -> true on success
+//
+// Design notes
+// ------------
+// * h5py's data model is groups (dict-like) and datasets (array-like). This
+//   module flattens that to slash paths, which is how a script addresses data.
+// * A dataset's values cross the bridge as numpy arrays; the way to get plain
+//   Havel data out is toList(), which uses numpy's conversion. Large datasets
+//   hit the bridge's 64k element cap - an explicit error, not a hang.
+// * Modes are h5py's own: "r", "r+", "w", "w-"/"x", "a". The default is "r"
+//   because a read-only open cannot destroy data by accident.
+
+use "ml/_pylib" as _lib
+
+_state = {ns: null, loaded: false}
+
+fn _ns() {
+  if _state.loaded { return _state.ns }
+  _state.loaded = true
+  _state.ns = _lib.require("h5py")
+  _state.ns
+}
+
+fn status() { _lib.statusOf("h5py") }
+fn error() { _lib.errorOf("h5py") }
+fn available() { _ns() != null }
+
+fn _need() {
+  _h = _ns()
+  if _h == null {
+    throw std::runtime_error("h5py: not available (" + str(_lib.statusOf("h5py")) + ")")
+  }
+  _h
+}
+
+// ---- files --------------------------------------------------------------
+
+fn open(path, mode) {
+  if path == null { return null }
+  _need()
+  if mode != null { return _ns().File(path, mode) }
+  _ns().File(path, "r")
+}
+
+fn close(f) {
+  if f == null { return true }
+  f.close()
+  true
+}
+
+// top-level names, or the names inside a group path.
+fn keys(f, path) {
+  if f == null { return null }
+  _need()
+  if path != null { return _ns().keys(f[path]) }
+  _ns().keys(f)
+}
+
+// Does a path exist in the file?
+fn has(f, path) {
+  if f == null { return false }
+  _need()
+  path in _ns().keys(f)
+}
+
+// Is the object at path a group (true) or a dataset (false)?
+fn isGroup(f, path) {
+  if f == null { return false }
+  _need()
+  _ns().isGroup(f, path)
+}
+
+// ---- datasets -----------------------------------------------------------
+
+// Create a dataset, allocating for `shape` in the given dtype.
+fn create(f, path, shape, dtype) {
+  if f == null { return false }
+  _need()
+  if dtype != null {
+    f.create_dataset(path, shape, dtype)
+    return true
+  }
+  f.create_dataset(path, shape)
+  true
+}
+
+// Write into a dataset, creating it when it does not exist.
+fn write(f, path, data) {
+  if f == null { return false }
+  _need()
+  // create_dataset(path, data=...) is the single-call form for both cases, and
+  // is what this uses. Over-writing an existing dataset with a different shape
+  // is a h5py error, so a caller who needs to replace one deletes it first
+  // (see deleteDataset) rather than relying on an assignment form.
+  f.create_dataset(path, data = data)
+  true
+}
+
+// Delete a dataset. A replace is delete-then-create, never an overwrite.
+fn deleteDataset(f, path) {
+  if f == null { return false }
+  _need()
+  if !has(f, path) { return false }
+  f.delete(path)
+  true
+}
+
+// Read a dataset as nested Havel arrays.
+fn read(f, path) {
+  if f == null { return null }
+  _need()
+  _d = f[path]
+  if _d == null { return null }
+  _ns().asarray(_d).tolist()
+}
+
+// Shape of a dataset, as a Havel array.
+fn shapeOf(f, path) {
+  if f == null { return null }
+  _need()
+  _d = f[path]
+  if _d == null { return null }
+  _ns().shape(_d)
+}
+
+// dtype name of a dataset, as a string.
+fn dtypeOf(f, path) {
+  if f == null { return null }
+  _need()
+  _d = f[path]
+  if _d == null { return null }
+  _d.dtype.name
+}
+
+// ---- attributes ---------------------------------------------------------
+// h5py attributes are per-object metadata, addressed by node path.
+
+fn attrs(f, path) {
+  if f == null { return null }
+  _need()
+  _obj = path == null ? f : f[path]
+  if _obj == null { return null }
+  _ns().attrs(_obj)
+}
+
+fn setAttr(f, path, name, value) {
+  if f == null { return false }
+  _need()
+  _obj = path == null ? f : f[path]
+  if _obj == null { return false }
+  _ns().attrs(_obj)[name] = value
+  true
+}
+
+fn getAttr(f, path, name) {
+  if f == null { return null }
+  _need()
+  _obj = path == null ? f : f[path]
+  if _obj == null { return null }
+  _ns().attrs(_obj)[name]
+}
+
+// ---- compressible text --------------------------------------------------
+
+// h5py stores strings as fixed-length by default, which is a truncation trap
+// for variable-length text. This is the variable-length dtype spelling a
+// script needs, exposed so callers do not have to build it by hand.
+fn vlenStr() {
+  _need()
+  _ns().special_dtype(vlen = str)
+}

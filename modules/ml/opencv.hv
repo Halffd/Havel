@@ -1,0 +1,339 @@
+// opencv.hv — OpenCV (cv2) module for Havel
+//
+// Python-backed: every call crosses the py bridge into the installed cv2
+// (verified 5.1.0 on this machine). Images are cv2/numpy arrays underneath, so
+// the numpy bridge facts documented in numpy.hv apply here too and are not
+// repeated.
+//
+//   use "ml/opencv" as cv2
+//   cv2.available()                    -> true/false
+//   img = cv2.imread("shot.png")       -> image handle (null on failure)
+//   cv2.shapeOf(img)                   -> [height, width, channels]
+//   cv2.gray(img)                      -> single-channel handle
+//   cv2.imwrite("out.png", img)        -> bool
+//
+// cv2 raises on a bad path or a decode failure; this module keeps that
+// behaviour for the calls where it is the caller's error, and returns null
+// where "no such image" is a normal outcome (imread).
+
+use "ml/_pylib" as _lib
+
+_state = {ns: null, np: null, loaded: false}
+
+// The cv2 namespace, imported once. null when cv2 is absent or the bridge is
+// broken; status() says which.
+fn _ns() {
+  if _state.loaded { return _state.ns }
+  _state.loaded = true
+  _state.ns = _lib.require("cv2")
+  _state.ns
+}
+
+// ready / missing / broken / unknown
+fn status() { _lib.statusOf("cv2") }
+
+fn error() { _lib.errorOf("cv2") }
+
+fn available() { _ns() != null }
+
+// Version string when cv2 can report one, null otherwise.
+//
+// cv2.__version__ is a module constant, so py.import does not materialise it as
+// a callable and it is not reachable as a field. See numpy.hv's version() for
+// the same limitation; both return null rather than guess.
+fn version() { null }
+
+fn _need() {
+  _h = _ns()
+  if _h == null {
+    throw std::runtime_error("cv2: not available (" + str(_lib.statusOf("cv2")) + ")")
+  }
+  _h
+}
+
+// The numpy namespace, for the array operations cv2 delegates to (a cv2 image
+// IS a numpy array: zeros/ones/shape). Null when numpy is absent.
+fn _np() {
+  if _state.np != null { return _state.np }
+  _state.np = _lib.require("numpy")
+  _state.np
+}
+
+// ---- io -----------------------------------------------------------------
+
+// Read an image. Returns null when the file cannot be read or decoded: cv2
+// hands back None for a missing path rather than raising, and "no such image"
+// is a normal outcome a caller branches on.
+fn imread(path, flags) {
+  if path == null { return null }
+  _need()
+  if flags != null { return _ns().imread(path, flags) }
+  _ns().imread(path)
+}
+
+// Write an image. cv2.imwrite returns a bool already; a null argument is the
+// caller's problem and comes back false.
+fn imwrite(path, img) {
+  if img == null { return false }
+  _need()
+  _ns().imwrite(path, img)
+}
+
+// ---- inspection ---------------------------------------------------------
+// Same approach as numpy: a.shape is not materialised, so shape comes from the
+// list form.
+
+fn toList(img) {
+  if img == null { return null }
+  img.tolist()
+}
+
+// [height, width, channels] as a Havel array.
+//
+// cv2 has no shape() of its own (it is numpy's), so this goes through numpy,
+// the same way numpy.hv's shapeOf does.
+fn shapeOf(img) {
+  if img == null { return null }
+  _need()
+  _np().shape(img.tolist())
+}
+
+// Pixel count (height * width * channels).
+fn sizeOf(img) {
+  if img == null { return null }
+  _s = shapeOf(img)
+  if _s == null { return null }
+  _n = 1
+  _i = 0
+  while _i < #_s {
+    _n = _n * _s[_i]
+    _i = _i + 1
+  }
+  _n
+}
+
+// (height, width) without the channel count.
+fn dimsOf(img) {
+  if img == null { return null }
+  _s = shapeOf(img)
+  if _s == null { return null }
+  _d = []
+  _i = 0
+  while _i < #_s {
+    if _i < 2 { _d.push(_s[_i]) }
+    _i = _i + 1
+  }
+  _d
+}
+
+// Channel count, or null for a single-channel read (cv2 returns a 2-D array).
+fn channelsOf(img) {
+  if img == null { return null }
+  _s = shapeOf(img)
+  if _s == null { return null }
+  if #_s < 3 { return 1 }
+  _s[2]
+}
+
+// ---- creation -----------------------------------------------------------
+// cv2 has NO zeros/ones of its own - those are numpy calls, and py.import does
+// not materialise them on the cv2 namespace (verified: cv2.zeros is null while
+// cv2.imread/cvtColor/add/resize are functions). A new image is therefore a
+// numpy array, and this module delegates to numpy for it.
+fn zeros(rows, cols, dtype) {
+  _need()
+  if dtype != null { return _np().zeros([rows, cols, 3], dtype) }
+  _np().zeros([rows, cols, 3])
+}
+
+fn ones(rows, cols, dtype) {
+  _need()
+  if dtype != null { return _np().ones([rows, cols, 3], dtype) }
+  _np().ones([rows, cols, 3])
+}
+
+fn newImage(rows, cols) {
+  _need()
+  _np().zeros([rows, cols, 3], "uint8")
+}
+
+// ---- color conversion ---------------------------------------------------
+
+// Constants are module-level ints, so they do NOT materialise as callables
+// (same limitation as numpy's constants). The numeric values below are cv2's
+// documented COLOR_* values, which are stable across OpenCV 3 and 4/5; a caller
+// wanting a different constant can pass its own number.
+CV_GRAY = 6        // COLOR_BGR2GRAY
+CV_HSV = 40       // COLOR_BGR2HSV
+CV_RGB = 4        // COLOR_BGR2RGB
+CV_LAB = 44       // COLOR_BGR2LAB
+
+fn cvtColor(img, code) {
+  if img == null { return null }
+  _need()
+  _ns().cvtColor(img, code)
+}
+
+fn gray(img) {
+  if img == null { return null }
+  _need()
+  _ns().cvtColor(img, CV_GRAY)
+}
+
+fn hsv(img) {
+  if img == null { return null }
+  _need()
+  _ns().cvtColor(img, CV_HSV)
+}
+
+fn toRgb(img) {
+  if img == null { return null }
+  _need()
+  _ns().cvtColor(img, CV_RGB)
+}
+
+// ---- geometric ----------------------------------------------------------
+
+fn resize(img, width, height) {
+  if img == null { return null }
+  _need()
+  _ns().resize(img, [width, height])
+}
+
+fn flip(img, flipCode) {
+  if img == null { return null }
+  if flipCode == null { flipCode = 1 }
+  _need()
+  _ns().flip(img, flipCode)
+}
+
+// A sub-rectangle.
+//
+// cv2 has no crop of its own, and numpy's slicing (img[y:y+h, x:x+w]) cannot be
+// expressed through the bridge: py.eval takes a module-level callable name, not
+// an expression, and a Havel list is converted to a Python list - never to a
+// slice object. numpy.take was tried and is not reachable either (it is not
+// materialised as a callable on the namespace).
+//
+// So the crop is done on the list form in Havel and re-wrapped through numpy,
+// which is exact (nested Havel lists -> numpy array) and costs one conversion
+// each way. Fine for a UI-sized crop; a full-frame crop in a loop should
+// convert once and index the list itself.
+fn crop(img, x, y, width, height) {
+  if img == null { return null }
+  _need()
+  _rows = img.tolist()
+  if _rows == null { return null }
+  _nRows = #_rows
+  if _nRows == 0 { return null }
+  _nCols = #_rows[0]
+  // Clamp to the image so an out-of-range request yields the overlap rather
+  // than a Python IndexError from inside the bridge.
+  _x0 = _clamp(x, 0, _nCols)
+  _y0 = _clamp(y, 0, _nRows)
+  _x1 = _clamp(x + width, _x0, _nCols)
+  _y1 = _clamp(y + height, _y0, _nRows)
+
+  _out = []
+  _r = _y0
+  while _r < _y1 {
+    _row = []
+    _c = _x0
+    while _c < _x1 {
+      _row.push(_rows[_r][_c])
+      _c = _c + 1
+    }
+    _out.push(_row)
+    _r = _r + 1
+  }
+  _need()
+  if #_out == 0 { return null }
+  _np().array(_out)
+}
+
+fn _clamp(v, lo, hi) {
+  if v < lo { return lo }
+  if v > hi { return hi }
+  v
+}
+
+// ---- filtering ----------------------------------------------------------
+
+fn blur(img, width, height) {
+  if img == null { return null }
+  _need()
+  _ns().blur(img, [width, height])
+}
+
+fn gaussianBlur(img, width, height, sigma) {
+  if img == null { return null }
+  _need()
+  if sigma != null { return _ns().GaussianBlur(img, [width, height], sigma) }
+  _ns().GaussianBlur(img, [width, height])
+}
+
+fn canny(img, threshold1, threshold2) {
+  if img == null { return null }
+  _need()
+  if threshold2 != null { return _ns().Canny(img, threshold1, threshold2) }
+  _ns().Canny(img, threshold1, 50)
+}
+
+// ---- drawing ------------------------------------------------------------
+
+fn rectangle(img, x, y, width, height, color, thickness) {
+  if img == null { return null }
+  _need()
+  if thickness == null { thickness = 1 }
+  _ns().rectangle(img, [x, y], [x + width, y + height], color, thickness)
+}
+
+fn circle(img, cx, cy, radius, color, thickness) {
+  if img == null { return null }
+  _need()
+  if thickness == null { thickness = 1 }
+  _ns().circle(img, [cx, cy], radius, color, thickness)
+}
+
+fn line(img, x1, y1, x2, y2, color, thickness) {
+  if img == null { return null }
+  _need()
+  if thickness == null { thickness = 1 }
+  _ns().line(img, [x1, y1], [x2, y2], color, thickness)
+}
+
+fn putText(img, text, x, y, scale, color) {
+  if img == null { return null }
+  _need()
+  if color == null { color = [255, 255, 255] }
+  if scale == null { scale = 1.0 }
+  _ns().putText(img, text, [x, y], CV_FONT_HERSHEY_SIMPLEX, scale, color)
+}
+
+// cv2's FONT_* constants are module-level ints, so again they are hardcoded
+// from cv2's documented value rather than read through the bridge.
+CV_FONT_HERSHEY_SIMPLEX = 0
+CV_FONT_HERSHEY_PLAIN = 1
+
+// ---- arithmetic ---------------------------------------------------------
+// Elementwise through cv2/numpy's functions, because Havel's operators do not
+// apply to a wrapper (numpy.hv bridge fact 6).
+
+fn addScalar(img, v) {
+  if img == null { return null }
+  _need()
+  _ns().add(img, v)
+}
+
+fn subScalar(img, v) {
+  if img == null { return null }
+  _need()
+  _ns().subtract(img, v)
+}
+
+fn addWeighted(img, alpha, other, beta, gamma) {
+  if img == null || other == null { return null }
+  _need()
+  if gamma == null { gamma = 0.0 }
+  _ns().addWeighted(img, alpha, other, beta, gamma)
+}

@@ -1,0 +1,228 @@
+// docker.hv — Docker module for Havel
+//
+// Python-backed: every call crosses the py bridge into the docker SDK
+// (verified ABSENT on this machine, so nothing here is executed - the unit test
+// pins availability() instead). The module exists so a script has one
+// Havel-side API for containers and images, with predictable behaviour when
+// the SDK is present, absent, or broken.
+//
+//   use "ml/docker" as dk
+//   dk.available()                       -> true/false
+//   dk.images()                          -> [{id, tags}, ...]
+//   c = dk.run("nginx", "web", detach)   -> container handle
+//   dk.logs(c)                           -> stdout+stderr as a string
+//   dk.stop(c)
+//
+// Design notes
+// ------------
+// * The SDK talks to the daemon over the unix socket, so nothing here shells
+//   out to the docker CLI: no quoting bugs, and errors arrive as Python
+//   exceptions with docker's own type names.
+// * A `run` is detached by default. Attaching and streaming blocks until the
+//   container exits, which is a long-lived call this module does NOT hide
+//   behind a flag - see attach().
+// * Image/container names are the user's, not validated here: docker is the
+//   authority on what exists.
+// * Secrets (registry passwords, mounts) are passed by the caller through the
+//   SDK's own kwargs; this module never reads env or config on its own.
+
+use "ml/_pylib" as _lib
+
+_state = {ns: null, client: null, loaded: false}
+
+fn _ns() {
+  if _state.loaded { return _state.ns }
+  _state.loaded = true
+  _state.ns = _lib.require("docker")
+  _state.ns
+}
+
+fn status() { _lib.statusOf("docker") }
+fn error() { _lib.errorOf("docker") }
+fn available() { _ns() != null }
+
+fn _need() {
+  _h = _ns()
+  if _h == null {
+    throw std::runtime_error("docker: not available (" + str(_lib.statusOf("docker")) + ")")
+  }
+  _h
+}
+
+// A client, from the environment or an explicit DOCKER_HOST/base_url.
+fn client(baseUrl) {
+  _need()
+  if baseUrl != null { return _ns().DockerClient(base_url = baseUrl) }
+  _ns().from_env()
+}
+
+// Ping the daemon. The honest "is docker usable" check: the SDK can import
+// while no daemon is reachable, and those are different failures.
+fn ping(c) {
+  if c == null { return false }
+  try {
+    c.ping()
+    true
+  } catch e {
+    false
+  }
+}
+
+// ---- images -------------------------------------------------------------
+
+fn images(c) {
+  if c == null { return null }
+  _list = c.images.list()
+  if _list == null { return null }
+  _out = []
+  _i = 0
+  while _i < #_list {
+    _im = _list[_i]
+    _out.push({id: _im.id, tags: _im.tags})
+    _i = _i + 1
+  }
+  _out
+}
+
+// Pull an image. Returns True when the daemon reports the pull finished.
+fn pull(c, name, tag) {
+  if c == null { return false }
+  if tag != null { return c.images.pull(name, tag) }
+  c.images.pull(name)
+  true
+}
+
+fn build(c, path, tag) {
+  if c == null { return null }
+  _img = c.images.build(path = path, tag = tag)
+  if _img == null { return null }
+  _img[0]
+}
+
+fn removeImage(c, name, force) {
+  if c == null { return false }
+  if force { c.images.remove(name, force = true) }
+  else { c.images.remove(name) }
+  true
+}
+
+// ---- containers ---------------------------------------------------------
+
+// Create AND start a container, detached by default.
+fn run(c, image, name, detach, env, ports) {
+  if c == null { return null }
+  if env != null && ports != null {
+    return c.containers.run(image, name = name, detach = detach, environment = env, ports = ports)
+  }
+  if env != null {
+    return c.containers.run(image, name = name, detach = detach, environment = env)
+  }
+  if ports != null {
+    return c.containers.run(image, name = name, detach = detach, ports = ports)
+  }
+  c.containers.run(image, name = name, detach = detach)
+}
+
+// Create without starting.
+fn create(c, image, name, command) {
+  if c == null { return null }
+  if command != null { return c.containers.create(image, name = name, command = command) }
+  c.containers.create(image, name = name)
+}
+
+fn start(c, container) {
+  if c == null { return false }
+  c.containers.get(container).start()
+  true
+}
+
+// `timeout` is a reserved Havel keyword (it opens a duration block), so the
+// parameter is spelled seconds and passed positionally.
+fn stop(c, container, seconds) {
+  if c == null { return false }
+  _ct = c.containers.get(container)
+  if seconds != null { _ct.stop(seconds) }
+  else { _ct.stop() }
+  true
+}
+
+fn restart(c, container) {
+  if c == null { return false }
+  c.containers.get(container).restart()
+  true
+}
+
+fn remove(c, container, force) {
+  if c == null { return false }
+  if force { c.containers.get(container).remove(force = true) }
+  else { c.containers.get(container).remove() }
+  true
+}
+
+fn containers(c, all) {
+  if c == null { return null }
+  if all { return c.containers.list(all = true) }
+  c.containers.list()
+}
+
+// Summary of every container, in the shape a log line or a UI table wants.
+fn containerList(c, all) {
+  if c == null { return null }
+  _list = containers(c, all)
+  if _list == null { return null }
+  _out = []
+  _i = 0
+  while _i < #_list {
+    _ct = _list[_i]
+    _out.push({id: _ct.short_id, name: _ct.name, image: _ct.image, status: _ct.status})
+    _i = _i + 1
+  }
+  _out
+}
+
+// Container logs as a string. `lines` tails the last N; null means all of them.
+fn logs(c, container, lines) {
+  if c == null { return null }
+  _ct = c.containers.get(container)
+  if lines != null { return _ct.logs(tail = lines) }
+  _ct.logs()
+}
+
+// Attach and stream until the container exits. THIS BLOCKS.
+fn attach(c, container) {
+  if c == null { return null }
+  c.containers.get(container).attach(stream = true, logs = true)
+}
+
+// Run a command inside a RUNNING container and get its exit code.
+fn execRun(c, container, command) {
+  if c == null { return null }
+  _ct = c.containers.get(container)
+  _r = _ct.exec_run(command)
+  if _r == null { return null }
+  {exitCode: _r.exit_code, output: _r.output}
+}
+
+// ---- inspect ------------------------------------------------------------
+
+fn inspect(c, container) {
+  if c == null { return null }
+  c.containers.get(container).attrs
+}
+
+fn stats(c, container) {
+  if c == null { return null }
+  c.containers.get(container).stats(stream = false)
+}
+
+// ---- volumes and networks ------------------------------------------------
+
+fn volumes(c) {
+  if c == null { return null }
+  c.volumes.list()
+}
+
+fn networks(c) {
+  if c == null { return null }
+  c.networks.list()
+}

@@ -1,0 +1,215 @@
+// boto3.hv — AWS SDK module for Havel (boto3 + botocore)
+//
+// Python-backed: every call crosses the py bridge into boto3 (verified ABSENT
+// on this machine, so nothing here is executed in the unit test - the test
+// pins availability() instead). The module exists so a script has one Havel-side
+// API for the AWS calls it needs, with predictable behaviour when the stack is
+// present, absent, or broken.
+//
+//   use "ml/boto3" as aws
+//   aws.available()                     -> true/false
+//   s3 = aws.client("s3")               -> client handle (or throws)
+//   aws.listBuckets(s3)                 -> array of bucket names
+//   aws.putObject(s3, bucket, key, body)-> true on success
+//
+// Design notes
+// ------------
+// * Credentials are NOT read from Havel. boto3's default chain (env vars,
+//   ~/.aws/credentials, instance role) is left in charge; a caller who wants
+//   explicit credentials passes a profile name or sets the usual env vars.
+// * Every call returns a Havel value. boto3's responses are dicts with
+//   CamelCase keys and datetime values, which the bridge converts to objects
+//   and strings; a response too complex for the bridge is returned as the raw
+//   wrapper, and py.str() gives its text form.
+// * Errors propagate as exceptions with boto3's own type name in the message,
+//   so a caller can branch on ClientError without this module guessing.
+
+use "ml/_pylib" as _lib
+
+_state = {boto3: null, botocore: null, loaded: false}
+
+fn _boto3() {
+  if _state.boto3 != null { return _state.boto3 }
+  _state.boto3 = _lib.require("boto3")
+  _state.boto3
+}
+
+fn _botocore() {
+  if _state.botocore != null { return _state.botocore }
+  _state.botocore = _lib.require("botocore")
+  _state.botocore
+}
+
+fn status() { _lib.statusOf("boto3") }
+fn error() { _lib.errorOf("boto3") }
+fn available() { _boto3() != null }
+
+fn _need() {
+  _h = _boto3()
+  if _h == null {
+    throw std::runtime_error("boto3: not available (" + str(_lib.statusOf("boto3")) + ")")
+  }
+  _h
+}
+
+// ---- sessions and clients -----------------------------------------------
+
+// A session, optionally for a named profile.
+fn session(profile, region) {
+  _need()
+  if profile != null && region != null {
+    return _boto3().session(profile, region)
+  }
+  if profile != null { return _boto3().session(profile) }
+  _boto3().session()
+}
+
+// A client for a service. region is boto3's own default when null.
+fn client(service, region, profile) {
+  _need()
+  if profile != null { return session(profile).client(service, region) }
+  if region != null { return _boto3().client(service, region) }
+  _boto3().client(service)
+}
+
+// A resource, the OO form. Same argument shape as client().
+fn resource(service, region, profile) {
+  _need()
+  if profile != null { return session(profile).resource(service, region) }
+  if region != null { return _boto3().resource(service, region) }
+  _boto3().resource(service)
+}
+
+// ---- s3 -----------------------------------------------------------------
+
+fn listBuckets(s3) {
+  if s3 == null { return null }
+  _r = s3.list_buckets()
+  if _r == null { return null }
+  _out = []
+  _buckets = _r.Buckets
+  if _buckets == null { return _out }
+  _i = 0
+  while _i < #_buckets {
+    _out.push(_buckets[_i].Name)
+    _i = _i + 1
+  }
+  _out
+}
+
+// Upload a local file. Returns the raw response wrapper (boto3 returns None on
+// success for put_object, an ETag for upload_file).
+fn uploadFile(s3, path, bucket, key) {
+  if s3 == null { return null }
+  s3.upload_file(path, bucket, key)
+  true
+}
+
+fn downloadFile(s3, bucket, key, path) {
+  if s3 == null { return false }
+  s3.download_file(bucket, key, path)
+  true
+}
+
+// Put an object from a string body.
+fn putObject(s3, bucket, key, body) {
+  if s3 == null { return null }
+  s3.put_object(Bucket = bucket, Key = key, Body = body)
+  true
+}
+
+fn getObject(s3, bucket, key) {
+  if s3 == null { return null }
+  _r = s3.get_object(Bucket = bucket, Key = key)
+  if _r == null { return null }
+  _r.Body
+}
+
+fn deleteObject(s3, bucket, key) {
+  if s3 == null { return false }
+  s3.delete_object(Bucket = bucket, Key = key)
+  true
+}
+
+fn listObjects(s3, bucket, prefix) {
+  if s3 == null { return null }
+  if prefix != null { return s3.list_objects_v2(Bucket = bucket, Prefix = prefix) }
+  s3.list_objects_v2(Bucket = bucket)
+}
+
+// The keys in a list_objects response, as a plain array.
+fn objectKeys(response) {
+  if response == null { return null }
+  _contents = response.Contents
+  if _contents == null { return [] }
+  _out = []
+  _i = 0
+  while _i < #_contents {
+    _out.push(_contents[_i].Key)
+    _i = _i + 1
+  }
+  _out
+}
+
+// Presign a GET URL that expires after `seconds`.
+fn presignGet(s3, bucket, key, seconds) {
+  if s3 == null { return null }
+  if seconds == null { seconds = 3600 }
+  s3.generate_presigned_url("get_object", Params = {Bucket = bucket, Key = key},
+                            ExpiresIn = seconds)
+}
+
+// ---- dynamodb -----------------------------------------------------------
+
+// Note: DML on a table is written with the ExpressionAttribute* placeholders
+// boto3 requires, not raw strings, because a raw expression is a injection
+// vector. The callers pass a Params object the same way boto3's docs do.
+fn putItem(table, item) {
+  if table == null { return null }
+  table.put_item(Item = item)
+  true
+}
+
+fn getItem(table, key) {
+  if table == null { return null }
+  _r = table.get_item(Key = key)
+  if _r == null { return null }
+  _r.Item
+}
+
+fn query(table, keyCondition, expressionValues) {
+  if table == null { return null }
+  if expressionValues != null {
+    return table.query(KeyConditionExpression = keyCondition,
+                       ExpressionAttributeValues = expressionValues)
+  }
+  table.query(KeyConditionExpression = keyCondition)
+}
+
+fn scan(table, filterExpression, expressionValues) {
+  if table == null { return null }
+  if expressionValues != null {
+    return table.scan(FilterExpression = filterExpression,
+                      ExpressionAttributeValues = expressionValues)
+  }
+  table.scan()
+}
+
+// ---- generic ------------------------------------------------------------
+
+// Call any API operation by name, with kwargs as a Havel object. boto3 turns
+// snake_case operation names into the wire form, so a caller uses the
+// documented python name.
+fn callApi(client, operation, params) {
+  if client == null { return null }
+  if params != null { return py.method(client, operation, params) }
+  py.method(client, operation)
+}
+
+// Account and region identity, for a "who am I" banner or a log line.
+fn callerIdentity(profile, region) {
+  _sts = client("sts", region, profile)
+  _r = _sts.get_caller_identity()
+  if _r == null { return null }
+  {account: _r.Account, arn: _r.Arn, userId: _r.UserId}
+}

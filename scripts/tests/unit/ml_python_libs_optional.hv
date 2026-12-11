@@ -1,0 +1,145 @@
+// smoke: ml-python-libs-optional
+// The live checks for the eight lazily-imported modules.
+//
+// These are the tests that say "when pandas is installed, pd.fromRecords(...)
+// returns an object whose .shapeOf is right". They SKIP when the library is not
+// installed, so on this machine (botocore/h5py/pandas/sklearn/tensorflow/
+// sqlalchemy/alembic/docker all absent) they activate as 8 skips and no
+// failures - and they begin asserting the moment a dependency is added.
+//
+// Gated on the module's own available(), never on an env var or a hand-kept
+// list, so a library installed later is picked up without editing this file.
+
+use "ml/boto3" as aws
+use "ml/h5py" as h5
+use "ml/pandas" as pd
+use "ml/sklearn" as sk
+use "ml/tensorflow" as tf
+use "ml/sqlalchemy" as sa
+use "ml/alembic" as alb
+use "ml/docker" as dk
+
+passed = 0
+skipped = 0
+failed = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    passed = passed + 1
+  } else {
+    failed = failed + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    passed = passed + 1
+  } else {
+    failed = failed + 1
+    print("FAIL " + name + ": " + msg)
+  }
+}
+
+fn skip(name, why) {
+  skipped = skipped + 1
+  if verboseSkip { print("SKIP " + name + ": " + why) }
+}
+
+verboseSkip = false
+
+// ---- pandas -------------------------------------------------------------
+if pd.available() {
+  df = pd.fromRecords([{"a": 1}, {"a": 2}, {"a": 3}])
+  check("pandas rows", pd.shapeOf(df)[0], 3)
+  check("pandas cols", pd.shapeOf(df)[1], 1)
+  check("pandas columns", pd.columnsOf(df), ["a"])
+  check("pandas sum", pd.sumOf(df).a, 6)
+  check("pandas head", #pd.head(df, 2), 2)
+} else {
+  skip("pandas", "not installed")
+}
+
+// ---- sklearn ------------------------------------------------------------
+if sk.available() {
+  model = sk.linearRegression()
+  // y = 2x: a perfect fit, so R^2 is exactly 1.
+  m2 = sk.fit(model, [[1.0], [2.0], [3.0]], [2.0, 4.0, 6.0])
+  check("sklearn slope", sk.predict(m2, [[4.0]]).item(), 8.0)
+  check("sklearn score", sk.score(m2, [[1.0], [2.0]], [2.0, 4.0]), 1.0)
+} else {
+  skip("sklearn", "not installed")
+}
+
+// ---- h5py ---------------------------------------------------------------
+if h5.available() {
+  _tmp = sys.tmpdir() + "/havel_ml_h5_optional.h5"
+  f = h5.open(_tmp, "w")
+  h5.write(f, "group/a", [1, 2, 3, 4, 5, 6])
+  check("h5py read back", h5.read(f, "group/a"), [1, 2, 3, 4, 5, 6])
+  check("h5py shape", h5.shapeOf(f, "group/a"), [6])
+  check("h5py keys", h5.keys(f), ["group"])
+  h5.close(f)
+  fs.remove(_tmp)
+} else {
+  skip("h5py", "not installed")
+}
+
+// ---- boto3 --------------------------------------------------------------
+if aws.available() {
+  // A session is constructible without credentials; listing what it can see is
+  // the only network call, so it is not made here.
+  s = aws.session()
+  checkMsg("boto3 session", s != null, "expected a session handle")
+} else {
+  skip("boto3", "not installed")
+}
+
+// ---- sqlalchemy ---------------------------------------------------------
+if sa.available() {
+  _db = sys.tmpdir() + "/havel_ml_sa_optional.db"
+  eng = sa.engine("sqlite:///" + _db)
+  check("sqlalchemy engine", sa.urlOf(eng) != null, true)
+  r = sa.query(eng, "select 1 + 1 as two")
+  check("sqlalchemy scalar", sa.scalar(eng, "select 1 + 1"), 2)
+  fs.remove(_db)
+} else {
+  skip("sqlalchemy", "not installed")
+}
+
+// ---- alembic ------------------------------------------------------------
+if alb.available() {
+  // The library is present; its behaviour needs a configured environment, so
+  // only availability is asserted here.
+  checkMsg("alembic present", alb.available(), "expected alembic available")
+} else {
+  skip("alembic", "not installed")
+}
+
+// ---- docker -------------------------------------------------------------
+if dk.available() {
+  // The SDK importing does not mean a daemon is reachable, so ping() is the
+  // honest signal and is not asserted - only that the call itself works.
+  c = dk.client()
+  checkMsg("docker client", c != null, "expected a client handle")
+} else {
+  skip("docker", "not installed")
+}
+
+// ---- tensorflow ---------------------------------------------------------
+if tf.available() {
+  // Build the smallest possible model: one dense layer, compiled, fitted.
+  model = tf.sequential()
+  tf.addDense(model, 1)
+  tf.compile(model, "adam", "mse")
+  tf.fit(model, [[1.0], [2.0], [3.0]], [1.0, 2.0, 3.0], 1)
+  out = tf.predict(model, [[4.0]])
+  checkMsg("tensorflow predict returns a value", out != null, "expected a prediction")
+} else {
+  skip("tensorflow", "not installed")
+}
+
+print("ml_python_libs_optional: " + str(passed) + " passed, " + str(failed) + " failed, " +
+      str(skipped) + " skipped")
+if failed > 0 { process.exit(255) }
+return passed

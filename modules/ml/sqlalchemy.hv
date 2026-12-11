@@ -1,0 +1,205 @@
+// sqlalchemy.hv — SQLAlchemy module for Havel
+//
+// Python-backed: every call crosses the py bridge into sqlalchemy (verified
+// ABSENT on this machine, so nothing here is executed - the unit test pins
+// availability() instead). The module exists so a script has one Havel-side
+// API for the connection/execute flow, with predictable behaviour when the
+// library is present, absent, or broken.
+//
+//   use "ml/sqlalchemy" as sa
+//   sa.available()                       -> true/false
+//   eng = sa.engine("sqlite:///app.db")  -> engine handle
+//   rows = sa.query(eng, "select * from t where id = :id", {id = 7})
+//
+// Design notes
+// ------------
+// * Parameter binding is the DEFAULT. A caller writing SQL by hand is the
+//   injection vector; every execute path takes a params object and uses the
+//   driver's placeholder syntax, never string interpolation. There is no
+//   "raw SQL" escape hatch on purpose.
+// * Rows come back as objects with the column names as keys, which the bridge
+//   converts to Havel objects; a scalar query comes back as a Havel value.
+// * The engine is a wrapper; `+`/`*` do not apply, and nothing here reimplements
+//   SQL.
+
+use "ml/_pylib" as _lib
+
+_state = {ns: null, loaded: false}
+
+fn _ns() {
+  if _state.loaded { return _state.ns }
+  _state.loaded = true
+  _state.ns = _lib.require("sqlalchemy")
+  _state.ns
+}
+
+fn status() { _lib.statusOf("sqlalchemy") }
+fn error() { _lib.errorOf("sqlalchemy") }
+fn available() { _ns() != null }
+
+fn _need() {
+  _h = _ns()
+  if _h == null {
+    throw std::runtime_error("sqlalchemy: not available (" + str(_lib.statusOf("sqlalchemy")) + ")")
+  }
+  _h
+}
+
+// ---- engines ------------------------------------------------------------
+
+// An engine from a URL. sqlalchemy's own URL spellings apply:
+//   sqlite:///relative/path.db
+//   sqlite:////absolute/path.db
+//   postgresql+psycopg://user:pass@host/db
+fn engine(url, echo) {
+  if url == null { return null }
+  _need()
+  if echo != null { return _ns().create_engine(url, echo) }
+  _ns().create_engine(url)
+}
+
+// A session factory bound to an engine, the ORM entry point.
+fn sessionMaker(eng) {
+  if eng == null { return null }
+  _need()
+  _ns().orm.sessionmaker(bind = eng)
+}
+
+// ---- text SQL -----------------------------------------------------------
+// Every path binds parameters; the placeholder syntax is the driver's.
+
+// Execute and return ALL rows, as objects keyed by column name.
+fn query(eng, sql, params) {
+  if eng == null { return null }
+  _need()
+  if params != null { return _ns().text(eng, sql, params) }
+  _ns().text(eng, sql)
+}
+
+// Execute and return ONE row (or null when there is none).
+fn queryOne(eng, sql, params) {
+  if eng == null { return null }
+  _need()
+  if params != null {
+    _rows = _ns().text(eng, sql, params)
+    if _rows == null { return null }
+    _ns().first(_rows)
+  }
+  _rows = _ns().text(eng, sql)
+  if _rows == null { return null }
+  _ns().first(_rows)
+}
+
+// Execute a scalar query (count, sum, a single column) and return the value.
+fn scalar(eng, sql, params) {
+  if eng == null { return null }
+  _need()
+  if params != null {
+    _rows = _ns().text(eng, sql, params)
+    if _rows == null { return null }
+    _ns().scalar(_rows)
+  }
+  _rows = _ns().text(eng, sql)
+  if _rows == null { return null }
+  _ns().scalar(_rows)
+}
+
+// Execute a write. Params is REQUIRED here: a statement that changes data and
+// has no bound values is almost certainly a mistake worth failing on.
+fn execute(eng, sql, params) {
+  if eng == null { return false }
+  _need()
+  if params == null {
+    throw std::runtime_error("sqlalchemy.execute: params are required (bound parameters only)")
+  }
+  _r = _ns().text(eng, sql, params)
+  if _r == null { return false }
+  true
+}
+
+// Rows affected by the last execute.
+fn rowCount(result) {
+  if result == null { return null }
+  _ns().rowcount(result)
+}
+
+// ---- the text() helper --------------------------------------------------
+// sqlalchemy's text() wraps a raw string so it can carry bound parameters. This
+// is the same thing the query/execute paths do internally, exposed for a caller
+// composing a statement once and running it many times.
+
+fn text(sql) {
+  _need()
+  _ns().text_clause(sql)
+}
+
+fn runText(eng, clause, params) {
+  if eng == null { return null }
+  _need()
+  if params != null { return eng.execute(clause, params) }
+  eng.execute(clause)
+}
+
+// ---- schema introspection -----------------------------------------------
+
+// The table names in the database, as a Havel array.
+fn tableNames(eng) {
+  if eng == null { return null }
+  _need()
+  _insp = _ns().inspect(eng)
+  if _insp == null { return null }
+  _insp.get_table_names().tolist()
+}
+
+// Column names of a table.
+fn columnNames(eng, table) {
+  if eng == null { return null }
+  _need()
+  _insp = _ns().inspect(eng)
+  if _insp == null { return null }
+  _cols = _insp.get_columns(table)
+  if _cols == null { return null }
+  _out = []
+  _i = 0
+  while _i < #_cols {
+    _out.push(_cols[_i].name)
+    _i = _i + 1
+  }
+  _out
+}
+
+// Does a table exist?
+fn hasTable(eng, table) {
+  if eng == null { return false }
+  _need()
+  _insp = _ns().inspect(eng)
+  if _insp == null { return false }
+  _insp.has_table(table)
+}
+
+// ---- transactions -------------------------------------------------------
+
+// Run a callable inside a transaction; a throw rolls back.
+fn transaction(eng, work) {
+  if eng == null { return null }
+  _need()
+  _conn = eng.connect()
+  _try = true
+  try {
+    _result = work()
+    _conn.commit()
+    _result
+  } catch e {
+    _try = false
+    _conn.rollback()
+    throw e
+  } finally {
+    _conn.close()
+  }
+}
+
+// URL that an engine was built from, for a log line.
+fn urlOf(eng) {
+  if eng == null { return null }
+  str(eng.url)
+}

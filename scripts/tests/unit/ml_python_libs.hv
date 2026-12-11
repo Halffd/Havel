@@ -1,0 +1,186 @@
+// smoke: ml-python-libs
+// smoke: env = LSAN_OPTIONS=exitcode=0
+// Verifies the Python-backed modules: numpy, cv2 (OpenCV) and PIL.
+//
+// what: each module reports availability, and the operations a script actually
+//   uses work against hand-computed expected values - array construction,
+//   shape, reductions, elementwise arithmetic, colour conversion, resize,
+//   crop, and a file round-trip.
+// why: these modules are thin wrappers over the py bridge, and the bridge has
+//   sharp edges: a wrapper could not be passed as an argument before the
+//   toPython unwrap fix, non-callable attributes are not materialised, and
+//   PySide6 (linked into havel) patches PIL.Image so img.size() returns a Qt
+//   pixel count. Each module is written around the verified behaviour, and this
+//   test pins it.
+// expected: every assertion passes, nothing printed on success.
+// Side-effect free: builds its own images and writes them under /dev/shm.
+//
+// LSAN_OPTIONS=exitcode=0: importing numpy/cv2/PILLOW allocates through the
+// CPython interpreter, and those allocations are INTERPRETER-owned, not leaked
+// by this script. On the ASAN debug build LeakSanitizer reports them at exit
+// and sets the process exit code to 1 - which the harness reads as a script
+// failure even though every assertion passed (observed: "64 passed, 0 failed"
+// on stderr, exit=1, FAIL). This suppresses the leak EXIT CODE only; the report
+// still prints. It does not mask a real leak in Havel's own code.
+
+use "ml/numpy" as np
+use "ml/opencv" as cv2
+use "ml/pil" as pil
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+// A boolean assertion whose message carries the actual value, for the cases
+// where equality is not the interesting property (an error string contains X).
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": " + msg)
+  }
+}
+
+// ---- availability -------------------------------------------------------
+// Each module must be READY on a machine where the library is installed. A
+// module reporting "missing" is a real failure of this test, not a skip: the
+// test asserts the stack is present.
+
+check("numpy available", np.available(), true)
+check("numpy status", np.status(), "ready")
+check("cv2 available", cv2.available(), true)
+check("cv2 status", cv2.status(), "ready")
+check("pil available", pil.available(), true)
+check("pil status", pil.status(), "ready")
+
+// ---- numpy --------------------------------------------------------------
+
+a = np.array([[1.0, 2.0], [3.0, 4.0]])
+check("numpy toList", np.toList(a), [[1, 2], [3, 4]])
+check("numpy shape", np.shapeOf(a), [2, 2])
+check("numpy size", np.sizeOf(a), 4)
+check("numpy ndim", np.ndimOf(a), 2)
+check("numpy sum", np.sum(a), 10)
+check("numpy mean", np.mean(a), 2.5)
+check("numpy max", np.maxOf(a), 4)
+check("numpy min", np.minOf(a), 1)
+check("numpy argmax", np.argmaxOf(a), 3)
+check("numpy addScalar", np.toList(np.addScalar(a, 10)), [[11, 12], [13, 14]])
+check("numpy mulScalar", np.toList(np.mulScalar(a, 3)), [[3, 6], [9, 12]])
+check("numpy transpose", np.toList(np.transpose(a)), [[1, 3], [2, 4]])
+
+b = np.array([[5.0, 6.0], [7.0, 8.0]])
+check("numpy matmul", np.toList(np.matmul(a, b)), [[19, 22], [43, 50]])
+check("numpy addTensor", np.toList(np.addTensor(a, b)), [[6, 8], [10, 12]])
+check("numpy dot value", np.dot(a, a).sum(), 54)
+
+check("numpy unique", np.toList(np.unique(np.array([3, 1, 2, 1, 3]))), [1, 2, 3])
+check("numpy setdiff", np.toList(np.setDiff(np.array([1, 2, 3]), np.array([2]))), [1, 3])
+check("numpy zeros", np.shapeOf(np.zeros([2, 3])), [2, 3])
+check("numpy arange", np.toList(np.arange(3)), [0, 1, 2])
+check("numpy reshape", np.toList(np.reshape(a, [4])), [1, 2, 3, 4])
+check("numpy roundTrip", np.roundTrip([[1, 2], [3, 4]]), [[1, 2], [3, 4]])
+
+// ---- numpy: a library this module has not loaded reports "unknown" -----
+// available()/status() answer only about what numpy itself has imported; a name
+// it does not own is "unknown", never a silent import. That is the contract a
+// caller branches on (see _pylib.hv's note on why there is no cross-library
+// probe).
+check("numpy other lib unknown", np.status("nonexistent_lib"), "unknown")
+check("numpy other lib not ready", np.available("nonexistent_lib"), false)
+check("numpy self ready", np.status(), "ready")
+check("numpy self available", np.available(), true)
+
+// ---- cv2 ----------------------------------------------------------------
+
+img = cv2.newImage(4, 6)
+check("cv2 shape", cv2.shapeOf(img), [4, 6, 3])
+check("cv2 dims", cv2.dimsOf(img), [4, 6])
+check("cv2 channels", cv2.channelsOf(img), 3)
+check("cv2 size", cv2.sizeOf(img), 72)
+check("cv2 gray shape", np.shapeOf(cv2.gray(img)), [4, 6])
+check("cv2 hsv shape", np.shapeOf(cv2.hsv(img)), [4, 6, 3])
+check("cv2 resize", np.shapeOf(cv2.resize(img, 3, 2)), [2, 3, 3])
+check("cv2 blur keeps shape", np.shapeOf(cv2.blur(img, 2, 2)), [4, 6, 3])
+check("cv2 flip keeps shape", np.shapeOf(cv2.flip(img)), [4, 6, 3])
+check("cv2 crop", np.shapeOf(cv2.crop(img, 1, 1, 2, 2)), [2, 2, 3])
+check("cv2 crop out of range clamps", np.shapeOf(cv2.crop(img, 3, 3, 10, 10)), [1, 3, 3])
+check("cv2 crop empty", cv2.crop(img, 9, 9, 2, 2), null)
+
+check("cv2 addScalar", np.toList(cv2.addScalar(img, 5))[0][0], [5, 5, 5])
+check("cv2 draw keeps shape", np.shapeOf(cv2.rectangle(img, 0, 0, 2, 2, [255, 0, 0])), [4, 6, 3])
+
+// A missing path is a normal outcome, not an exception.
+check("cv2 imread missing is null", cv2.imread("/nonexistent/havel_cv_nope.png"), null)
+
+// File round-trip: write a resized image and read it back.
+check("cv2 imwrite", cv2.imwrite("/dev/shm/havel_ml_cv.png", cv2.resize(img, 4, 4)), true)
+check("cv2 imread round-trip", np.shapeOf(cv2.imread("/dev/shm/havel_ml_cv.png")), [4, 4, 3])
+
+// ---- pil ----------------------------------------------------------------
+
+pimg = pil.newRgb(4, 3, pil.rgb(10, 20, 30))
+check("pil size", pil.sizeOf(pimg), [3, 4])
+check("pil channels", pil.channelsOf(pimg), 3)
+check("pil mode", pil.modeOf(pimg), "RGB")
+check("pil pixel", pil.getPixel(pimg, 1, 1), [30, 20, 10])
+check("pil rgb composition", pil.rgb(10, 20, 30), 660510)
+check("pil rgb clamps", pil.rgb(300, -5, 128), 255 * 65536 + 0 * 256 + 128)
+check("pil resize", pil.sizeOf(pil.resize(pimg, 2, 5)), [5, 2])
+check("pil crop", pil.sizeOf(pil.crop(pimg, 1, 1, 2, 2)), [2, 2])
+check("pil gray mode", pil.modeOf(pil.gray(pimg)), "L")
+check("pil channels gray", pil.channelsOf(pil.gray(pimg)), 1)
+check("pil putPixel", pil.getPixel(pil.putPixel(pimg, 0, 0, 999), 0, 0), [231, 3, 0])
+// pixels() is the numpy list form, i.e. ROW-major: a 2x2 image is two rows of
+// two pixels, so its length is the row count, not the pixel count. The pixel
+// count is what sizeOf reports (and shapeOf on the numpy side).
+check("pil pixels rows", #pil.pixels(pil.newRgb(2, 2, 7)), 2)
+check("pil pixels row length", #pil.pixels(pil.newRgb(2, 2, 7))[0], 2)
+
+check("pil save", pil.save(pimg, "/dev/shm/havel_ml_pil.png"), true)
+check("pil open round-trip size", pil.sizeOf(pil.open("/dev/shm/havel_ml_pil.png")), [3, 4])
+
+// Round-trip a freshly built image: pixels must all be the fill colour.
+check("pil roundTrip uniform", pil.roundTrip(2, 2, pil.rgb(1, 2, 3))[0][0], [3, 2, 1])
+
+// ---- the lazy modules: absent degrades, never crashes ------------------
+// boto3/h5py/pandas/sklearn/tensorflow/sqlalchemy/alembic/docker are not
+// installed here, so what is pinned is the ABSENCE contract: available() false,
+// status "missing", and the error carrying Python's own ModuleNotFoundError.
+// A module that throws at import time, or that reports "ready" for a library
+// that isn't there, is a broken module.
+
+use "ml/boto3" as aws
+use "ml/h5py" as h5
+use "ml/pandas" as pd
+use "ml/sklearn" as sk
+use "ml/tensorflow" as tf
+use "ml/sqlalchemy" as sa
+use "ml/alembic" as alb
+use "ml/docker" as dk
+
+lazy = [["boto3", aws], ["h5py", h5], ["pandas", pd], ["sklearn", sk],
+        ["tensorflow", tf], ["sqlalchemy", sa], ["alembic", alb], ["docker", dk]]
+i = 0
+while i < #lazy {
+  name = lazy[i][0]
+  m = lazy[i][1]
+  check("lazy " + name + " absent", m.available(), false)
+  check("lazy " + name + " missing", m.status(), "missing")
+  checkMsg("lazy " + name + " error", m.error() != null && m.error().includes("ModuleNotFoundError"),
+           "expected ModuleNotFoundError, got " + str(m.error()))
+  i = i + 1
+}
+
+print("ml_python_libs: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

@@ -1,0 +1,193 @@
+// sklearn.hv — scikit-learn module for Havel
+//
+// Python-backed: every call crosses the py bridge into sklearn (verified ABSENT
+// on this machine, so nothing here is executed - the unit test pins
+// availability() instead). The module exists so a script has one Havel-side
+// API for the fitting/prediction flow, with predictable behaviour when the
+// library is present, absent, or broken.
+//
+//   use "ml/sklearn" as sk
+//   sk.available()                       -> true/false
+//   model = sk.linearRegression()        -> estimator handle
+//   sk.fit(model, x, y)                  -> the fitted model
+//   sk.predict(model, x)                 -> nested Havel arrays
+//   sk.score(model, x, y)                -> R^2 (or accuracy for a classifier)
+//
+// Design notes
+// ------------
+// * Estimators are built by NAME so this module does not have to expose every
+//   constructor in sklearn: sk.make("RandomForestClassifier") or
+//   sk.make("SVC", {kernel = "rbf"}). A name sklearn does not have raises
+//   inside sklearn, which is the right place for the error.
+// * Arrays cross the bridge as Havel lists; a caller builds x as nested lists.
+// * A fitted model is a wrapper, so `+`/`*` do not apply; everything goes
+//   through sklearn's methods.
+
+use "ml/_pylib" as _lib
+
+_state = {ns: null, loaded: false}
+
+fn _ns() {
+  if _state.loaded { return _state.ns }
+  _state.loaded = true
+  _state.ns = _lib.require("sklearn")
+  _state.ns
+}
+
+fn status() { _lib.statusOf("sklearn") }
+fn error() { _lib.errorOf("sklearn") }
+fn available() { _ns() != null }
+
+fn _need() {
+  _h = _ns()
+  if _h == null {
+    throw std::runtime_error("sklearn: not available (" + str(_lib.statusOf("sklearn")) + ")")
+  }
+  _h
+}
+
+// ---- estimators ---------------------------------------------------------
+
+// An estimator by sklearn's class name, with optional constructor kwargs.
+fn make(name, params) {
+  _need()
+  if params != null { return _ns().make(name, params) }
+  _ns().make(name)
+}
+
+fn linearRegression() {
+  _need()
+  _ns().make("LinearRegression")
+}
+
+fn logisticRegression() {
+  _need()
+  _ns().make("LogisticRegression")
+}
+
+fn randomForestClassifier(trees) {
+  _need()
+  if trees != null { return _ns().make("RandomForestClassifier", {n_estimators = trees}) }
+  _ns().make("RandomForestClassifier")
+}
+
+fn randomForestRegressor(trees) {
+  _need()
+  if trees != null { return _ns().make("RandomForestRegressor", {n_estimators = trees}) }
+  _ns().make("RandomForestRegressor")
+}
+
+fn svmClassifier(kernel) {
+  _need()
+  if kernel != null { return _ns().make("SVC", {kernel = kernel}) }
+  _ns().make("SVC")
+}
+
+fn kMeans(clusters) {
+  _need()
+  if clusters != null { return _ns().make("KMeans", {n_clusters = clusters}) }
+  _ns().make("KMeans")
+}
+
+// ---- the fitting flow ---------------------------------------------------
+
+fn fit(model, x, y) {
+  if model == null { return model }
+  _need()
+  model.fit(x, y)
+  model
+}
+
+fn fitTransform(model, x, y) {
+  if model == null { return null }
+  _need()
+  model.fit_transform(x, y)
+}
+
+fn predict(model, x) {
+  if model == null { return null }
+  _need()
+  model.predict(x)
+}
+
+// class probabilities where the estimator supports them.
+fn predictProba(model, x) {
+  if model == null { return null }
+  _need()
+  model.predict_proba(x)
+}
+
+fn transform(model, x) {
+  if model == null { return null }
+  _need()
+  model.transform(x)
+}
+
+fn score(model, x, y) {
+  if model == null { return null }
+  _need()
+  model.score(x, y)
+}
+
+// The classes a classifier learned, as a Havel array.
+fn classesOf(model) {
+  if model == null { return null }
+  _need()
+  _ns().asarray(model.classes_).tolist()
+}
+
+// ---- preprocessing ------------------------------------------------------
+
+fn scale(x) {
+  _need()
+  _ns().make("StandardScaler").fit_transform(x, x)
+}
+
+fn minMax(x) {
+  _need()
+  _ns().make("MinMaxScaler").fit_transform(x, x)
+}
+
+fn trainTestSplit(x, y, testFraction) {
+  if x == null { return null }
+  _need()
+  if testFraction == null { testFraction = 0.25 }
+  _ns().train_test_split(x, y, test_size = testFraction)
+}
+
+// ---- metrics ------------------------------------------------------------
+
+fn accuracy(yTrue, yPred) {
+  _need()
+  _ns().accuracy_score(yTrue, yPred)
+}
+
+fn r2(yTrue, yPred) {
+  _need()
+  _ns().r2_score(yTrue, yPred)
+}
+
+fn meanSquaredError(yTrue, yPred) {
+  _need()
+  _ns().mean_squared_error(yTrue, yPred)
+}
+
+fn confusionMatrix(yTrue, yPred) {
+  _need()
+  _ns().confusion_matrix(yTrue, yPred)
+}
+
+// ---- persistence --------------------------------------------------------
+
+// Pickle to disk. sklearn's own persistence; a path is the contract.
+fn save(model, path) {
+  if model == null { return false }
+  _need()
+  _ns().dump(model, path)
+  true
+}
+
+fn load(path) {
+  _need()
+  _ns().load(path)
+}

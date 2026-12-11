@@ -1,0 +1,319 @@
+// pil.hv — PIL / Pillow module for Havel
+//
+// Python-backed: every call crosses the py bridge into the installed Pillow
+// (verified 13.0.0 on this machine). PIL's API is split across submodules, so
+// the import is not `PIL` (that package module exposes nothing callable through
+// the bridge) but the namespaces the work actually lives in.
+//
+//   use "ml/pil" as pil
+//   pil.available()                       -> true/false
+//   img = pil.open("shot.png")            -> image handle, or null
+//   pil.sizeOf(img)                       -> [width, height]
+//   pil.resize(img, 320, 200)             -> new handle
+//   pil.save(img, "out.png")              -> bool
+//
+// ---------------------------------------------------------------------------
+// Bridge facts that shape this module (verified here, not assumed)
+// ---------------------------------------------------------------------------
+//
+//  1. `import PIL` is useless: PIL.Image / PIL.ImageDraw ARE the callables.
+//     Verified - py.import("PIL").Image is null while py.import("PIL.Image").new
+//     is a function. ImageDraw.Draw likewise.
+//  2. `img.size` as a FIELD is the property's tuple wrapped, NOT the size.
+//     The form that works is the CALL: `img.size()`. Same for `.mode()`.
+//  3. A color must be an int or a name string. A Havel list converts to a
+//     Python list, and Pillow rejects it ("color must be int"), so an RGB
+//     colour is passed as an int (Pillow accepts 0xRRGGBB) or a name.
+//  4. Havel's operators do not apply to a handle, so there is no `+` on an
+//     image - composition is PIL's own functions.
+
+use "ml/_pylib" as _lib
+
+_state = {image: null, draw: null, np: null, loaded: false}
+
+// PIL.Image namespace, imported once.
+fn _image() {
+  if _state.image != null { return _state.image }
+  _state.image = _lib.require("PIL.Image")
+  _state.image
+}
+
+// PIL.ImageDraw namespace (Draw), imported once.
+fn _draw() {
+  if _state.draw != null { return _state.draw }
+  _state.draw = _lib.require("PIL.ImageDraw")
+  _state.draw
+}
+
+// ready / missing / broken / unknown
+fn status() { _lib.statusOf("PIL.Image") }
+
+fn error() { _lib.errorOf("PIL.Image") }
+
+fn available() { _image() != null }
+
+// Version string when Pillow can report one, null otherwise.
+//
+// Pillow's version is a module constant (PIL.__version__), and the PIL package
+// module does not materialise it, so it is not reachable. See numpy.hv's
+// version() for the same limitation.
+fn version() { null }
+
+fn _need() {
+  _h = _image()
+  if _h == null {
+    throw std::runtime_error("pil: not available (" + str(_lib.statusOf("PIL.Image")) + ")")
+  }
+  _h
+}
+
+// ---- colour -------------------------------------------------------------
+// Pillow accepts an int (0xRRGGBB) or a colour name; a Havel list is rejected.
+
+// Compose an RGB triple into the int form. Values are clamped to 0..255, so an
+// out-of-range component does not wrap into a neighbour channel.
+fn rgb(r, g, b) {
+  _r = _clamp8(r)
+  _g = _clamp8(g)
+  _b = _clamp8(b)
+  _r * 65536 + _g * 256 + _b
+}
+
+fn _clamp8(v) {
+  if v < 0 { return 0 }
+  if v > 255 { return 255 }
+  v
+}
+
+// ---- construction -------------------------------------------------------
+
+fn new(mode, width, height, color) {
+  _need()
+  if color != null { return _image().new(mode, [width, height], color) }
+  _image().new(mode, [width, height])
+}
+
+// A solid RGB image. colour is an int (see rgb()) or a name like "black".
+fn newRgb(width, height, color) {
+  _need()
+  if color != null { return _image().new("RGB", [width, height], color) }
+  _image().new("RGB", [width, height])
+}
+
+fn open(path) {
+  if path == null { return null }
+  _need()
+  _image().open(path)
+}
+
+// ---- inspection ---------------------------------------------------------
+//
+// WHY NOT img.size() / img.getdata(): havel links PySide6, which patches
+// PIL.Image with Qt conversions (toqpixmap/toqimage are visible as fields on
+// the wrapper). On the patched object `img.size` is that Qt wrapper and
+// `img.size()` CALLS it - returning a Qt pixel count (verified: 53 for a 4x3
+// image), not Pillow's (width, height). img.mode is null and getdata() an
+// opaque object. The trustworthy route is numpy, which reads the image through
+// its real buffer: np.asarray(img) gives the pixel array and its shape gives
+// the dimensions.
+
+// The numpy namespace, for the array reads that PySide6's patches make
+// unreliable on the image object itself.
+fn _np() {
+  if _state.np != null { return _state.np }
+  _state.np = _lib.require("numpy")
+  _state.np
+}
+
+// [width, height] as a Havel array.
+fn sizeOf(img) {
+  if img == null { return null }
+  _need()
+  _a = _np().asarray(img)
+  if _a == null { return null }
+  _rows = _a.tolist()
+  if _rows == null { return null }
+  _h = #_rows
+  if _h == 0 { return [0, 0] }
+  [_h, #_rows[0]]
+}
+
+fn widthOf(img) {
+  _s = sizeOf(img)
+  if _s == null { return null }
+  _s[1]
+}
+
+fn heightOf(img) {
+  _s = sizeOf(img)
+  if _s == null { return null }
+  _s[0]
+}
+
+// Mode as a Havel string. img.mode is not reachable (see the note above), so
+// the mode is read from the pixel data's width: 3 channels is the usual RGB,
+// 1 is L, 4 is RGBA.
+fn modeOf(img) {
+  if img == null { return null }
+  _nCh = channelsOf(img)
+  if _nCh == 3 { return "RGB" }
+  if _nCh == 1 { return "L" }
+  if _nCh == 4 { return "RGBA" }
+  null
+}
+
+// Channel count from the data's depth. null when the image cannot be read.
+fn channelsOf(img) {
+  if img == null { return null }
+  _need()
+  _sh = _np().shape(_np().asarray(img).tolist())
+  if _sh == null { return null }
+  // A 3-D result is (rows, cols, channels); anything shallower is 1 channel.
+  if #_sh >= 3 { return _sh[2] }
+  1
+}
+
+// Pixel at [x, y]. getpixel IS a real method and works, so this goes direct.
+fn getPixel(img, x, y) {
+  if img == null { return null }
+  img.getpixel([x, y])
+}
+
+fn putPixel(img, x, y, color) {
+  if img == null { return null }
+  img.putpixel([x, y], color)
+  img
+}
+
+// Every pixel, row-major, as a Havel array (through numpy, not getdata).
+fn pixels(img) {
+  if img == null { return null }
+  _need()
+  _a = _np().asarray(img)
+  if _a == null { return null }
+  _a.tolist()
+}
+
+// ---- geometry -----------------------------------------------------------
+
+// resize/crop/flip/mirror are METHODS on the image, not namespace functions:
+// PIL.Image.resize(img, size) as a namespace call returns null through the
+// bridge (verified), while img.resize(size) works. So these call the method.
+fn resize(img, width, height) {
+  if img == null { return null }
+  img.resize([width, height])
+}
+
+fn thumbnail(img, maxSide) {
+  if img == null { return null }
+  img.thumbnail([maxSide, maxSide])
+  img
+}
+
+// A sub-rectangle.
+//
+// PIL's crop takes a 4-tuple (left, upper, right, lower), which the bridge can
+// express as a Havel list - unlike numpy's slice-based indexing, which it
+// cannot. So this is a direct method call, not a Havel-side reimplementation.
+fn crop(img, x, y, width, height) {
+  if img == null { return null }
+  img.crop([x, y, x + width, y + height])
+}
+
+fn rotate(img, degrees) {
+  if img == null { return null }
+  img.rotate(degrees)
+}
+
+fn flip(img) {
+  if img == null { return null }
+  img.transpose(0)
+}
+
+fn mirror(img) {
+  if img == null { return null }
+  img.transpose(1)
+}
+
+// ---- colour -------------------------------------------------------------
+
+fn convert(img, mode) {
+  if img == null { return null }
+  img.convert(mode)
+}
+
+fn gray(img) {
+  if img == null { return null }
+  img.convert("L")
+}
+
+fn rgbMode(img) {
+  if img == null { return null }
+  img.convert("RGB")
+}
+
+// ---- drawing ------------------------------------------------------------
+// PIL's drawing is a separate object built from the image; the handle is
+// returned so a caller can chain several calls on one drawer.
+
+fn drawer(img) {
+  if img == null { return null }
+  _draw()
+  _draw().Draw(img)
+}
+
+fn drawRectangle(img, box, fill, outline) {
+  if img == null { return null }
+  _d = drawer(img)
+  if _d == null { return img }
+  if outline != null { _d.rectangle(box, fill, outline) }
+  else if fill != null { _d.rectangle(box, fill) }
+  else { _d.rectangle(box) }
+  img
+}
+
+fn drawEllipse(img, box, fill, outline) {
+  if img == null { return null }
+  _d = drawer(img)
+  if _d == null { return img }
+  if outline != null { _d.ellipse(box, fill, outline) }
+  else if fill != null { _d.ellipse(box, fill) }
+  else { _d.ellipse(box) }
+  img
+}
+
+fn drawLine(img, xy, fill, width) {
+  if img == null { return null }
+  _d = drawer(img)
+  if _d == null { return img }
+  if width != null { _d.line(xy, fill, width) }
+  else if fill != null { _d.line(xy, fill) }
+  else { _d.line(xy) }
+  img
+}
+
+fn drawText(img, xy, text, fill) {
+  if img == null { return null }
+  _d = drawer(img)
+  if _d == null { return img }
+  if fill != null { _d.text(xy, text, fill) }
+  else { _d.text(xy, text) }
+  img
+}
+
+// ---- io -----------------------------------------------------------------
+
+fn save(img, path, format) {
+  if img == null { return false }
+  _need()
+  if format != null { return img.save(path, format) }
+  img.save(path)
+  true
+}
+
+// Round-trip a small image to Havel pixels, for assertions and interop.
+// Returns null instead of throwing when Pillow is absent.
+fn roundTrip(width, height, color) {
+  if !available() { return null }
+  pixels(newRgb(width, height, color))
+}

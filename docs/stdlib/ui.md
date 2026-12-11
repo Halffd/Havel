@@ -212,14 +212,23 @@ The native implementation also provides `showMenu`, `showContextMenu`,
 ## Backend selection and lifecycle
 
 ```hv
-if ui.isAvailable() {
+if ui.isAvailable("native") {
+    ui.setApi("native")
     print(ui.getApi())
 }
 ```
 
-- `ui.isAvailable()` reports whether a backend is available.
+- `ui.isAvailable(name)` reports whether a named backend is available.
 - `ui.getApi()` returns the active backend name.
-- `ui.setApi(name)` selects a backend.
+- `ui.setApi(name)` selects `"qt"`, `"gtk"`, `"imgui"`, `"native"`, or
+  `"auto"`.
+
+On Linux, `"native"` is a built-in Xlib backend. It creates real X11 windows,
+renders the element tree, dispatches widget events, and draws canvases without
+loading Qt, GTK, ImGui, or a toolkit plugin. Automatic backend selection falls
+back to it when no toolkit backend is available. It still requires an X11
+display. Command-line sessions can select it with `--ui native`. Builds using
+`ENABLE_HEADLESS=ON` omit it along with the graphical toolkit backends.
 
 The pure Havel implementation additionally exposes `init(toolkitName)`,
 `run()`, `quit(code)`, `pump(timeoutMs)`, and `shutdown()` for explicit backend

@@ -170,8 +170,8 @@ option(UBSAN_UNREACHABLE "UBSAN: Check unreachable" ON)
 option(UBSAN_VLA_BOUND "UBSAN: Check VLA bound" ON)
 
 # UI Backend Options
-set(UI_BACKEND "QT" CACHE STRING "UI Backend to use (QT, GTK, IMGUI, AUTO)")
-set_property(CACHE UI_BACKEND PROPERTY STRINGS QT GTK IMGUI AUTO)
+set(UI_BACKEND "QT" CACHE STRING "UI Backend to use (QT, GTK, IMGUI, NATIVE, AUTO)")
+set_property(CACHE UI_BACKEND PROPERTY STRINGS QT GTK IMGUI NATIVE AUTO)
 option(ENABLE_GTK "Enable GTK4 native backend" OFF)
 option(ENABLE_IMGUI "Enable Dear ImGui native backend" OFF)
 option(ENABLE_QT "Enable Qt6 native backend (default)" ON)
@@ -883,6 +883,11 @@ list(APPEND CORE_SOURCES
 "src/host/module/bridges/ToolkitBridge.cpp"
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_HEADLESS)
+  list(APPEND CORE_SOURCES "src/host/ui/NativeBackend.cpp")
+  add_compile_definitions(HAVE_NATIVE_UI_BACKEND)
+endif()
+
 # ScreenshotService/AltTabService: NOT Qt-dependent despite their old
 # placement (ScreenshotService.cpp includes only OpenCV + cstring;
 # AltTabService.cpp only <memory>). Both are referenced unconditionally by
@@ -907,7 +912,7 @@ list(APPEND CORE_SOURCES ${_CLIPBOARD_CORE_SOURCES})
 
 # GUI sources - only build when Qt UI backend is enabled
 # (all gui/* files unconditionally include qt.hpp)
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
   file(GLOB_RECURSE GUI_SOURCES "src/extensions/gui/*/*.cpp")
   # Qt half of UIBridge. Lives outside src/extensions/gui so the bridge tree
   # stays together, but compiled into havel_gui (optional) — never into
@@ -1092,10 +1097,9 @@ endif()
 file(GLOB_RECURSE HOST_MODULES_SOURCES "src/modules/*.cpp")
 list(FILTER HOST_MODULES_SOURCES EXCLUDE REGEX ".*clipboardmgr.*")
 # Remove Qt-dependent modules when in-process Qt UI backend is disabled
-if(NOT ENABLE_QT_UI_BACKEND)
+if(NOT ENABLE_QT_UI_BACKEND OR NOT QT_BACKEND_AVAILABLE)
   file(GLOB_RECURSE _QT_MODULES
     # "src/modules/clipboardmgr/*.cpp"
-    "src/modules/ui/*.cpp"
     "src/modules/screenshot/*.cpp"
     "src/modules/clipboard/*.cpp"
     "src/modules/automation/PixelModule.cpp"
@@ -1113,9 +1117,6 @@ endif()
 # Explicitly add new modules (GLOB might not catch new files)
 
 list(APPEND HOST_MODULES_SOURCES "src/modules/mouse/MouseModule.cpp")
-if(ENABLE_QT_UI_BACKEND)
-  list(APPEND HOST_MODULES_SOURCES "src/modules/ui/UIModule.cpp")
-endif()
 
 # Test sources (conditional)
 set(TEST_SOURCES "")
@@ -1374,6 +1375,8 @@ elseif(UI_BACKEND STREQUAL "AUTO")
     set(UI_BACKEND "GTK")
   elseif(IMGUI_BACKEND_AVAILABLE)
     set(UI_BACKEND "IMGUI")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(UI_BACKEND "NATIVE")
   else()
     set(UI_BACKEND "HEADLESS")
     set(ENABLE_QT OFF)
@@ -1942,7 +1945,7 @@ endif()
 if(ENABLE_HAVEL_LANG AND TARGET gen_host_function_names)
   add_dependencies(havel_core gen_host_function_names)
 endif()
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
   add_library(havel_gui STATIC ${GUI_SOURCES})
 endif()
 
@@ -1951,7 +1954,7 @@ set(_LIBS havel_core)
 if(NOT ENABLE_MODULE_PLUGINS)
 list(APPEND _LIBS havel_modules)
 endif()
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
 list(APPEND _LIBS havel_gui)
 endif()
 foreach(lib ${_LIBS})
@@ -4036,6 +4039,32 @@ if(ENABLE_TESTS AND GTest_FOUND)
         ${HAVEL_LINK_GROUP_END}
     )
     add_test(NAME ui_backend_shutdown_test COMMAND ui_backend_shutdown_test)
+
+    # Direct Xlib UI backend. The fixture starts a private Xvfb so window
+    # creation, drawing, and injected widget events never touch the user's
+    # display or require Qt/GTK/ImGui.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_HEADLESS)
+        add_executable(native_backend_test
+            tests/native_backend_ut.cpp
+        )
+        target_compile_features(native_backend_test PRIVATE cxx_std_23)
+        target_include_directories(native_backend_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/src/havel-lang
+            ${CMAKE_SOURCE_DIR}/src/include
+            ${CMAKE_SOURCE_DIR}/include
+            ${X11_INCLUDE_DIR}
+        )
+        target_link_libraries(native_backend_test PRIVATE
+            GTest::gtest GTest::gtest_main
+            ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+            ${HAVEL_LINK_GROUP_BEGIN}
+            ${COMMON_LIBS}
+            $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+            ${HAVEL_LINK_GROUP_END}
+        )
+        add_test(NAME native_backend_test COMMAND native_backend_test)
+    endif()
 endif()
 
 # ==============================================================================

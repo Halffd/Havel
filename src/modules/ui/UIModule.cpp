@@ -22,8 +22,17 @@ using compiler::VMApi;
 
 static host::UIBackend *requireUIBackend(const VMApi &api) {
     (void)api;
-    auto *b = host::UIManager::instance().backend();
-    if (!b) throw std::runtime_error("UI backend not available (no Qt/GTK/ImGui backend loaded)");
+    auto &manager = host::UIManager::instance();
+    auto *b = manager.backend();
+#ifdef HAVE_NATIVE_UI_BACKEND
+    const auto preference = host::UIManager::preferredBackend();
+    if (!b && (preference.empty() || preference == "auto" ||
+               preference == "AUTO" || preference == "Auto")) {
+        manager.setBackend(host::UIBackend::Api::NATIVE);
+        b = manager.backend();
+    }
+#endif
+    if (!b) throw std::runtime_error("UI backend not available");
     return b;
 }
 
@@ -32,6 +41,17 @@ static std::unordered_map<ui::ElementId, std::shared_ptr<ui::UIElement>>
   static std::unordered_map<ui::ElementId, std::shared_ptr<ui::UIElement>>
       registry;
   return registry;
+}
+
+static std::unordered_map<ui::ElementId, std::vector<std::string>> &
+elementBindings() {
+  static std::unordered_map<ui::ElementId, std::vector<std::string>> bindings;
+  return bindings;
+}
+
+static std::vector<std::string> &retiredElementBindings() {
+  static std::vector<std::string> bindings;
+  return bindings;
 }
 
 static void registerElement(std::shared_ptr<ui::UIElement> elem) {
@@ -104,26 +124,52 @@ static bool getBoolArg(const VMApi &api, const std::vector<Value> &args,
   return value.isNull() ? defaultVal : toBool(value);
 }
 
-static Value uiElementOn(const VMApi &api, const std::vector<Value> &args);
-
-static void attachElementToObject(const VMApi &api, Value obj,
-                                  std::shared_ptr<ui::UIElement> element) {
-  registerElement(element);
-  api.setField(obj, "__element",
-               Value::makeInt(static_cast<int64_t>(element->id)));
-
+static void bindElementMethod(const VMApi &api, Value obj,
+                              const std::shared_ptr<ui::UIElement> &element,
+                              const std::string &field,
+                              const std::string &target) {
   // Function-ref fields do not receive the receiver as an argument. Bind it
-  // explicitly so `element.on("click", fn)` sees [element, event, callback].
-  std::string eventHandler = "ui.element." + std::to_string(element->id) + ".on";
-  api.registerFunction(eventHandler, [api, obj](const std::vector<Value> &args) {
+  // explicitly so native element methods receive [element, ...call args].
+  std::string boundName =
+      "ui.element." + std::to_string(element->id) + "." + field;
+  api.registerFunction(boundName, [api, obj, target](const std::vector<Value> &args) {
     std::vector<Value> forwarded;
     forwarded.reserve(args.size() + 1);
     forwarded.push_back(obj);
     forwarded.insert(forwarded.end(), args.begin(), args.end());
-    return uiElementOn(api, forwarded);
+    return api.vm().invokeHostFunctionDirect(target, forwarded);
   });
-  api.setField(obj, "on", api.makeFunctionRef(eventHandler));
-  api.setField(obj, "style", api.makeFunctionRef("ui.element.style"));
+  api.setField(obj, field, api.makeFunctionRef(boundName));
+  elementBindings()[element->id].push_back(std::move(boundName));
+}
+
+static void attachElementToObject(const VMApi &api, Value obj,
+                                  std::shared_ptr<ui::UIElement> element) {
+  for (const auto &name : retiredElementBindings()) {
+    api.vm().unregisterHostFunction(name);
+  }
+  retiredElementBindings().clear();
+  registerElement(element);
+  api.setField(obj, "__element",
+               Value::makeInt(static_cast<int64_t>(element->id)));
+  bindElementMethod(api, obj, element, "on", "ui.element.on");
+  bindElementMethod(api, obj, element, "style", "ui.element.style");
+}
+
+static void unbindElementMethods(const VMApi &api, ui::ElementId id) {
+  auto bindings = elementBindings().find(id);
+  if (bindings == elementBindings().end()) {
+    return;
+  }
+  const std::string activeClose = "ui.element." + std::to_string(id) + ".close";
+  for (const auto &name : bindings->second) {
+    if (name == activeClose) {
+      retiredElementBindings().push_back(name);
+    } else {
+      api.vm().unregisterHostFunction(name);
+    }
+  }
+  elementBindings().erase(bindings);
 }
 
 // ============================================================================
@@ -154,13 +200,13 @@ static Value uiWindow(const VMApi &api, const std::vector<Value> &args) {
 
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
-  api.setField(obj, "show", api.makeFunctionRef("ui.element.show"));
-  api.setField(obj, "hide", api.makeFunctionRef("ui.element.hide"));
-  api.setField(obj, "close", api.makeFunctionRef("ui.element.close"));
-  api.setField(obj, "setTitle", api.makeFunctionRef("ui.element.setTitle"));
-  api.setField(obj, "setSize", api.makeFunctionRef("ui.element.setSize"));
-  api.setField(obj, "setPos", api.makeFunctionRef("ui.element.setPos"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
+  bindElementMethod(api, obj, elem, "show", "ui.element.show");
+  bindElementMethod(api, obj, elem, "hide", "ui.element.hide");
+  bindElementMethod(api, obj, elem, "close", "ui.element.close");
+  bindElementMethod(api, obj, elem, "setTitle", "ui.element.setTitle");
+  bindElementMethod(api, obj, elem, "setSize", "ui.element.setSize");
+  bindElementMethod(api, obj, elem, "setPos", "ui.element.setPos");
 
   return obj;
 }
@@ -170,7 +216,7 @@ static Value uiPanel(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->panel(side);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -179,7 +225,7 @@ static Value uiModal(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->modal(title);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -229,7 +275,7 @@ static Value uiInput(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->input(placeholder);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "value", api.makeFunctionRef("ui.input.value"));
+  bindElementMethod(api, obj, elem, "value", "ui.input.value");
   return obj;
 }
 
@@ -238,7 +284,7 @@ static Value uiTextarea(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->textarea(placeholder);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "value", api.makeFunctionRef("ui.textarea.value"));
+  bindElementMethod(api, obj, elem, "value", "ui.textarea.value");
   return obj;
 }
 
@@ -326,7 +372,7 @@ static Value uiMenu(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->menu(title);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -355,7 +401,7 @@ static Value uiRow(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->row();
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -363,7 +409,7 @@ static Value uiCol(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->col();
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -372,7 +418,7 @@ static Value uiGrid(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->grid(cols);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -393,7 +439,7 @@ static Value uiFlex(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->flex(direction);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -401,7 +447,7 @@ static Value uiScroll(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->scroll();
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "add", api.makeFunctionRef("ui.element.add"));
+  bindElementMethod(api, obj, elem, "add", "ui.element.add");
   return obj;
 }
 
@@ -411,24 +457,24 @@ static Value uiCanvas(const VMApi &api, const std::vector<Value> &args) {
   auto elem = requireUIBackend(api)->canvas(width, height);
   auto obj = api.makeObject();
   attachElementToObject(api, obj, elem);
-  api.setField(obj, "line", api.makeFunctionRef("ui.canvas.line"));
-  api.setField(obj, "rect", api.makeFunctionRef("ui.canvas.rect"));
-  api.setField(obj, "fillRect", api.makeFunctionRef("ui.canvas.fillRect"));
-  api.setField(obj, "circle", api.makeFunctionRef("ui.canvas.circle"));
-  api.setField(obj, "fillCircle", api.makeFunctionRef("ui.canvas.fillCircle"));
-  api.setField(obj, "arc", api.makeFunctionRef("ui.canvas.arc"));
-  api.setField(obj, "text", api.makeFunctionRef("ui.canvas.text"));
-  api.setField(obj, "moveTo", api.makeFunctionRef("ui.canvas.moveTo"));
-  api.setField(obj, "lineTo", api.makeFunctionRef("ui.canvas.lineTo"));
-  api.setField(obj, "bezier", api.makeFunctionRef("ui.canvas.bezier"));
-  api.setField(obj, "image", api.makeFunctionRef("ui.canvas.image"));
-  api.setField(obj, "setColor", api.makeFunctionRef("ui.canvas.setColor"));
-  api.setField(obj, "setStroke", api.makeFunctionRef("ui.canvas.setStroke"));
-  api.setField(obj, "setFill", api.makeFunctionRef("ui.canvas.setFill"));
-  api.setField(obj, "setLineWidth", api.makeFunctionRef("ui.canvas.setLineWidth"));
-  api.setField(obj, "setFont", api.makeFunctionRef("ui.canvas.setFont"));
-  api.setField(obj, "clear", api.makeFunctionRef("ui.canvas.clear"));
-  api.setField(obj, "flush", api.makeFunctionRef("ui.canvas.flush"));
+  bindElementMethod(api, obj, elem, "line", "ui.canvas.line");
+  bindElementMethod(api, obj, elem, "rect", "ui.canvas.rect");
+  bindElementMethod(api, obj, elem, "fillRect", "ui.canvas.fillRect");
+  bindElementMethod(api, obj, elem, "circle", "ui.canvas.circle");
+  bindElementMethod(api, obj, elem, "fillCircle", "ui.canvas.fillCircle");
+  bindElementMethod(api, obj, elem, "arc", "ui.canvas.arc");
+  bindElementMethod(api, obj, elem, "text", "ui.canvas.text");
+  bindElementMethod(api, obj, elem, "moveTo", "ui.canvas.moveTo");
+  bindElementMethod(api, obj, elem, "lineTo", "ui.canvas.lineTo");
+  bindElementMethod(api, obj, elem, "bezier", "ui.canvas.bezier");
+  bindElementMethod(api, obj, elem, "image", "ui.canvas.image");
+  bindElementMethod(api, obj, elem, "setColor", "ui.canvas.setColor");
+  bindElementMethod(api, obj, elem, "setStroke", "ui.canvas.setStroke");
+  bindElementMethod(api, obj, elem, "setFill", "ui.canvas.setFill");
+  bindElementMethod(api, obj, elem, "setLineWidth", "ui.canvas.setLineWidth");
+  bindElementMethod(api, obj, elem, "setFont", "ui.canvas.setFont");
+  bindElementMethod(api, obj, elem, "clear", "ui.canvas.clear");
+  bindElementMethod(api, obj, elem, "flush", "ui.canvas.flush");
   return obj;
 }
 
@@ -483,6 +529,7 @@ static Value uiElementClose(const VMApi &api, const std::vector<Value> &args) {
     if (elem) {
         requireUIBackend(api)->close(elem);
         elementRegistry().erase(elem->id);
+        unbindElementMethods(api, elem->id);
     }
 
     return args[0];

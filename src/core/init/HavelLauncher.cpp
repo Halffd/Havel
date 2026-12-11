@@ -2364,15 +2364,15 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
     } else if (arg == "--ui") {
       if (i + 1 < argc) {
         std::string uiName = argv[++i];
-        if (uiName == "qt" || uiName == "gtk" || uiName == "imgui" || uiName == "auto") {
+        if (uiName == "qt" || uiName == "gtk" || uiName == "imgui" || uiName == "native" || uiName == "auto") {
           // Applies lazily at first backend creation; an unavailable
           // backend falls back to auto detection inside UIManager.
           host::UIManager::instance().setPreferredBackend(uiName);
         } else {
-          warning("--ui expects qt, gtk, imgui or auto; ignoring '{}'", uiName);
+          warning("--ui expects qt, gtk, imgui, native or auto; ignoring '{}'", uiName);
         }
       } else {
-        warning("--ui requires an argument (qt, gtk, imgui, auto)");
+        warning("--ui requires an argument (qt, gtk, imgui, native, auto)");
       }
     } else if (arg == "--convert" && i + 1 < argc) {
       cfg.mode = LaunchConfig::Mode::CLI;
@@ -2634,7 +2634,7 @@ Options:
    -dhk, --debug-hotkeys Enable hotkey debugging
    -dvc, --debug-var-changed Enable conditional-hotkey re-eval + focus-poll debugging
    -dev, --debug-events  Enable input event + grab debugging (event listener, evdev)
-   --ui BACKEND        Force UI backend for UI sessions (qt, gtk, imgui, auto)
+   --ui BACKEND        Force UI backend for UI sessions (qt, gtk, imgui, native, auto)
   --error             Stop on first error/warning
   -c, --code CODE     Run inline code (multi-statement; -E/--eval are aliases)
   -E, --eval CODE     Run inline Havel code

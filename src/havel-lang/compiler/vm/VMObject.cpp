@@ -32,14 +32,7 @@ void VM::registerHostFunction(const std::string &name, BytecodeHostFunction func
     }
   }
   host_functions[name] = std::move(function);
-  for (uint32_t i = 0; i < host_function_names_.size(); i++) {
-    if (host_function_names_[i] == name) {
-      host_function_globals_[name] = Value::makeHostFuncId(i);
-      return;
-    }
-  }
-  uint32_t idx = static_cast<uint32_t>(host_function_names_.size());
-  host_function_names_.push_back(name);
+  uint32_t idx = getHostFunctionIndex(name);
   host_function_globals_[name] = Value::makeHostFuncId(idx);
 }
 
@@ -56,6 +49,27 @@ void VM::registerHostFunction(const std::string &name, size_t arity,
   // The two-argument overload above clears arity, since it accepts any
   // argument count; record the checked arity after it has stamped the module.
   host_function_meta_[name].arity = arity;
+}
+
+void VM::unregisterHostFunction(const std::string &name) {
+  auto global = host_function_globals_.find(name);
+  if (global == host_function_globals_.end()) {
+    return;
+  }
+
+  const uint32_t index = global->second.asHostFuncId();
+  host_functions.erase(name);
+  host_function_meta_.erase(name);
+  // RobinHoodHashMap has no erase-by-iterator overload - erase by key.
+  // (erase(global) tried to convert the iterator to const std::string
+  // and failed to compile, blocking every build.)
+  host_function_globals_.erase(global->first);
+  host_function_wants_self_.erase(index);
+  if (auto root = host_function_gc_roots_.find(name);
+      root != host_function_gc_roots_.end()) {
+    unpinExternalRoot(root->second);
+    host_function_gc_roots_.erase(root);
+  }
 }
 
 std::vector<HostFunctionInfo> VM::getHostFunctionInfo() const {

@@ -1,0 +1,51 @@
+// What: direct native UI backend without Qt, GTK, or ImGui.
+// Why: the native UI module previously required an external toolkit plugin.
+// Expected: native selection, element parenting, values, canvas methods, and
+//           window lifecycle work against the private display used by the runner.
+
+use ui
+
+assert(ui.isAvailable("native"), "native backend is registered")
+assert(ui.setApi("auto"), "automatic backend selection initializes native")
+assert(ui.getApi() == "native", "native backend is active without toolkits")
+
+clicks = 0
+win = ui.window("Native backend", {width: 320, height: 200, x: 12, y: 18})
+column = ui.col()
+label = ui.text("Native")
+button = ui.btn("Press")
+input = ui.input("Type here")
+check = ui.checkbox("Enabled", true)
+slider = ui.slider(0, 100, 25)
+canvas = ui.canvas(80, 60)
+
+button.on("click", fn() { clicks += 1 })
+win.add(column)
+column.add(label)
+column.add(button)
+column.add(input)
+column.add(check)
+column.add(slider)
+column.add(canvas)
+
+input.value("native value")
+assert(input.value() == "native value", "input value round trip")
+assert(check.on("change", fn() { clicks += 1 }).on != null, "event methods remain bound")
+
+canvas.setColor("#ff0000")
+canvas.line(0, 0, 20, 20)
+canvas.rect(2, 2, 10, 10)
+canvas.circle(20, 20, 5)
+canvas.flush()
+canvas.clear()
+
+win.setTitle("Native backend updated").setSize(340, 220).setPos(14, 20)
+win.show()
+win.hide()
+win.show()
+win.close()
+nextWindow = ui.window("Native backend successor", {w: 100, h: 80})
+nextWindow.close()
+
+print("native backend: PASS")
+process.exit(0)

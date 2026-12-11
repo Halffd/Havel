@@ -1646,6 +1646,7 @@ public:
 
   void registerHostFunction(const std::string &name, BytecodeHostFunction function) override;
   void registerHostFunction(const std::string &name, size_t arity, BytecodeHostFunction function);
+  void unregisterHostFunction(const std::string &name);
   bool hasHostFunction(const std::string &name) const override;
 
   // Spawn a new goroutine (fiber) to execute a closure or function concurrently

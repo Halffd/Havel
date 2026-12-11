@@ -673,7 +673,10 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
     auto *g = new Scheduler::Goroutine(scheduler_->nextGoroutineId(), "main-script",
                                        FiberPriority::NORMAL);
     main_script_goroutine_id_ = g->id;
-    g->callable = Value::makeFunctionObjId(entry_index);
+    // The entry must carry its chunk: a persistent callback may run first
+    // and change current_chunk before this main script is picked. A bare
+    // FunctionObjId would then resolve the new script against the old chunk.
+    g->callable = pinCallableAsClosure(Value::makeFunctionObjId(entry_index));
     g->function_id = entry_index;
     g->state = Scheduler::GoroutineState::Created;
     g->fiber = new Fiber(g->id, entry_index, 0, "main-script");

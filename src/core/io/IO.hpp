@@ -582,6 +582,17 @@ public:
   static bool hotkeyEnabled;
   static int hotkeyCount;
   static std::atomic<int> syntheticEventsExpected;
+  // Liveness token for the exit cleanup this object registers.
+  //
+  // The exit cleanup runs after the normal shutdown has destroyed the IO
+  // object, so it must not capture a raw `this`. The cleanup captures a
+  // weak_ptr to this token; the token dies with the object, so the
+  // cleanup becomes a no-op once the object is gone.
+  //
+  // The token is per-instance rather than a shared static: destroying one
+  // IO must not disable another live IO's cleanup.
+  struct LifetimeToken {};
+  std::shared_ptr<LifetimeToken> lifetimeToken_;
   std::timed_mutex hotkeyMutex;
   std::mutex blockedKeysMutex;
   std::map<int, bool> keyDownState;

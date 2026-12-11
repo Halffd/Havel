@@ -1,0 +1,8 @@
+separate compilation targets:
+
+havel --target interpret   # bytecode VM (current)
+havel --target jit         # LLVM JIT, compile hot functions
+havel --target aot         # compile to native binary
+havel --target asm         # emit assembly
+havel --target ir          # emit LLVM IR (great for debugging)
+havel --target wasm        # WebAssembly

@@ -1,0 +1,398 @@
+❌ option 1 — “rewrite everything to BytecodeValue”
+
+sounds clean. it’s not.
+
+you will:
+
+break working code
+
+introduce bugs everywhere
+
+lose momentum for weeks
+
+still not get a better design (just different types)
+
+👉 this is ego-driven architecture, not engineering
+
+❌ option 3 — “keep both runtimes alive”
+
+absolutely not.
+
+this gives you:
+
+old interpreter ↔ new VM ↔ host
+
+which becomes:
+
+?? → ?? → ?? → why is this value wrong
+
+you’ll debug ghosts.
+
+✅ the only sane option: bridge (but do it right)
+
+yes, you bridge.
+
+but not the naive way you described.
+
+🧠 the key insight (this changes everything)
+
+your old modules are NOT “interpreter code”
+
+they are:
+
+host API implementations accidentally coupled to the old value system
+
+so the real goal is:
+
+decouple logic from representation
+
+not:
+
+translate values everywhere forever
+🎯 correct architecture (clean version)
+split the old modules into 2 layers
+🟢 layer 1 — pure host logic (keep this)
+class IOService {
+public:
+    void sendText(const std::string&);
+    void mouseMove(int x, int y);
+};
+
+no:
+
+HavelValue
+
+BuiltinFunction
+
+interpreter
+
+just C++
+
+🔴 layer 2 — old bindings (throw away later)
+BuiltinFunction send = [](args...) {
+    io.sendText(...);
+};
+
+this is the part that dies
+
+now your HostBridge becomes:
+BytecodeValue handleIoSend(...) {
+    ioService.sendText(...);
+}
+
+👉 zero interpreter dependency
+👉 zero double-runtime
+👉 zero rewrite of logic
+
+⚠️ what you should NOT do
+❌ “convert BytecodeValue ↔ HavelValue everywhere”
+
+this creates:
+
+VM → adapter → old system → adapter → VM
+
+problems:
+
+performance death (boxing/unboxing)
+
+debugging hell
+
+two type systems forever
+
+this is a temporary hack at best
+
+🧩 migration strategy (this is the real plan)
+phase 1 — extract services (fast, low risk)
+
+take modules like:
+
+IOModule
+
+WindowModule
+
+HotkeyModule
+
+and extract:
+
+logic → service classes
+bindings → thin wrappers
+
+you’ll delete like 70% of the “module” complexity instantly
+
+phase 2 — plug into HostBridge
+bridge.register("io.send", [](args) {
+    io.sendText(...);
+});
+
+or object style:
+
+io.send("hello")
+window.moveToNextMonitor()
+phase 3 — kill old interpreter bindings
+
+once coverage is enough:
+
+💣 the real tricky part (don’t miss this)
+closures + hotkeys
+
+this is where your new system is actually better
+
+old system:
+
+BuiltinFunction + shared_ptr mess
+
+new system:
+
+VM closure + GCRoot
+
+so for hotkeys:
+
+auto root = GCRoot(vm, callback);
+
+hotkeyManager.register(key, [root]() {
+    vm.call(root.get());
+});
+
+👉 this is clean
+👉 this is correct
+👉 this is what your new architecture enables
+
+🧠 what about stdlib?
+
+leave it alone.
+
+it’s already:
+
+VM-native
+
+pure
+
+clean
+
+it should NEVER touch host APIs anyway
+
+⚔️ final architecture
+
+you end up with:
+
+[ VM ]
+  ↑
+HostBridge (thin bindings)
+  ↑
+[ Services (IO, Window, Hotkey, etc.) ]
+  ↑
+OS / system
+
+no:
+
+old interpreter
+
+HavelValue
+
+BuiltinFunction
+
+⚡ blunt verdict
+
+rewriting everything → waste of time
+
+keeping both systems → future nightmare
+
+naive bridging → technical debt trap
+
+👉 extract services + thin bridge = correct solution
+
+🧠 one uncomfortable truth
+
+your “beautiful modules”?
+
+they’re not actually beautiful
+
+they’re:
+
+business logic + interpreter glue mixed together
+
+you’re not throwing them away
+
+you’re finally separating them properly
+
+🧠 what’s actually wrong with src/modules
+
+it’s doing two jobs at once:
+
+host logic + language bindings (old interpreter)
+
+that’s the real problem — not the folder itself.
+
+🎯 what you actually want
+
+separate by responsibility, not by “old vs new”
+
+✅ clean structure (this won’t bite you later)
+1. keep src/havel-lang/ PURE
+src/havel-lang/
+├── compiler/
+├── vm/
+├── stdlib/
+
+rules:
+
+no IO
+
+no OS
+
+no hotkeys
+
+no window stuff
+
+👉 this becomes reusable, testable, portable
+
+2. move host logic OUT of modules/
+
+create:
+
+src/host/
+
+then:
+
+src/host/
+├── io/
+│   └── IOService.cpp
+├── window/
+│   └── WindowService.cpp
+├── hotkey/
+│   └── HotkeyService.cpp
+├── ...
+
+these are:
+
+pure C++
+
+no interpreter
+
+no VM types
+
+no HavelValue
+
+no BytecodeValue
+
+👉 just system logic
+
+3. keep src/modules/ but redefine it
+
+this becomes:
+
+src/modules/
+
+= bindings layer only
+
+BEFORE (bad)
+IOModule.cpp (500 lines doing everything)
+AFTER (good)
+src/modules/io/
+├── IOBindings.cpp   ← thin wrappers
+
+example:
+
+BytecodeValue io_send(...) {
+    ioService.sendText(...);
+}
+
+👉 90% of code gone
+👉 no business logic here
+
+4. HostBridge stays where it is (but gets thinner)
+src/havel-lang/compiler/bytecode/HostBridge.cpp
+
+BUT:
+
+it should NOT contain logic
+
+🔥 important distinction (this is where people screw up)
+❌ WRONG mental model
+
+“modules = features”
+
+✅ CORRECT mental model
+Layer	Responsibility
+host/	real system logic
+modules/	language bindings
+havel-lang/	language + VM
+🧩 why your current layout feels “good” but isn’t
+
+src/modules looks nice because:
+
+everything is grouped by feature
+
+code is centralized
+
+but internally it’s:
+
+IO code + interpreter glue + state + callbacks + lifecycle
+
+which is why:
+
+it can’t plug into VM
+
+it leaks abstractions everywhere
+
+⚠️ what NOT to do
+❌ don’t move modules into havel-lang
+
+you already know this — good
+
+❌ don’t keep logic inside bindings
+
+otherwise you’ll rebuild the same mess with new types
+
+❌ don’t create “hostbridge but bigger”
+
+HostBridge should stay small
+
+if it grows → you failed separation
+
+🧠 migration plan (no big bang rewrite)
+step 1 — pick one module (IO)
+
+create:
+
+src/host/io/IOService.cpp
+
+move logic there
+
+step 2 — shrink module
+src/modules/io/IOBindings.cpp
+
+just calls IOService
+
+step 3 — connect to VM
+
+HostBridge:
+
+register("io.send", io_send);
+step 4 — delete old interpreter glue
+
+not “eventually”
+
+immediately after migration of that module
+
+step 5 — repeat
+
+window → hotkey → etc.
+
+⚔️ final structure
+src/
+├── havel-lang/        ← pure language (VM, compiler, stdlib)
+├── host/              ← real system logic (IO, window, hotkey)
+├── modules/           ← thin bindings (VM ↔ host)
+├── core/              ← app-level stuff (launcher, config, etc.)
+💣 subtle but critical benefit
+
+this unlocks:
+
+headless mode (no desktop APIs)
+
+testing host services independently
+
+future: remote execution / sandboxing
+
+swapping VM without touching host logic

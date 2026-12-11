@@ -1,0 +1,19 @@
+Instead of bipush 42 (2 bytes) or ldc 42 (2 bytes), these single-byte opcodes cover the most common integers (-1 through 5). Optimization: 90% of integer literals fall in this range.
+
+In Havel's bytecode, you have:
+
+text
+LOAD_CONST 0   # pushes constant from pool
+No specialized integer opcodes. Your constants pool already caches reused literals. A dedicated LOAD_INT 42 would save pool lookup but cost an extra opcode byte.
+
+JVM design lesson: Common values get dedicated opcodes for density. Your bytecode is already compact (8 bytes per instruction). Adding LOAD_INT variants would fragment the opcode space.
+
+What Havel could steal:
+
+text
+ICONST_0      # 1 byte, pushes 0
+ICONST_1      # 1 byte, pushes 1
+ICONST_M1     # 1 byte, pushes -1
+ILOAD_0       # 1 byte, loads local 0 (instead of LOAD_VAR 0, 2 bytes)
+ISTORE_0      # 1 byte, stores to local 0
+But your locals are indexed by 32-bit ints. The JVM approach assumes 0-3 are the most common. Worth adding if you profile and find pattern.

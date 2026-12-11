@@ -1,0 +1,22 @@
+one thing Rust does that's worth stealing — MIR optimizations before LLVM:
+
+bytecode → bytecode optimization passes → LLVM IR
+               ↑
+           constant folding
+           dead code elimination
+           inline small functions
+           before LLVM even sees it
+
+cheaper than LLVM passes and catches obvious stuff early
+
+Cranelift is also worth looking at — it's Rust's alternative backend to LLVM, way faster compile times, used in debug builds:
+
+bytecode → Cranelift IR → native
+         ← fast, good for JIT
+         ← worse optimization than LLVM
+         ← good for your interpreter hot path
+
+so you could have:
+
+debug/JIT  → Cranelift  (fast compile, slower code)
+release    → LLVM       (slow compile, fastest code)

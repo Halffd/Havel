@@ -1,0 +1,63 @@
+MCP (Model Context Protocol) server - separate executable.
+bash
+
+havel-mcp
+
+Exposes Havel VM as an MCP server for AI assistants to:
+
+    Execute Havel scripts
+
+    Inspect VM state
+
+    Query module exports
+
+    Run tests
+
+    Analyze bytecode
+
+Resources:
+
+    file://{path} - Read script source
+
+    vm://state - Current VM state (stack, locals, globals)
+
+    modules://{name} - Loaded module exports
+
+Tools:
+
+    execute - Run a Havel script/expression
+
+    inspect - Get variable type/value at breakpoint
+
+    profile - Execution time breakdown
+
+    compile - Return bytecode for a script
+
+Prompts:
+
+    debug_script - Analyze a failing script
+
+    explain_error - Explain compiler error message
+
+    optimize - Suggest bytecode optimizations
+
+Implementation:
+cpp
+
+// havel-mcp main
+int main() {
+    MCPProtocol protocol;
+    HavelVM vm;
+    
+    protocol.onExecute([&](params) {
+        return vm.execute(params.script);
+    });
+    
+    protocol.onInspect([&](params) {
+        return vm.inspect(params.variable, params.frame);
+    });
+    
+    protocol.run(stdio_or_socket);
+}
+
+Same VM core as havel, just wrapped in MCP. Editors/IDEs can embed it, or run standalone for AI tooling.

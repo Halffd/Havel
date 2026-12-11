@@ -1,0 +1,55 @@
+hvdb script.hv
+> break module.function 123
+> run
+> step
+> print variable
+> fin
+> continue
+
+Why separate:
+
+    Different dependencies (ptrace, DWARF parsing, terminal UI)
+
+    Can attach to running process (havel-debug -p PID)
+
+    Doesn't bloat main binary
+
+    Can be written partially in Havel itself for dogfooding
+
+IDE integration: Part of LSP.
+
+LSP already handles:
+
+    textDocument/definition → jump to source
+
+    textDocument/references → find usages
+
+    textDocument/hover → type info
+
+Debugger additions to LSP (DAP - Debug Adapter Protocol):
+
+    initialize → setup debug session
+
+    launch → start debugging
+
+    setBreakpoints → break on lines/functions
+
+    stackTrace → call stack
+
+    variables → locals/globals
+
+    next/stepIn/stepOut → execution control
+
+    evaluate → expression evaluation
+
+Editors with DAP support (VSCode, Neovim, Emacs) can attach to havel-lsp --debug or a separate havel-dap executable.
+
+Recommendation:
+
+    havel - main interpreter
+
+    havel-lsp - language server (stdio or socket)
+
+    havel-dap - debug adapter (separate, DAP protocol)
+
+    hvdb - terminal debugger (uses DAP or direct VM control)

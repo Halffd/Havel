@@ -1,0 +1,58 @@
+Rust   → borrow checker at compile time, zero runtime cost
+Zig    → safety checks in debug mode, removed in release
+Swift  → ARC + runtime bounds checks
+Go     → GC + runtime bounds checks
+
+for havel the sweet spot is probably:
+
+debug build:
+  bounds checks    ✅ emit check before every array access
+  null checks      ✅ emit check before every deref
+  overflow checks  ✅ emit llvm.sadd.with.overflow intrinsic
+
+release build:
+  bounds checks    ❌ removed (or opt-in with --safe)
+  null checks      ❌ removed
+  overflow checks  ❌ removed
+
+LLVM makes this really easy because it has built-in sanitizer support:
+
+// bounds check emitted into IR
+// debug mode only
+if (ENABLE_SAFETY) {
+    auto* in_bounds = builder.CreateICmpULT(idx, len);
+    // branch to error handler if out of bounds
+    builder.CreateCondBr(in_bounds, ok_block, oob_block);
+}
+
+// in release: just emit the load directly, no check
+auto* val = builder.CreateLoad(ty, ptr);
+
+and LLVM has sanitizers you get for free:
+
+# just add these flags
+-fsanitize=address      # catches use-after-free, buffer overflow
+-fsanitize=undefined    # catches UB like integer overflow
+-fsanitize=memory       # catches uninitialized reads
+
+the big question — what memory model do you want for havel?
+
+option 1: GC only (current)
+  → no manual memory, safe by default
+  → slower, pauses
+
+option 2: GC + regions
+  → allocate in regions, free whole region at once
+  → faster, still safe
+
+option 3: ownership lite (no borrow checker)
+  → single owner, auto-free when owner goes out of scope
+  → like C++ unique_ptr but enforced
+  → no borrow checker complexity
+
+option 4: full borrow checker
+  → Rust-level safety
+  → very complex to implement
+  → probably overkill for a scripting/automation lang
+
+given havel is automation/scripting focused, option 1 or 2 probably makes the most sense — safety via GC, with optional release mode that strips runtime checks for performance

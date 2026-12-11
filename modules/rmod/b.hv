@@ -1,0 +1,2 @@
+fn gamma_(x) { math.sqrt(x) }
+fn delta(x) { gamma_(x) + 1.0 }

@@ -1,0 +1,191 @@
+check if those work:
+1. if HOF nums.map(double) works
+2. if Support Nested functions
+3. if Support lambdas inside function calls
+4. if Support method chaining
+5. Received: '' // async.channel not2 working, needs closure support for full
+       testing
+6. async.run() can't execute VM closures yet (requires callback
+       infrastructure)
+     - Currently spawns placeholder tasks, fix it to execute actual VM closures
+7. async/await in functions
+
+Add error handling
+-----------------
+
+the difference between:
+
+Error: undefined variable 'foo'
+
+and what you actually want:
+
+Error: undefined variable 'foo'
+  --> scripts/test_hof.hv:12:8
+   |
+12 |   let x = foo + 1
+   |           ^^^ not found in this scope
+
+rust's error output basically set the gold standard for this and everyone expects it now
+
+the layers you need to fix:
+0. Lexer errors - track line, col, len for each token
+LexerError: unexpected character '\x00'
+  --> file.hv:1:1
+1. parser errors - easiest, you already have token positions presumably:
+
+ParseError: expected ')' but found '+'
+  --> file.hv:5:12
+
+2. semantic errors - type errors, undefined vars, wrong arity:
+
+SemanticError: wrong number of arguments
+  --> file.hv:8:3
+  expected 2 arguments, got 3
+
+3. bytecode/runtime errors
+you need to map bytecode IP back to source location:
+
+RuntimeError: division by zero
+  --> file.hv:15:9
+  in function 'calculate'
+  called from file.hv:22:3
+
+the key infrastructure you need:
+
+	* source span tracking {line, col, len} on every AST node
+	* debug info table in bytecode mapping ip → source span
+	* a pretty printer that reads the original source file and draws the arrows
+check also:
+	1. if object HOFs iterate values/entries
+	2. if const + destructuring params  implemented
+	3. all error messages with source context
+
+
+1. HOF with named functions returns null: When passing a named function as an
+    argument (e.g., nums.map(double)), the result is null. This is a lexical
+    resolution issue where top-level script functions might be resolved as Local
+     bindings instead of GlobalFunction bindings. Fix this
+2. Support Nested functions
+3. Support lambdas inside function calls
+4. Support method chaining
+5. Received: '' // async.channel not2 working, needs closure support for full
+       testing
+6. async.run() can't execute VM closures yet (requires callback
+       infrastructure)
+     - Currently spawns placeholder tasks, fix it to execute actual VM closures
+7. Add support for async/await in functions
+
+Add error handling
+-----------------
+
+the difference between:
+
+Error: undefined variable 'foo'
+
+and what you actually want:
+
+Error: undefined variable 'foo'
+  --> scripts/test_hof.hv:12:8
+   |
+12 |   let x = foo + 1
+   |           ^^^ not found in this scope
+
+rust's error output basically set the gold standard for this and everyone expects it now
+
+the layers you need to fix:
+0. Lexer errors - track line, col, len for each token
+LexerError: unexpected character '\x00'
+  --> file.hv:1:1
+1. parser errors - easiest, you already have token positions presumably:
+
+ParseError: expected ')' but found '+'
+  --> file.hv:5:12
+
+2. semantic errors - type errors, undefined vars, wrong arity:
+
+SemanticError: wrong number of arguments
+  --> file.hv:8:3
+  expected 2 arguments, got 3
+
+3. bytecode/runtime errors
+you need to map bytecode IP back to source location:
+
+RuntimeError: division by zero
+  --> file.hv:15:9
+  in function 'calculate'
+  called from file.hv:22:3
+
+the key infrastructure you need:
+
+	* source span tracking {line, col, len} on every AST node
+	* debug info table in bytecode mapping ip → source span
+	* a pretty printer that reads the original source file and draws the arrows
+
+
+
+
+fix this ParseError:
+const ids = chars.map(({ id }) => id);
+
+that's destructuring in a lambda parameter, implement id
+
+2. object map is wrong:
+
+let ob = {"a": 1, "b": 2}
+let obm = ob.map(i => { print(i); i })
+print(obm)
+
+output:
+
+b
+a
+[b, a]
+
+it's printing the keys not the values, and the map result is keys not values too - should probably be [1, 2] or similar depending on what the callback receives
+
+object filter too:
+
+let chars = {"a": 1, "p": 2, "p": 2, "l": 3, "e": 4}
+let charsf = chars.filter({c} => c != "p")
+
+output:
+
+[e, l, a]
+
+	* duplicate "p" key silently collapsed ✅ (expected for a map)
+	* but filter result is [e, l, a] - again returning keys not values
+	* order is reversed
+
+working ✅:
+
+SemanticError: undefined variable 'nums'
+  --> scripts/test_hof.hv:13:1
+   |
+13 | nums = [1,2,2]
+   | ^^^^ not found in this scope
+
+not working yet ❌:
+let nums = [1,2,3,3]
+let nums = [1,2,3]
+Bytecode error: Missing declaration slot for: nums
+
+no line, no column, no source context, just a raw string
+this should be a semantic error with proper source context
+
+so the gap is basically:
+
+	* semantic layer → already has span tracking and pretty printing ✅
+	* bytecode/runtime layer → loses all source info by the time it throws ❌
+	* parser layer → unknown, probably somewhere in between?
+
+the Missing declaration slot for: nums error is interesting too - that feels like it should actually be caught at the semantic layer before it ever reaches bytecode execution, like the semantic pass should have already caught "nums used before let"
+
+the real question is - is that bytecode error leaking through because:
+
+	1. the semantic pass has a gap and missed that case (nums is declared after use)
+	2. the bytecode compiler runs and throws its own errors without span info (this is what i think is happening)
+	3. runtime is throwing it during actual execution (unlikely since it's a compile-time error)
+
+	1. object HOFs iterate keys instead of values/entries
+	2. const + destructuring params not implemented
+	3. some error messages need source context

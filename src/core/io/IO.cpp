@@ -58,6 +58,7 @@ namespace havel {
 #if defined(WINDOWS)
 HHOOK IO::keyboardHook = NULL;
 #endif
+
 static auto &hotkeys = HotkeyManager::RegisteredHotkeys();
 static auto &hotkeysMutex = HotkeyManager::RegisteredHotkeysMutex();
 bool IO::hotkeyEnabled = true;
@@ -460,7 +461,21 @@ void IO::ensureBackend() {
     DisplayManager::Initialize();
     debug("[IO] DisplayManager initialized");
 
-    registerExitCleanup([this]() { cleanup(); });
+    // Route through a liveness token, not a raw `this`: the exit cleanup
+    // runs after the normal shutdown has destroyed the IO object, and
+    // calling through a dangling pointer is a use-after-free. The token
+    // dies with the object, so the cleanup no-ops once the object is gone.
+    //
+    // The token is per-instance, not a shared static: destroying one IO
+    // must not disable another live IO's cleanup.
+    lifetimeToken_ = std::make_shared<LifetimeToken>();
+    std::weak_ptr<LifetimeToken> token(lifetimeToken_);
+    IO *self = this;
+    registerExitCleanup([token, self]() {
+      if (!token.expired()) {
+        self->cleanup();
+      }
+    });
 
     // Initialize ImportManager
     importManager = std::make_shared<ImportManager>();
@@ -914,6 +929,15 @@ void IO::ClearGestures() {
 }
 
 IO::~IO() {
+  // Drop the liveness token so this object's exit cleanup becomes a
+  // no-op. Without this, the exit path called cleanup() on freed memory:
+  // the Havel instance holds the IO through a shared_ptr and releases it
+  // in cleanup() (io.reset()), while the registered exit cleanup kept
+  // the raw address. runExitCleanups() then called IO::cleanup() on the
+  // destroyed object - a use-after-free that the reversed cleanup order
+  // made reachable (with the old order the cleanup ran before the object
+  // died, which hid it).
+  lifetimeToken_.reset();
   cleanup();
 }
 

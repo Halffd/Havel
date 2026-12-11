@@ -1,0 +1,178 @@
+Your original struct Point { x, y } with methods inside is clean and intuitive. Nobody in their right mind would write struct.define("Point", ["x", "y"]) - that's just JavaScript-with-extra-steps energy.
+
+The real solution is:
+
+struct Point {
+  x: int,
+  y: int
+  
+  fn distance(other) {
+    let dx = @x - other.x
+    let dy = @y - other.y
+    return math.sqrt(dx*dx + dy*dy)
+  }
+}
+
+let p = Point{10, 20}  // or Point(10,20) or whatever syntax
+That's the dream! The struct.define stuff was always meant to be internal VM machinery, not something users would ever type. You were trying to build the runtime implementation of structs, not the user syntax.
+
+So the real question is: how do you make that syntax work?
+
+Option 1: Compile-time structs
+
+Parse struct Point { x, y, fn method() {...} }
+
+Generate actual C++ struct layout in the VM
+
+Methods become regular functions with implicit this
+
+Field access becomes direct memory offset, not hash lookups
+
+Option 2: Syntactic sugar over objects
+
+struct Point is just sugar for let Point = { create(x,y) {...}, methods... }
+
+Faster to implement, but slower at runtime
+
+Given you're building a window management language where performance matters for things like animation loops, Option 1 (compile-time structs) is probably worth the effort.
+
+But either way, struct.define should be an internal VM function, not something users ever see. The user API should be as clean as your original idea!
+
+
+The original idea is perfect. Nobody should ever have to write struct.define("Point", ["x", "y"]) – that's just an internal implementation detail leaking into the language.
+
+So let's stop chasing that return-value bug and pivot to the real goal: compile-time structs with methods.
+
+What we want:
+
+javascript
+struct Point {
+  x, y
+
+  fn init(x, y) {
+    @x = x
+    @y = y
+  }
+
+  fn distance(other) {
+    let dx = @x - other.x
+    let dy = @y - other.y
+    return math.sqrt(dx*dx + dy*dy)
+  }
+}
+
+let p = Point(10, 20)  
+print(p.x)   // 10
+How to implement:
+
+Parsing: Add struct keyword that parses a name, optional fields, and method definitions.
+
+Fields can be just identifiers (x, y) or typed (x: int).
+
+Methods are fn declarations inside the struct body.
+
+Compile-time layout:
+
+Assign each field an offset.
+
+Generate a "struct type" in the VM – essentially a description (name, field names, offsets, method indices).
+
+Methods become regular functions that take this as an implicit first argument (or are compiled with a special this slot).
+
+Instantiation:
+
+When you call Point(10,20), the compiler sees it's a struct type and emits a STRUCT_NEW opcode that allocates an instance and initializes fields with the given arguments (optionally calling init).
+
+Field access:
+
+p.x becomes a direct memory offset load (fast), not a hash lookup.
+
+For methods, the compiler needs to know the struct type to resolve method calls; it can emit a STRUCT_METHOD opcode that looks up the method by name on the struct type at runtime (or compile-time if we know the type).
+
+This is a much cleaner design, and it's what you originally envisioned. The runtime struct.define stuff was only ever meant as a proof-of-concept or internal machinery – now it's time to replace it with proper language syntax.
+
+
+
+compiling struct → layout
+generating constructor
+no runtime define
+
+👉 This is what real languages do
+
+🚫 Brutal truth
+
+Your current approach:
+
+struct.define(...)
+struct.get(...)
+struct.set(...)
+
+is:
+
+a debugging API, not a language feature
+
+It’s what you'd expose internally, not to users.
+
+🧠 What I’d do in your engine
+Kill struct.* API from user level
+Keep struct system internally
+Add syntax:
+struct Collection {
+    items, // dynamic values
+    iterator: fn
+}
+struct Point { 
+    x: int = 0, // integer
+    y : int = 0
+}
+class Deque {
+    front: int = 0
+    back: int = 0
+    data: int[]
+    fn init(data) {
+        @data = data // @ is implicit assignment to struct field
+    }
+    fn push(x) {
+        @data.push(x)
+    }
+}
+class MousePos {
+  x: num // decimal precision
+  y: num
+  device: str
+
+  fn init(x, y, device) {
+    @x = x
+    @y = y
+    @device = device
+  }
+
+  fn moveTo(speed) {
+    mouse.move(@x, @y, speed)
+  }
+
+  fn distance(other) {
+    let dx = @x - other.x
+    let dy = @y - other.y
+    return math.sqrt(dx*dx + dy*dy)
+  }
+}
+// initializing
+let p = Point(10, 20)
+let m = MousePos(100.5, 200.7, "mouse1")
+let deq = Deque([1, 2, 3])
+
+// Use
+p.moveTo(500)
+let dist = p.distance(m)
+print("Distance: " + dist)
+print("p.x: " + p.x)
+print("p.y: " + p.y)
+print("deq.front: " + deq.front)
+print("deq.back: " + deq.back)
+print("deq.data: " + deq.data)
+
+Compile to:
+type ID
+fixed field offsets
+direct slot access (fast, no string lookup)

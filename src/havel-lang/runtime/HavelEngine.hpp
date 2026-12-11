@@ -417,6 +417,13 @@ public:
             } catch (const std::exception &e) {
               ::havel::error("[HavelEngine] Timer callback exception: {}", e.what());
             }
+            // The body has finished (or failed): release the interval's
+            // in-flight flag so it can schedule its next fire. A body that
+            // throws still counts as a completed fire - otherwise the
+            // interval would never run again after its first failure.
+            if (fire.in_flight) {
+              fire.in_flight->store(false, std::memory_order_release);
+            }
           });
 
       hostContext_->eventQueue->onEvent(compiler::EventType::FILE_READY,

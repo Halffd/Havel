@@ -1,0 +1,30 @@
+For Havel, you could implement the same:
+
+cpp
+class GC {
+    size_t threshold;      // lua_block
+    size_t allocated;      // lua_nentity  
+    size_t recovered;      // lua_recovered
+    
+    void collect() {
+        mark();
+        sweep();
+        
+        // Adapt threshold
+        threshold = 2 * threshold - 3 * recovered / 2;
+        if (threshold < MIN_THRESHOLD) threshold = MIN_THRESHOLD;
+        if (threshold > MAX_THRESHOLD) threshold = MAX_THRESHOLD;
+        
+        allocated = 0;
+        recovered = 0;
+    }
+    
+    void allocate() {
+        allocated++;
+        if (allocated >= threshold) {
+            collect();
+        }
+    }
+};
+The beauty: It's self-tuning. No knobs for users to misconfigure.
+

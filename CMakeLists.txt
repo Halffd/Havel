@@ -3876,6 +3876,45 @@ if(ENABLE_TESTS AND GTest_FOUND)
     )
     add_test(NAME exit_cleanup_order_test COMMAND exit_cleanup_order_test)
 
+    # havel::IO - the exit cleanup used a raw `this` and outlived the
+    # object. IO::ensureBackend() registered
+    #
+    #     registerExitCleanup([this]() { cleanup(); });
+    #
+    # capturing the IO's raw address, but the exit cleanup runs AFTER the
+    # normal shutdown destroyed the IO (the Havel instance releases its
+    # shared_ptr in Havel::cleanup()). runExitCleanups() then called
+    # IO::cleanup() on freed memory - a use-after-free whose body stops
+    # the EventListener, ungrabs X11 devices and calls XSync through the
+    # backend.
+    #
+    # The bug was hidden by the cleanup order: under FIFO the IO cleanup
+    # ran while the object was still alive. The LIFO fix for the X
+    # connection moved it to after the object died and exposed the
+    # use-after-free. The fix resolves the IO through a per-instance
+    # liveness token that ~IO drops, so the cleanup no-ops once the
+    # object is gone.
+    add_executable(io_exit_cleanup_lifetime_test
+        tests/io_exit_cleanup_lifetime_ut.cpp
+    )
+    target_include_directories(io_exit_cleanup_lifetime_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(io_exit_cleanup_lifetime_test PRIVATE cxx_std_23)
+    target_link_libraries(io_exit_cleanup_lifetime_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME io_exit_cleanup_lifetime_test COMMAND io_exit_cleanup_lifetime_test)
+
+
     # havel::ShouldRetrySelectInput - the rule that decides whether the X11
     # adapter re-requests the root window event subscription. The X server
     # refuses XSelectInput on the root window (BadAccess) while another
@@ -4219,6 +4258,133 @@ if(_havel_all_tests)
     "HAVEL_HEADLESS=1;DISPLAY=;WAYLAND_DISPLAY=;XAUTHORITY=;XDG_SESSION_TYPE=;QT_QPA_PLATFORM=offscreen"
   )
   unset(_havel_all_tests)
+endif()
+
+# ==============================================================================
+# SANITIZERS FOR THE TEST EXECUTABLES
+# ==============================================================================
+# The sanitizer flags above are applied with target_compile_options(havel
+# PRIVATE ...), so they reach the havel binary ONLY. Every gtest
+# executable was built WITHOUT instrumentation, which means:
+#
+#   - a use-after-free in a test's code path is invisible: the test
+#     reads freed memory and the freed bytes still look plausible;
+#   - a heap corruption in a test is invisible: no "tcache_thread_
+#     shutdown(): unaligned tcache chunk detected";
+#   - a mutation check that claims "ASAN caught it" is a claim about a
+#     binary that had no ASAN in it.
+#
+# That is not hypothetical: the IO exit-cleanup use-after-free test
+# passed against the BROKEN code for exactly this reason - the freed IO
+# object still had a readable backendInitialized_ flag, so cleanup()
+# returned early and nothing observable happened.
+#
+# Apply the same flags to every test target, so the tests can actually
+# observe the defects they are written for.
+if(ENABLE_TESTS AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT WINDOWS AND NOT ENABLE_TSAN)
+  if(ENABLE_ASAN OR ENABLE_UBSAN)
+    # SANITIZE_FLAGS_JOINED is computed in the block above.
+    #
+    # The TESTS property holds test NAMES, and many of those are not
+    # executables: "hvtest-smoke" runs hvtest with a flag, and the
+    # "-guard" names run a shell script. Applying compile options to
+    # those is a configure error. Only the executables this project
+    # defines for its own gtest sources get the flags.
+    #
+    # The list is explicit rather than derived from the TESTS property:
+    # a new test that is added to this list is instrumented, and one that
+    # is not is visibly absent from it.
+    set(_havel_sanitized_targets
+      hpp_proto_test
+      window_manager_detector_test
+      exit_cleanup_order_test
+      io_exit_cleanup_lifetime_test
+      io_hotkey_grab_retry_test
+      io_key_parse_test
+      io_modifier_layout_test
+      io_x11_exit_cleanup_order_test
+      io_x11_exit_cleanup_race_test
+      io_x11_grab_mask_variants_test
+      io_x11_select_input_retry_test
+      io_x11_state_mask_test
+      parser_orphan_else_test
+      parser_unmatched_delimiter_test
+      token_type_names_drift_test
+      bytecode_cache_identity_test
+      script_source_join_test
+      headless_sandbox_test
+      brightness_ramp_test
+      clipboard_backend_test
+      ui_backend_shutdown_test
+      pixel_provider_test
+      capi_value_conversion_test
+      cfg_pipeline_test
+      config_store_test
+      query_system_test
+      sleep_until_parser_test
+    )
+    # Apply the flags ONE TARGET AT A TIME. Passing a list of targets to
+    # target_compile_options()/target_link_options() fails with "called with
+    # invalid arguments" in this CMake version - the list is not expanded
+    # into separate target arguments the way the single-target form
+    # expects. The per-target loop is the form that works.
+    set(_havel_sanitized_count 0)
+    foreach(_t ${_havel_sanitized_targets})
+      if(TARGET ${_t})
+        get_target_property(_t_type ${_t} TYPE)
+        if(NOT _t_type STREQUAL "INTERFACE_LIBRARY")
+          target_compile_options(${_t} PRIVATE
+            -fsanitize=${SANITIZE_FLAGS_JOINED} -fno-omit-frame-pointer -g)
+          target_link_options(${_t} PRIVATE
+            -fsanitize=${SANITIZE_FLAGS_JOINED})
+          # ASan's fixed shadow range overlaps where hardened kernels map
+          # large PIE images, so the runtime aborts at startup. Linking
+          # non-PIE puts the binary outside the shadow (the same reason as
+          # for the havel binary itself).
+          if(ENABLE_ASAN)
+            target_link_options(${_t} PRIVATE ${HAVEL_NO_PIE_FLAG})
+          endif()
+          math(EXPR _havel_sanitized_count "${_havel_sanitized_count} + 1")
+        endif()
+      endif()
+    endforeach()
+    message(STATUS "Sanitizers ENABLED for ${_havel_sanitized_count} test executables")
+    unset(_havel_sanitized_targets)
+
+    # The CORE LIBRARIES have to be instrumented too, not just the test
+    # executables. The code under test lives in the libraries, and ASAN
+    # only checks the accesses it can see: an uninstrumented library
+    # reading freed memory is not checked at all. That is why the IO
+    # exit-cleanup use-after-free test passed against the broken code
+    # even with an instrumented test binary - the test allocated the IO
+    # (checked) but IO::cleanup(), which lives in the uninstrumented
+    # library, read the freed object (unchecked).
+    #
+    # The libraries are instrumented through an INTERFACE target so the
+    # flags reach every consumer that links them. Linking the interface
+    # target is what brings in the sanitizer runtime; linking only the
+    # instrumented library leaves the consumer without the runtime and
+    # the link fails on the __asan_* symbols.
+    add_library(havel_sanitized INTERFACE)
+    target_compile_options(havel_sanitized INTERFACE
+      -fsanitize=${SANITIZE_FLAGS_JOINED} -fno-omit-frame-pointer -g)
+    target_link_options(havel_sanitized INTERFACE
+      -fsanitize=${SANITIZE_FLAGS_JOINED})
+    # ASan's fixed shadow range overlaps where hardened kernels map large
+    # PIE images, so the runtime aborts at startup. Linking non-PIE puts
+    # the binary outside the shadow (the same reason as for the havel
+    # binary itself).
+    if(ENABLE_ASAN)
+      target_link_options(havel_sanitized INTERFACE ${HAVEL_NO_PIE_FLAG})
+    endif()
+
+    foreach(_lib havel_core havel_runtime havel_compiler)
+      if(TARGET ${_lib})
+        target_link_libraries(${_lib} PUBLIC havel_sanitized)
+      endif()
+    endforeach()
+    message(STATUS "Sanitizers ENABLED for the core libraries")
+  endif()
 endif()
 
 # ==============================================================================

@@ -1,0 +1,496 @@
+# UI Module
+Chatgpt said:
+First principle (don’t violate this)
+
+UI in Havel must feel like writing a script, not an app
+
+So:
+
+❌ no boilerplate trees
+❌ no lifecycle hell
+❌ no 200-line setup
+✅ create → bind → done
+⚖️ Let’s brutally evaluate your options
+🟡 AutoHotkey style (GUI commands)
+Gui, Add, Text,, Hello
+Gui, Show
+
+✔ insanely fast
+✔ matches your automation goal
+❌ ugly
+❌ not composable
+❌ scales terribly
+
+👉 Good inspiration for simplicity, not structure.
+
+🔴 Java Swing / WinForms / Qt classic
+button = new QPushButton(...)
+layout.addWidget(button)
+
+❌ verbose
+❌ object lifecycle hell
+❌ feels like app dev
+
+👉 Completely wrong direction.
+
+🔴 C / Win32 API
+CreateWindowEx(...)
+
+💀 just no.
+
+🟡 Tkinter / PyQt
+
+✔ scripting-friendly
+✔ dynamic
+❌ still too widget-heavy
+❌ still feels like framework
+
+🟢 HTML / JS-like
+<button onclick="...">Click</button>
+
+✔ declarative
+✔ familiar
+✔ maps well to layout
+
+❌ needs runtime / renderer decisions
+❌ risk of becoming a browser clone
+
+🟢 React / JSX style
+<Button onClick={...}>Click</Button>
+
+✔ composable
+✔ expressive
+✔ readable
+
+❌ overkill if you add state/lifecycle/diffing
+
+🧠 The correct hybrid (for Havel)
+
+You want:
+
+declarative structure + simple scripting + no framework baggage
+
+
+🟢 Phase 1 — Minimal usable UI (MVP)
+
+Goal:
+
+“show a window with a button in <10 lines”
+
+API (keep it stupid simple)
+let win = ui.window("Test")
+
+win.add(
+  ui.btn("Click", () => print("clicked"))
+)
+
+win.show()
+
+Implementation strategy
+
+Under the hood:
+
+wrap a native toolkit (Qt/GTK/Win32 — doesn’t matter yet)
+expose everything as:
+objects
+functions
+callbacks
+
+No layout system yet → stack vertically by default.
+
+🟡 Phase 2 — Layout (make it not ugly)
+
+Goal:
+
+control positioning without pain
+
+Add:
+win.add(
+  ui.col([
+    ui.text("Hello"),
+    ui.btn("Click", () => print("clicked"))
+  ])
+)
+
+or:
+
+ui.row([...])
+ui.col([...])
+Rules:
+no pixel positioning by default
+no constraint solvers
+no CSS clone
+
+Just:
+
+row
+column
+
+Done.
+
+🟡 Phase 3 — Events that don’t suck
+
+Goal:
+
+real interaction without complexity
+
+let btn = ui.button("Click")
+
+btn.onClick(() => print("clicked"))
+
+Support:
+- onClick
+- onChange (inputs later)
+
+Important:
+
+Events = just functions
+
+No:
+
+signals/slots (Qt pain)
+observers
+reactive systems
+🟡 Phase 4 — Inputs (real usefulness starts here)
+
+Goal:
+
+UI can collect data
+
+let input = ui.input()
+
+ui.btn("Submit", () => {
+  print(input.value)
+})
+
+Add:
+
+input()
+checkbox()
+select()
+🟢 Phase 5 — Tight OS integration (your killer feature)
+
+This is where Havel wins.
+
+from w in windows
+where w.title contains "Chrome"
+select ui.button(w.title, () => w.focus())
+
+Or:
+
+let win = ui.window("Windows")
+
+for w in windows:
+  win.add(ui.button(w.title, () => w.focus()))
+This is your edge:
+
+UI generated from live system state
+
+No mainstream framework does this cleanly.
+
+🟡 Phase 6 — Declarative syntax (optional but powerful)
+
+Once everything works, add sugar:
+
+ui {
+  window "Test" {
+    column {
+      text "Hello"
+      button "Click" {
+        onClick => print("clicked")
+      }
+    }
+  }
+}
+Important:
+
+This compiles to Phase 1–5 API.
+
+No new runtime model.
+
+🔴 Phase 7 — Things you should NOT do (yet)
+
+Avoid:
+
+❌ React-style state system
+❌ Virtual DOM
+❌ CSS engine
+❌ Complex theming
+❌ Custom rendering engine
+❌ inheritance-heavy widgets
+
+These solve problems you don’t have.
+
+🧠 Architecture sketch (keep it simple)
+UI object:
+struct UIElement {
+  map<string, Value> props;
+  map<string, Function> events;
+}
+VM side:
+UI objects = normal objects
+events = stored callbacks
+host layer = binds to real toolkit
+⚡ Design constraints (don’t violate)
+1. Creation must be instant
+ui.window("X").show()
+
+No setup rituals.
+
+2. No hidden magic
+
+If something updates:
+
+user explicitly triggers it
+or event fires
+3. Disposable UI
+
+You should feel okay doing:
+
+ui.window("Temp").show()
+sleep(2000)
+close()
+4. Works with your pipeline model
+windows
+  | map(w => ui.button(w.title, () => w.focus()))
+🎯 Final priority order (strict)
+basic window + button
+layout (row/column)
+events
+inputs
+OS integration
+syntax sugar
+
+If you jump ahead, you’ll regret it.
+
+🔚 Final blunt take
+
+If your UI system ends up needing:
+
+50 lines to show a button
+a class hierarchy diagram
+lifecycle documentation
+
+You failed.
+
+If it feels like:
+
+“I hacked together a UI in 2 minutes to control my windows”
+
+You nailed Havel’s purpo
+
+# UI module
+## 💡 Recommended design
+### 1. UI Host Module
+Lean harder into scripting:
+# window creation - named args feel natural in havel
+win = ui.window("My App", width=800, height=600, resizable=true)
+
+# events hang off the window object
+win.onClose(() => print("closed"))
+win.onResize((w, h) => print("resized to " + w + "x" + h))
+win.onMove((x, y) => print("moved"))
+
+# menu - fluent chain makes sense here
+win.menu()
+  .item("File")
+    .action("Open", () => {
+      ui.filePicker("Select file", (file) => {
+        win.status("Opened: " + file)
+        editor.clear()
+        editor.text(fs.read(file))
+      })
+    })
+    .action("Save", () => print("save"))
+    .sep()
+    .action("Quit", () => win.close())
+  .item("Edit")
+    .action("Copy", () => clipboard.copy())
+    .action("Paste", () => clipboard.paste())
+  .item("View")
+    .action("Zoom In", () => editor.zoom(1))
+    .action("Zoom Out", () => editor.zoom(-1))
+  .attach()
+
+# layout - split into panels
+side = win.panel(side="left", width=200)
+editor = win.panel(side="center")
+
+# sidebar content
+side.text("Files").bold()
+side.list(fs.ls("."), (item) => {
+  editor.clear()
+  editor.text(fs.read(item))
+})
+
+# editor content
+editor.text("Open a file...")
+editor.btn("Reload", () => print("reload")).alignRight()
+
+# status bar
+win.status("Ready")
+
+# show it
+win.show()
+
+the styling I'd keep simple and consistent:
+
+# style as method calls, not property assignment
+side.style(
+  padding=10,
+  background="#1e1e1e",
+  color="#fff",
+  fontSize=14,
+  fontFamily="monospace"
+)
+
+# or shorthand helpers
+side.pad(10).bg("#1e1e1e").fg("#fff").font("monospace", 14)
+
+full set of UI objects I think havel needs:
+
+# containers
+ui.window(title, width=, height=, resizable=)
+ui.panel(side=, width=, height=)
+ui.modal(title, width=, height=)
+ui.drawer(side=)
+ui.tabs([...])
+
+# display
+ui.text(content)
+ui.label(content)
+ui.image(path)
+ui.icon(name)
+ui.divider()
+ui.spacer(size=)
+ui.progress(value, max=100)
+ui.spinner()
+
+# input
+ui.btn(label, callback)
+ui.input(placeholder=, value=, onChange=)
+ui.textarea(placeholder=, rows=)
+ui.checkbox(label, checked=, onChange=)
+ui.toggle(label, value=, onChange=)
+ui.slider(min=, max=, value=, onChange=)
+ui.dropdown(options=[], onChange=)
+ui.datepicker(onChange=)
+ui.colorpicker(onChange=)
+
+# layout helpers  
+ui.row([...])
+ui.col([...])
+ui.grid(cols=, [...])
+ui.scroll([...])
+
+# dialogs
+ui.alert(message)
+ui.confirm(message, onYes=, onNo=)
+ui.filePicker(title, callback)
+ui.dirPicker(title, callback)
+ui.colorPicker(callback)
+ui.notify(message, type="info")
+
+the key design principles I'd lock in:
+
+	1. everything returns self for chaining
+	2. named args
+	3. callbacks are last arg always
+	4. win.panel() not ui.view() - panels belong to windows
+	5. .style() takes an object OR use shorthand helpers like .pad() .bg() .fg()
+	6. menus are fluent chains not arrays
+
+2. Syntax sugar: Declarative UI block
+
+ui {
+  window "My App" {
+    column {
+      text "Hello"
+      
+      button "Click me" {
+        onClick => print("clicked")
+      }
+    }
+  }
+}
+Why this works
+looks like structure (HTML/JSX)
+behaves like script (AutoHotkey)
+no classes, no lifecycle
+just builds UI tree once
+
+phase 1 - works today:
+
+win = ui.window("Test")
+win.add(ui.btn("Click", () => print("clicked")))
+win.show()
+
+phase 2 - layout:
+
+win.add(
+  ui.col([
+    ui.text("Hello"),
+    ui.btn("Click", () => print("clicked")),
+    ui.row([
+      ui.btn("A", () => print("a")),
+      ui.btn("B", () => print("b")),
+    ])
+  ])
+)
+
+phase 3 - inputs:
+
+name = ui.input("Your name...")
+win.add(ui.col([
+  name,
+  ui.btn("Submit", () => print(name.value))
+]))
+
+phase 4 - OS integration (havel's killer feature):
+
+win = ui.window("Window Switcher")
+win.add(
+  ui.col(
+    from w in windows
+    where w.visible
+    select ui.btn(w.title, () => w.focus())
+  )
+)
+win.show()
+
+phase 5 - declarative sugar (compiles to above):
+
+ui {
+  window "My App" {
+    col {
+      text "Hello"
+      btn "Click" {
+        onClick => print("clicked")
+      }
+      input "Type here" {
+        onChange => (v) => print(v)
+      }
+    }
+  }
+}
+
+the C++ side stays dead simple - just one struct like ChatGPT said:
+
+struct UIElement {
+    std::string type;  // "window", "btn", "text", "input", "col", "row"
+    std::map<std::string, HavelValue> props;
+    std::map<std::string, HavelValue> events;  // stored callbacks
+    std::vector<UIElement*> children;
+};
+
+the host layer then just maps that tree to Qt widgets - the havel VM never knows or cares what toolkit is underneath
+
+the strict rules I'd lock in:
+
+| rule | reason |
+|------|--------|
+| no lifecycle | this is a script not an app |
+| events = plain callbacks | no signals, no observers |
+| layout = row/col only | CSS is overkill |
+| UI is disposable | `show() → sleep() → close()` should feel normal |
+| creation is instant | no setup rituals |

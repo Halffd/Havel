@@ -334,6 +334,20 @@ public:
 
   void reset();
 
+  // Stop the timer threads owned by this heap.
+  //
+  // The interval/timeout worker threads capture the VM and push events
+  // into its event queue. A worker still ticking when the VM - or the
+  // queue's owner - goes away reads freed memory. The heap owns the
+  // Interval/Timeout objects (shared_ptr), so their destructors join the
+  // worker threads, but that only happens when the heap is reset or
+  // swept - not necessarily before the VM is destroyed.
+  //
+  // Stop them explicitly: stop() joins the worker thread and is
+  // idempotent, so calling it twice is harmless.
+  void stopAllIntervals();
+  void stopAllTimeouts();
+
   ClosureRef allocateClosure(RuntimeClosure closure);
   StringRef allocateString(std::string value);
   std::string *string(uint32_t id);

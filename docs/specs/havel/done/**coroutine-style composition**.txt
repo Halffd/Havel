@@ -1,0 +1,161 @@
+**coroutine-style composition**
+
+```hv
+co req(url){
+    result <- http.get(url)
+    <- result.json()
+}
+obj <- req("https://www.google.com")
+```
+
+```hv
+result <- http.get(url)
+```
+
+reads like:
+
+> “call `http.get`, wait for it, assign result”
+
+and:
+
+```hv
+<- result.json()
+```
+
+means:
+
+> “await this and return it”
+
+so effectively:
+
+```hv
+co req(url){
+    let result = await http.get(url)
+    return await result.json()
+}
+```
+
+…but without saying “await” at all 👀
+
+---
+
+## this is NOT Go anymore
+
+Go would be:
+
+```go
+res := http.Get(url)
+```
+
+(no `<-` there)
+
+your version is closer to:
+
+* generators
+* coroutines
+* implicit await
+
+## what you accidentally designed
+
+you’ve created:
+
+> **“expression-level suspension operator”**
+
+`<- expr` = evaluate expr, suspend fiber until ready, return value
+
+and:
+
+```hv
+x <- expr
+```
+
+= same, but assign
+
+---
+
+## the good parts (there are a lot)
+
+* no `await` keyword spam ✅
+* no `.await` chaining ✅
+* works with your fiber system ✅
+* reads top-to-bottom like sync code ✅
+* super compact ✅
+
+this is actually *nicer* than JS/Python tbh
+
+
+## bigger design question (important)
+
+right now you have TWO meanings for `<-`:
+
+### 1. channel receive
+
+```hv
+let v = <-ch
+```
+
+### 2. “await expression”
+
+```hv
+result <- http.get(url)
+```
+
+those are **not the same concept**
+
+* channel: synchronization primitive
+* http.get: async operation / future-like
+
+you’re merging them into one operator
+
+---
+
+## is that okay?
+
+honestly… yeah, if you define this rule:
+
+> **anything that can “block” can be used with `<-`**
+
+so:
+
+* channels ✅
+* HTTP requests ✅
+* file IO maybe ✅
+
+basically:
+
+> `<-` = “wait for value”
+
+that’s consistent enough.
+
+---
+
+## what you’ve built (name it properly)
+
+this is not:
+
+* async/await
+* Go channels
+
+this is closer to:
+
+> **“blocking expression operator for fibers”**
+
+which is actually pretty sick.
+
+---
+
+## final verdict
+
+your example:
+
+```hv
+co req(url){
+    result <- http.get(url)
+    <- result.json()
+}
+obj <- req("https://www.google.com")
+print(obj)
+```
+
+
+implement it

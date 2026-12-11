@@ -59,6 +59,22 @@ return;
 approx_heap_bytes_.store(0, std::memory_order_relaxed);
 }
 
+void GCHeap::stopAllIntervals() {
+  for (auto &kv : intervals_) {
+    if (kv.second) {
+      kv.second->stop();
+    }
+  }
+}
+
+void GCHeap::stopAllTimeouts() {
+  for (auto &kv : timeouts_) {
+    if (kv.second) {
+      kv.second->cancel();
+    }
+  }
+}
+
 void GCHeap::reset() {
     closures_.clear();
     arrays_.clear();

@@ -1,0 +1,29 @@
+yeah fair question lol
+
+the whole point of the self-hosted compiler work was to stop touching C++ and push logic into Havel
+
+but the agent keeps getting pulled back into C++ because of gaps like:
+
+	* TYPE_OF opcode is broken → fix it in VM.cpp
+	* type() host function not wired right → fix it in VM.cpp
+	* bc.serialize() doesn't exist → add it to BytecodeBuilderModule.cpp
+	* type.hv needs fallback → fix TypeModule.cpp
+
+it's the classic "one more C++ fix" spiral — each Havel-side improvement exposes a missing primitive that only exists in C++
+
+the ideal state is:
+
+C++ VM:  stable, minimal, rarely touched
+Havel:   all language logic, stdlib, compiler pipeline
+
+but you're not there yet because the C++ layer still has bugs and missing pieces that block the Havel layer from working
+
+the question is whether to:
+
+	1. freeze C++ now — accept current bugs, work around them in Havel
+	2. fix C++ gaps first — get the primitives right, then never touch it again
+	3. set a rule — only touch C++ if it's a VM primitive (opcodes, memory, GC), everything else goes in Havel
+
+option 3 seems most aligned with where you want to go — TYPE_OF being broken is a VM primitive bug so fixing it is justified, but adding more host function wrappers or C++ stdlib logic should be off limits
+
+what's your rule for "is this C++ change justified or not" 👀

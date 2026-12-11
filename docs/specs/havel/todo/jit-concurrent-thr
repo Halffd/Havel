@@ -1,0 +1,143 @@
+the issue is JIT/AOT compiled code runs natively — there's no VM loop to check "hey should I yield now?" so you need explicit mechanisms:
+
+threads — actually the easiest:
+
+// AOT compiled thread just calls pthread_create / std::thread
+// no VM involvement needed
+// just pass function pointer + args
+define void @threadNew(ptr %func, ptr %args) {
+    call void @pthread_create(...)
+}
+
+channels — medium hard:
+
+// channel is just a mutex + queue in memory
+// JIT code calls into runtime helpers
+define void @channelSend(i64 %chan_id, i64 %value) {
+    call void @havel_channel_send(i64 %chan_id, i64 %value)
+    ; ↑ this is a C function in your runtime
+}
+
+coroutines — this is the nightmare one 💀
+
+LLVM actually has a coroutine lowering pass:
+
+; LLVM coroutine intrinsics
+%hdl = call ptr @llvm.coro.begin(...)
+call void @llvm.coro.suspend(...)  ; ← yield point
+call void @llvm.coro.end(...)
+
+but it requires stackless coroutines — your current fiber system is stackful (saves entire stack) which doesn't map cleanly to LLVM IR
+
+realistically the options are:
+
+option 1: coroutines call back into VM
+──────────────────────────────────────
+JIT code → hits yield → calls havel_yield() C function
+                              ↓
+                         VM resumes interpreter
+                         for coroutine body
+         ← slow but works
+
+option 2: LLVM coroutine intrinsics
+──────────────────────────────────────
+full stackless coroutines in LLVM IR
+← very complex to implement
+← need to transform all local vars to heap-allocated frame
+
+option 3: just don't JIT coroutine functions
+──────────────────────────────────────────────
+detect yield in function → skip JIT, run interpreted
+← what most VMs do honestly
+← V8 does this for generators
+← simplest and actually correctLLVM has atomic/lock instructions built in:
+
+; atomic load
+%val = load atomic i64, ptr %addr seq_cst, align 8
+
+; atomic store  
+store atomic i64 %val, ptr %addr seq_cst, align 8
+
+; compare and swap (CAS)
+%old = cmpxchg ptr %addr, i64 %expected, i64 %new seq_cst seq_cst
+
+; atomic add (fetch_add)
+%prev = atomicrmw add ptr %addr, i64 1 seq_cst
+
+; atomic operations
+atomicrmw sub  ptr %addr, i64 1 seq_cst   ; fetch_sub
+atomicrmw and  ptr %addr, i64 %val seq_cst
+atomicrmw or   ptr %addr, i64 %val seq_cst
+atomicrmw xchg ptr %addr, i64 %val seq_cst ; swap
+
+in LLVM C++ API:
+
+// atomic load
+auto* load = builder.CreateLoad(ty, ptr);
+load->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+load->setAlignment(llvm::Align(8));
+
+// atomic store
+auto* store = builder.CreateStore(val, ptr);
+store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+store->setAlignment(llvm::Align(8));
+
+// CAS
+auto* cas = builder.CreateAtomicCmpXchg(
+    ptr,                                          // pointer
+    expected,                                     // old value
+    newval,                                       // new value
+    llvm::Align(8),
+    llvm::AtomicOrdering::SequentiallyConsistent, // success ordering
+    llvm::AtomicOrdering::SequentiallyConsistent  // failure ordering
+);
+// returns {value, i1 success}
+auto* result = builder.CreateExtractValue(cas, 0);
+auto* success = builder.CreateExtractValue(cas, 1);
+
+// fetch_add
+auto* prev = builder.CreateAtomicRMW(
+    llvm::AtomicRMWInst::Add,
+    ptr, val,
+    llvm::Align(8),
+    llvm::AtomicOrdering::SequentiallyConsistent
+);
+
+actual mutex/lock is done via runtime calls since LLVM IR doesn't have mutex primitives directly:
+
+// declare pthread functions
+auto* mutexLockFn = llvm::Function::Create(
+    llvm::FunctionType::get(i32, {ptrTy}, false),
+    llvm::Function::ExternalLinkage,
+    "pthread_mutex_lock", module
+);
+
+// emit lock/unlock
+builder.CreateCall(mutexLockFn, {mutexPtr});
+// ... critical section ...
+builder.CreateCall(mutexUnlockFn, {mutexPtr});
+
+or use LLVM's fence instruction for memory ordering:
+
+; memory fence
+fence seq_cst        ; full barrier
+fence acquire        ; acquire barrier  
+fence release        ; release barrier
+
+// in C++ API
+builder.CreateFence(llvm::AtomicOrdering::SequentiallyConsistent);
+
+
+for your channel implementation in JIT the cleanest approach is:
+
+// just call into your existing C++ channel runtime
+// declare as external functions in the module
+
+auto* sendFn = llvm::Function::Create(
+    llvm::FunctionType::get(voidTy, {i64, i64}, false),
+    llvm::Function::ExternalLinkage,
+    "havel_channel_send", module  // your C++ runtime function
+);
+
+// JIT compiled code just calls it
+builder.CreateCall(sendFn, {chanId, value});

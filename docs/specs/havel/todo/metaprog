@@ -1,0 +1,119 @@
+**Metaprogramming in Havel — compile-time code generation.**
+
+**Two approaches:**
+
+**1. Compile-time function execution (Zig comptime / Jai style)**
+
+```javascript
+// Evaluated at compile time, not runtime
+comptime {
+    let nums = [1, 2, 3, 4, 5]
+    let sum = 0
+    for i in nums {
+        sum += i
+    }
+    // sum = 15 embedded as constant
+}
+
+// Comptime parameters
+fn pow(comptime exp) {
+    return function(x) { return x ** exp }
+}
+
+let square = pow(2)   // Generates fn(x) { return x * x } at compile time
+let cube = pow(3)     // Generates fn(x) { return x * x * x }
+```
+
+**2. Macros (AST transformation)**
+
+```javascript
+macro assert(condition, message) {
+    // condition is AST node, not evaluated value
+    return quote {
+        if !$condition {
+            throw Error($message)
+        }
+    }
+}
+
+// Usage expands to if statement
+assert(x > 0, "x must be positive")
+```
+
+**Implementation complexity:**
+
+| Feature | Effort | Priority |
+|---------|--------|----------|
+| `comptime` blocks | High (need separate compilation pass) | Low |
+| Comptime parameters | Medium (specialize functions at compile time) | Low |
+| `quote` / quasiquote | Medium (capture AST) | Medium |
+| Macro hygiene | High (avoid variable capture) | Low |
+| Compile-time evaluation | Very High (need interpreter for compile phase) | Very Low |
+
+**Simpler: Preprocessor macros (C style, but bad)**
+
+```javascript
+#define PI 3.14159
+#define SQUARE(x) ((x)*(x))
+```
+
+But that's textual, not AST-based.
+
+**Even simpler: Use Havel itself as code generator**
+
+```bash
+# Generate code with Havel script
+havel generate.hv > output.hv
+havel output.hv
+```
+
+This is metaprogramming by external script. Works today. No language changes.
+
+**The pragmatic path:** Skip metaprogramming for v1. Add `comptime` later if needed. Your users are writing automation scripts, not generating code.
+
+**If you must add something: `comptime` parameters (like Zig).**
+
+```javascript
+fn Vector(comptime T, comptime N) {
+    // Returns a struct type with N fields of type T
+    let fields = []
+    for i in 0..N {
+        fields.push(["x" + str(i), T])
+    }
+    return struct { fields }
+}
+
+let Vec3f = Vector(f64, 3)
+let v = Vec3f(1.0, 2.0, 3.0)
+```
+
+But this requires compile-time execution of loops, array operations, struct creation. That's a full interpreter running during compilation.
+
+**The /g/ take:** "Havel has macros? Why? Just write a script to generate your scripts."
+
+**Your call. Skip it. Ship.**macro times(n, block) {
+    // n is integer literal, block is AST
+    let body = []
+    for i in 0..n {
+        body.push(block)
+    }
+    return quote { $body }
+}
+
+// Usage
+times(5) {
+    print("hello")
+}
+// Expands to 5 print statements
+Macro implementation in Havel:
+
+Parse macro definition — macro name(args...) { ... }
+
+Parse macro invocation — detect by context (macro name + block or parentheses)
+
+Expand at compile time — before semantic analysis, before bytecode gen
+
+Quote/ quasiquote — $var to unquote, `expr` to quote
+
+Hygiene — avoid variable capture (hard)
+

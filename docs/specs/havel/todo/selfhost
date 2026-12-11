@@ -1,0 +1,165 @@
+
+that compiler_self.hv is just:
+
+compile_file = fn(input_path, output_path) {
+  ok = compiler_build(input_path, output_path)
+  // ...
+}
+
+main = fn() {
+  return compile_file("scripts/test_simple.hv", "/tmp/out.hvc")
+}
+
+it's not self-hosting, it's just calling a C++ host function from a script
+
+like compiler_build IS the compiler, it's just wrapped in havel syntax
+
+actual self-hosting would be:
+
+the parser    → written in havel
+the AST       → written in havel  
+the bytecode emitter → written in havel
+the whole pipeline → written in havel
+running on the VM → which is still C++
+
+ChatGPT's phase 8 was:
+
+write compiler.hv
+→ it parses source
+→ builds AST  
+→ emits bytecode
+
+what the agent shipped was:
+
+write compiler_self.hv
+→ it calls compiler_build()
+→ which calls the C++ compiler
+→ done
+
+that's not phase 8 that's just a wrapper 💀
+immediate bugs:
+
+coroutine saved_coroutine_id defaults to 0
+→ yield chains break on r4+
+→ already traced to the exact line
+→ just needs the fix
+
+phase 8/9 cleanup:
+
+compiler_driver.hv uses explicit return  → violates havel syntax
+two aliases for same function            → compiler.build vs compiler_build
+--run vs default launch path still split → needs unification
+
+the hotkey auto-detect thing:
+
+scan AST for hotkey nodes after parse
+→ none found? exit immediately
+→ found? start full IO loop
+→ no flags needed
+
+that one is actually clean and unblocks the phase 9 bootstrap running .hvc files properly❯ ./build-debug/havel --run scripts/tests/main/test_collections.hv
+========== COLLECTIONS API TEST ==========
+
+1. LIST TESTS
+-------------
+  Created: [1, 2, 3, 4, 5]
+  Mixed: [1, two, true, null, [1, 2]]
+  len: 5
+  len with #: 5
+ empty: false (arr.len == 0 ? 'true' : 'false')
+  [0]: 1
+  [-1]: 5
+  [1:3]: [2, 3]
+  [::-1]: [5, 4, 3, 2, 1]
+  After mutation: [10, 2, 3, 4, 50]
+  push(6): [10, 2, 3, 4, 50, 6]
+  pop(): [10, 2, 3, 4, 50]
+  unshift(0): [0, 10, 2, 3, 4, 50]
+  shift(): [10, 2, 3, 4, 50]
+  insert(2,99): [10, 2, 99, 3, 4, 50]
+  extend([7,8]): [10, 2, 99, 3, 4, 50, 7, 8]
+  clone(): [10, 2, 99, 3, 4, 50, 7, 8]
+  delete(99): [10, 2, 3, 4, 50, 7, 8]
+  clear(): []
+  clone + [9,10]: [10, 2, 99, 3, 4, 50, 7, 8, 9, 10]
+  arr - [1,2]: [10, 99, 3, 4, 50, 7, 8, 9, 10]
+  arr * 2: [10, 99, 3, 4, 50, 7, 8, 9, 10, 10, 99, 3, 4, 50, 7, 8, 9, 10]
+ arr / 2: [[10, 99], [3, 4], [50, 7], [8, 9], [10, 10], [99, 3], [4, 50], [7, 8], [9, 10]]
+ arr % 2: [[[10, 99], [3, 4], [50, 7], [8, 9], [10, 10]], [[99, 3], [4, 50], [7, 8], [9, 10]]]
+  map(x*2): [4, 6, 8, 10, 12, 14, 16, 18, 20, 22]
+  filter(even): [2, 4, 6, 8, 10]
+  reduce(sum): 65
+  count(x==2): 0
+  groupBy even/odd: {even: [2, 4, 6, 8, 10], odd: [3, 5, 7, 9, 11]}
+  sorted(): [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  sort(): [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
+  reverse(): [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  foreach: 2 3 4 5 6 7 8 9 10 11
+  has(3): true
+null
+  indexOf(3): 1
+  find(x=>x>3): 4
+  every(x>0): true
+  some(x>10): true
+  reversed(): [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
+  sorted(): [1, 1, 3, 4, 5, 9]
+  unique(): [1, 2, 3]
+  join(', '): 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+  [:3]: [2, 3, 4]
+  [-2:]: [10, 11]
+  [1:4]: [3, 4, 5]
+
+2. TUPLE TESTS
+-------------
+  Created: [1, hello, true, 3.14]
+  len: 4
+  [0]: 1
+  [1]: hello
+  [2]: true
+  [3]: 3.14
+  Destructured: a=1, b=hello, c=true, d=3.14
+  [:2]: [1, hello]
+  [-2:]: [true, 3.14]
+null
+null
+  Trying to modify tuple...
+    Correctly caught: Cannot modify frozen array (tuple) at 139:9
+
+3. OBJECT TESTS
+--------------
+  Created: {age: 30, city: NYC, name: Alice}
+  len: 3
+  len with #: 3
+  has('name'): true
+  get('age'): 30
+  keys(): [age, city, name]
+  values(): [30, NYC, Alice]
+  entries(): [[age, 30], [city, NYC], [name, Alice]]
+  set('age',31): {age: 31, city: NYC, name: Alice}
+  delete('city'): {age: 31, name: Alice}
+  Added continent: {continent: North America, age: 31, name: Alice}
+  Added country: {continent: North America, age: 31, country: USA, name: Alice}
+  Deleted name: {continent: North America, age: 31, country: USA}
+  each(key,value): continent=North America age=31 country=USA
+  map values: [[continent, North AmericaNorth America], [age, 62], [country, USAUSA]]
+  merge(): {country: USA, age: 32, continent: North America}
+  Nested: {e: 4, b: {d: 3, c: 2}, a: 1}
+null
+  Flat: {e: 4, b.d: 3, b.c: 2, a: 1}
+null
+null
+null
+null
+null
+null
+null
+null
+null
+  nested set: {time.date.month: June, continent: North America, age: 31, country: USA}
+2026-05-07 21:25:40.440 [ERROR] Bytecode error: Runtime Error: Host function 'object.merge' expects 2 arguments, got 3
+  --> scripts/tests/main/test_collections.hv:225:45
+   |
+ 225 | mergedCustom = {a:1, b:2}.merge({b:3, c:4}, (key, oldVal, newVal) => oldVal + newVal)
+   |                                             ^
+
+

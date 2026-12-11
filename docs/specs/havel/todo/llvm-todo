@@ -1,0 +1,184 @@
+
+## 1. Exception Handling (TRY_ENTER/TRY_EXIT/THROW)
+
+**Current:** No-ops. Throws bypass JIT frames, corrupt stack.
+
+**Todo:**
+- [ ] Model exception handler stack in JIT frame
+- [ ] `TRY_ENTER`: push catch_ip/finally_ip to frame's handler list
+- [ ] `TRY_EXIT`: pop handler
+- [ ] `THROW`: walk handler stack, jump to catch_ip or unwind to caller
+- [ ] Add landingpad for C++ exceptions crossing JIT→interpreter boundary
+
+**Blocked by:** None
+
+---
+
+## 2. Closures (LOAD_UPVALUE/STORE_UPVALUE/CLOSURE_NEW)
+
+**Current:** Upvalues load/store work, but closure creation doesn't capture upvalues correctly across JIT frames.
+
+**Todo:**
+- [ ] Fix `CLOSURE_NEW` to capture upvalues from current frame
+- [ ] Handle upvalues that reference other upvalues (nested closures)
+- [ ] Support `LOAD_UPVALUE`/`STORE_UPVALUE` in JIT-compiled functions
+- [ ] Ensure GC visits upvalues from JIT frames
+
+**Blocked by:** None (partial implementation exists)
+
+---
+
+## 3. Tail Calls (TAIL_CALL)
+
+**Current:** Not implemented in JIT.
+
+**Todo:**
+- [ ] Detect tail position in bytecode
+- [ ] Emit `musttail` or `tail call` in LLVM IR
+- [ ] Reuse current frame instead of pushing new one
+- [ ] Handle tail calls to host functions
+
+**Blocked by:** Closure fix (tail calls with upvalues)
+
+---
+
+## 4. Coroutines (YIELD/AWAIT)
+
+**Current:** `YIELD` and `AWAIT` call into VM but don't suspend JIT frame properly.
+
+**Todo:**
+- [ ] Option A: Detect `yield` in function → skip JIT, use interpreter (V8 approach)
+- [ ] Option B: Lower to LLVM coroutine intrinsics (complex, requires frame heapification)
+- [ ] Option C: Split function at yield points, compile each segment
+
+**Recommendation:** Option A for next week. Option B later.
+
+**Blocked by:** None (choose A)
+
+---
+
+## 5. Optimizations (Type Specialization)
+
+**Current:** All values are 64-bit tagged unions. No specialization.
+
+**Todo:**
+- [ ] Add type feedback collection in interpreter
+- [ ] Promote ints to unboxed i64 in JIT when feedback shows 100% int
+- [ ] Add guards for type checks, fallback to generic path
+- [ ] Specialize array/object property access when shape is stable
+
+**Blocked by:** Type feedback system (needs interpreter changes)
+
+---
+
+## 6. JIT Cache & Multi-tier
+
+**Current:** Every function compiles fresh. No cache.
+
+**Todo:**
+- [ ] Cache compiled functions in `.hbc` (mmap-able)
+- [ ] Tier 0: interpreter (fast start)
+- [ ] Tier 1: baseline JIT (quick compile, no opts)
+- [ ] Tier 2: optimizing JIT (background thread, replaces hot functions)
+
+**Blocked by:** None (can start with baseline only)
+
+---
+
+## Priority Order
+
+| Priority | Item | Estimated Effort |
+|----------|------|------------------|
+| 1 | Exception handling | 4h |
+| 2 | Closures | 6h |
+| 3 | Tail calls | 3h |
+| 4 | Coroutines (Option A) | 2h |
+| 5 | Type specialization | 8h |
+| 6 | JIT cache | 6h |
+
+## First Step
+
+Fix exception handling. Without it, any error in JIT-compiled code crashes the VM. Start with `TRY_ENTER`/`TRY_EXIT` modeling in `JITFrame`.
+yield_resume, go_async (coroutines/async)
+
+class_new, load_class_proto, call_super (inheritance stubs)
+
+begin_module, end_module (module system integration)
+
+Still missing in JIT:
+
+Coroutines (yield, await)
+
+Class inheritance (stubs exist)
+
+Exception handling (TRY_ENTER no-op)
+
+Generator functionsMove its CLI flags (--emit-llvm, --emit-asm, --emit-obj) to BytecodeOrcJIT.
+
+What AOT should actually produce:
+
+bash
+# Compile script to standalone binary
+havel build script.hv -o myapp
+
+# What happens:
+1. BytecodeOrcJIT compiles script to native code
+2. Extracts object file
+3. Links with libhavel_rt.a (runtime: GC, threading, host functions)
+4. Produces static binary
+
+# Result: 2-5MB executable, no VM startup overhead
+The missing piece: libhavel_rt.a doesn't exist. Right now the runtime is embedded in libhavel_lang.a. You'd need to split it:
+
+libhavel_rt.a — GC, threading, Value, HostBridge (what compiled code needs)
+
+libhavel_lang.a — parser, compiler, JIT (build-time only)
+
+What you should do:
+
+ByteCompiler.cpp → Bytecode (canonical)
+
+Bytecode → JIT (existing)
+
+Bytecode → AOT via BytecodeOrcJIT with object extraction
+
+Delete Compiler.cpp
+
+Single source of truth: Bytecode. Then JIT and AOT are just different outputs from the same bytecode. This is the .NET model, not the "two compilers" model you have now
+[ ] Upvalue bridge (havel_vm_upvalue_get/set) — closures broken in JIT
+[ ] Tail calls — recursion in JIT
+[ ] Exception handling (TRY_ENTER/TRY_EXIT) — try/catch in JIT
+[ ] THROW — error propagation in JIT
+[ ] ENUM_MATCH — pattern matching on enums
+[ ] ITER_NEW/ITER_NEXT — for loops in JIT
+[ ] STRUCT_NEW/STRUCT_GET/STRUCT_SET — structs in JITsrc/modules/ffi/FFIModule.hpp
+
+// JIT compiles this to direct call
+let display = x11.XOpenDisplay(null)
+The generated LLVM IR would call havel_vm_ffi_call bridge, which marshals arguments and invokes libffi.
+
+Missing piece: JIT needs to know FFI signatures at compile time. Options:
+
+Pre-declare signatures (like ffi.cdef)
+
+Infer from call (JIT sees argument types)
+
+Runtime resolution (slow)
+
+Recommendation: ffi.cdef at startup. JIT uses parsed signatures. Interpreter falls back to runtime resolution.
+
+ method JITs with tiered compilation:
+
+Interpreter (fast start)
+
+Baseline JIT (quick compile, low optimization)
+
+Optimizing JIT (background, replaces hot functions)
+
+You have step 1 (interpreter) and step 3 (LLVM optimizing JIT). You're missing step 2 — a lightweight baseline JIT for functions that are hot but not hot enough for full LLVM.
+
+→ Tail calls (blocked on closure fix, which is now done)
+→ Type specialization (needs feedback collection first)  
+→ JIT cache (.hbc)
+→ Dedicated struct opcodes (optional, call bridges work)
+→ Smoke tests for nested try/catch/finally in JIT

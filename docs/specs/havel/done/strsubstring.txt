@@ -1,0 +1,36 @@
+FIX Object Destructuring Shorthand Not Supported:
+
+     1 {os, shell} = sys     // ❌ Parser treats '{' as block statement
+     2 {os: os, shell: shell} = sys  // ✅ Explicit syntax works
+
+    This is a parser limitation - when { appears at the start of a statement,
+    the parser treats it as a block statement, not an object literal. Fixing
+    this requires parser changes to check if {...} is followed by =.
+You could probably detect it by looking ahead: if after the { you see an identifier immediately followed by either } or , or :, and eventually an = somewhere, it's probably destructuring. But that's some gnarly lookahead logic.
+
+Alternatively, maybe force the destructuring to be wrapped in parentheses for the shorthand case? Like ({os, shell} = sys)? That's what JS does in some contexts. But then you're adding extra parens, which is kinda ugly.
+
+
+
+Handling nested destructuring ([[a, b], c] = ... or {nested: {x, y}} = ...)
+
+Default values ([a, b = 10] = ...)
+
+Rest operator ([a, ...rest] = ...)
+
+All of the above should work with object destructuring too.
+{a, b = 10, ...rest} = {...}
+{nested: {x, y}} = {...}
+
+String substring syntax
+On strings: "hello"[0] -> "h", "hello"[1:3] -> "el"
+
+Array slicing syntax
+On arrays: [1,2,3,4,5][1:3] -> [2,3]
+
+Mixed indexing and slicing // 0 index is first element, -1 is last element
+On arrays: [1,2,3,4,5][1:3][-1] -> 3
+On strings: "hello"[1:3][-1] -> "l"
+On sets: #{1,2,3,4,5}[1:3] -> {1,2,3}
+On tuples: (1,2,3,4,5)[1:3][-1] -> 3
+On objects: {a: 1, b: 2}.a -> 1

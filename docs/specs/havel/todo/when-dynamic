@@ -1,0 +1,149 @@
+what you have right now is just a glorified if. What you want is a reactive system, not control flow.
+
+And that’s a totally different beast.
+
+⚠️ First: your current assumption is wrong
+when mode == "default" {
+
+This cannot magically “wake up” when mode changes unless you build:
+
+🔥 dependency tracking + change notification + scheduler
+
+Without that, it’s dead code after first execution.
+
+🧠 What “dynamic when” actually means
+
+You’re asking for something closer to:
+
+reactive programming (like Vue / Solid)
+signals
+or a mini dataflow engine
+
+Equivalent concept:
+
+watch(() => mode == "default", () => {
+  // run when it becomes true
+})
+💡 Minimal viable design (don’t overengineer)
+1. Track dependencies
+
+When evaluating:
+
+when mode == "default"
+
+you must record:
+
+this condition depends on variable: mode
+2. Hook variable writes
+
+Every time this happens:
+
+mode = "something"
+
+you must:
+
+notifyWatchers("mode");
+3. Re-evaluate conditions
+
+Each watcher:
+
+if (condition() == true && previously_false) {
+    run_block();
+}
+
+That “edge trigger” matters — otherwise it spams.
+
+🧱 Concrete VM structure
+Watcher
+struct Watcher {
+    std::function<bool()> condition;
+    std::function<void()> callback;
+    bool last_state = false;
+    std::vector<std::string> deps;
+};
+VM storage
+std::unordered_map<std::string, std::vector<Watcher*>> watchers_by_var;
+On assignment
+void VM::setVar(std::string name, Value v) {
+    variables[name] = v;
+
+    for (auto* w : watchers_by_var[name]) {
+        bool now = w->condition();
+
+        if (now && !w->last_state) {
+            w->callback();
+        }
+
+        w->last_state = now;
+    }
+}
+🧩 Compiler change
+
+Your when should NOT compile to normal bytecode execution.
+
+Instead:
+
+when mode == "default" {
+   zoomToggle()
+}
+
+becomes something like:
+
+registerWatcher(
+    condition = lambda: eval(mode == "default"),
+    callback  = lambda: execute block
+)
+⚠️ Hard problems you’re about to hit
+1. Re-evaluating expressions safely
+
+You need either:
+
+AST re-evaluation
+or recompiled mini-bytecode closures
+2. Capturing variables
+
+Closures must capture by reference, not value.
+
+3. Infinite loops
+when x == 1 {
+  x = 2
+}
+
+→ triggers itself unless guarded
+
+4. Thread interaction
+
+You already added threads.
+
+Now imagine:
+
+thread A modifies mode
+watcher fires in thread B
+
+💀 race conditions unless you force:
+
+watchers run on VM thread only
+
+🧠 Better architecture (what you actually want)
+
+You already had the right instinct earlier:
+
+main loop + queue
+
+So:
+
+variable write → enqueue watcher trigger
+VM main loop → processes watchers
+🔥 Cleaner mental model
+
+You’re building:
+
+Hotkey + automation + reactive scripting VM
+
+So your primitives should be:
+
+when → reactive trigger
+interval → time trigger
+on msg → event trigger
+
+All of these = event sources feeding one scheduler

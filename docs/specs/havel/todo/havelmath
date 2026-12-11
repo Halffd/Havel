@@ -1,0 +1,48 @@
+Register allocation (graph coloring) → graph theory
+
+Constant propagation (data-flow analysis) → lattice theory
+
+Loop optimization (strength reduction) → arithmetic identities
+
+SSA form (dominance frontiers) → graph theory again
+
+Your VM currently avoids math. But the moment you add:
+
+JIT optimization (trace compilation) → branch prediction, statistics
+
+GC (generational collection) → statistics, queuing theoryControl Flow Graph (CFG) — Graph theory
+
+Nodes = basic blocks
+
+Edges = jumps, branches, fall-through
+
+Dominators, loops, natural loops, reachability
+
+Liveness Analysis — Set theory
+
+in[n] = use[n] ∪ (out[n] - def[n])
+
+Live variables at entry = used here + live at exit minus defined here
+
+Union, intersection, set difference
+
+Fixed-point iteration — Iterative solving
+
+Start with empty sets
+
+Keep iterating until nothing changes (fixed point)
+
+do { changed = false; for block in reverse; in[block] = use[block] ∪ (out[block] - def[block]); out[block] = ∪(in[s]) for successors; if in[block] or out[block] changed, changed = true } while(changed)
+
+This is exactly what your compiler doesn't have yet.
+
+Why you'll need it:
+
+Register allocation → needs live ranges
+
+Dead code elimination → needs live variables
+
+SSA form → needs dominance frontiers (graph theory again)
+
+Loop-invariant code motion → needs reaching definitions
+

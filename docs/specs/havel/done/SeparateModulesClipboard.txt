@@ -1,0 +1,69 @@
+Separate Modules
+cpp
+// clipboard/Clipboard.hpp — just get/set
+class Clipboard {
+public:
+enum class Method {
+    QT,
+    X11,
+    Wayland,
+    External,
+    Windows,
+    AUTO
+};
+enum class Data {
+    TEXT,
+    IMAGE,
+    FILE
+};
+    Method method_ = Method::AUTO;
+    Data get();
+    void set(const std::string&);
+    Data clear();
+    void setMethod(Method method);
+    Method getMethod() const { return method_; }
+};
+
+// clipboard/HistoryClipboard.hpp — extends with history
+class HistoryClipboard : public Clipboard {
+    std::vector<std::string> history_;
+public:
+    std::vector<std::string> getHistory();
+    void clearHistory();
+    void setMaxHistorySize(int size);
+    int getMaxHistorySize() const;
+    void addToHistory(const std::string& text);
+    Data getHistoryItem(int index);
+    int getHistoryCount() const;
+    void setHistory(const std::vector<std::string>& history);
+    std::vector<std::string> getHistory() const;
+    void setMaxHistorySize(int size);
+    int getMaxHistorySize() const;
+    std::string getLast() const;
+    std::vector<std::string> getRecent(int count) const;
+    std::vector<std::string> getHistoryRange(int start, int end) const;
+    std::vector<std::string> filter(const std::string& pattern) const;
+    std::vector<std::string> find(const std::string& pattern) const;
+};
+
+// clipboard/MonitoringClipboard.hpp — extends with monitoring
+class MonitoringClipboard : public HistoryClipboard {
+    bool monitoring_ = false;
+public:
+    void startMonitoring();
+    void stopMonitoring();
+    bool isMonitoring() const { return monitoring_; }
+    int getMonitorInterval() const;
+    void setMonitorInterval(int interval);
+    void onClipboardChanged(const std::function<void(const std::string&)>& callback);
+    std::chrono::system_clock::time_point getLastChangeTime() const;
+    // signal: onClipboardChanged(std::string text)
+};
+Pros:
+
+Use only what you need
+
+Test each feature independently
+
+Compose as needed
+

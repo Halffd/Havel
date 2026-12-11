@@ -1,0 +1,43 @@
+Convert HotkeyManager hotkeys to have lang scripts, proceed function per function until fully converted all hotkeys, following the language syntax and style (e.g. !+a if mode == "gaming" => { clipboard.out | send }), write HOTKEYS_PROGRESS.md for roadmap, add missing functions on interpreter, test if each parses correctly, after hotkey manager check guis too and make them configurable or optional. Commit after every 3 hotkeys or when adding interpreter
+functions, whichever comes first
+CRITICAL: ONLY convert hotkeys that ACTUALLY EXIST in HotkeyManager.cpp
+
+PROCESS:
+1. Extract ALL hotkeys from HotkeyManager.cpp
+2. List them in HOTKEYS_PROGRESS.md  
+3. Convert ONLY those hotkeys, one by one
+4. DO NOT invent new hotkeys
+5. DO NOT create example systems
+6. ONLY convert what exists
+
+If a hotkey uses a function that doesn't exist in interpreter,
+add that function. But DO NOT invent new hotkeys.
+HOTKEY CONVERSION - STRICT MODE
+Verify Documentation, interpeter and parser first
+STEP 1: Extract existing hotkeys
+Run: grep -E "(io.Hotkey)|AddHotkey|AddContextualHotkey|HotkeyDefinition" src/core/HotkeyManager.cpp
+grep -E "(io.Hotkey)|AddHotkey|AddContextualHotkey" src/gui
+Save output to: actual_hotkeys.txt
+This is your SOURCE OF TRUTH.
+
+STEP 2: Create progress tracker
+List ONLY the hotkeys found in Step 1
+Format:
+- [ ] [original syntax] → [lang syntax]
+
+STEP 3: Convert one by one
+For each hotkey in actual_hotkeys.txt:
+1. Convert to lang syntax
+2. Test parsing with havel lexer {script}.hv
+3. Mark complete in progress tracker
+4. Commit
+
+DO NOT:
+❌ Invent new hotkeys
+❌ Create example systems  
+❌ Add hotkeys that don't exist in source
+❌ Reorganize into "categories" unless they exist in code
+
+ONLY convert what ACTUALLY EXISTS.
+
+After roadmap is fully complete make final unified script file and update documentations

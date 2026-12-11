@@ -1,0 +1,321 @@
+1. Add Support to : colon for prot implementation too, for adding methods 
+
+2. ## **Patchable protocols — attach to any type.**
+
+**The problem:** You want `for x in obj` to work on arrays, strings, objects, sets, custom structs — and users add iteration to their own types.
+
+**Solution: Iterator protocol with `__iter` method.**
+
+```javascript
+// stdlib/iter.hv - Core iterator protocol
+prot Iterable {
+    fn __iter()  // Returns iterator object
+}
+
+prot Iterator {
+    fn __next()  // Returns {value, done}
+    fn __hasNext?()  // Optional, can just check done
+}
+
+// Default implementations for built-in types
+// These are registered in C++ or as Havel patches
+
+// Array iterator
+Array : Iterable {
+    fn __iter(arr) {
+        i = 0
+        return {
+            __next: fn() {
+                if i >= arr.len() { return {done: true} }
+                val = arr[i]
+                i += 1
+                return {value: val, done: false}
+            }
+        }
+    }
+}
+
+// String iterator (by characters)
+String : Iterable {
+    fn __iter(str) {
+        i = 0
+        len = str.len()
+        return {
+            __next: fn() {
+                if i >= len { return {done: true} }
+                ch = str[i]
+                i += 1
+                return {value: ch, done: false}
+            }
+        }
+    }
+}
+
+// Object iterator (by key-value pairs)
+Object : Iterable {
+    fn __iter(obj) {
+        keys = obj.keys()
+        i = 0
+        return {
+            __next: fn() {
+                if i >= keys.len() { return {done: true} }
+                key = keys[i]
+                i += 1
+                return {value: [key, obj[key]], done: false}
+            }
+        }
+    }
+}
+
+// Range iterator (1..10)
+Range : Iterable {
+    fn __iter(range) {
+        current = range.start
+        return {
+            __next: fn() {
+                if range.step > 0 && current >= range.end {
+                    return {done: true}
+                }
+                if range.step < 0 && current <= range.end {
+                    return {done: true}
+                }
+                val = current
+                current += range.step
+                return {value: val, done: false}
+            }
+        }
+    }
+}
+
+// For loop desugaring
+// `for item in collection { body }`
+// becomes:
+// _iter = collection.__iter()
+// while true {
+//     _next = _iter.__next()
+//     if _next.done { break }
+//     item = _next.value
+//     body
+// }
+```
+
+**Patchable — users can override for any type:**
+
+```javascript
+// User adds iteration to custom struct
+struct Point { x, y }
+
+Point : Iterable {
+    fn __iter(p) {
+        values = [p.x, p.y]
+        i = 0
+        return {
+            __next: fn() {
+                if i >= values.len() { return {done: true} }
+                val = values[i]
+                i += 1
+                return {value: val, done: false}
+            }
+        }
+    }
+}
+
+p = Point{x: 10, y: 20}
+for coord in p {
+    print(coord)  // 10, 20
+}
+```
+
+**Patch existing types at runtime (monkey patching):**
+
+```javascript
+// Add iteration to custom type without modifying original
+_original_iter = Array.__iter
+Array.__iter = fn(arr) {
+    print("Custom iterator!")
+    return _original_iter(arr)
+}
+
+for x in [1,2,3] {
+    print(x)  // "Custom iterator!" then 1,2,3
+}
+```
+
+**Protocol checking at runtime:**
+
+```
+fn isIterable(obj) {
+    return obj.__iter != null && typeof obj.__iter == "function"
+}
+
+fn isIterator(obj) {
+    return obj.__next != null && typeof obj.__next == "function"
+}
+
+// Generic for loop implementation
+fn forEach(iterable, callback) {
+    if !isIterable(iterable) {
+        throw "Not iterable"
+    }
+    iter = iterable.__iter()
+    while true {
+        next = iter.__next()
+        if next.done { break }
+        callback(next.value)
+    }
+}
+```
+    struct MyCollection {
+        data: num = []
+    }
+
+    MyCollection : Iter {
+    fn __iter() {
+        i = 0
+        fn() {
+            if i >= 
+            #@data { true }
+                val = @data[i]
+                i += 1
+                val
+            }
+    }
+}
+
+c = MyCollection([1,2,3])
+for x in c {
+    print(x)  // 1,2,3
+}
+struct Coll {
+    data
+}
+Coll : Indexable {
+    fn __index(i){
+        print("indexing $i")
+        @->__index(i)
+    }
+}
+prot Sortable : Iter {
+    fn sort()
+    fn sorted() -> Coll 
+}
+class WindowList : Sortable {
+    winList = []
+    fn init(w){
+        @winList = w
+    }
+    fn sort(){
+        winList = winList.sortByKey("id")
+    }
+    fn sorted(){
+        Coll(winList.sortByKey("id"))
+    }
+}
+wins = WindowList(window.find("Chrome"))
+winSort = wins.sorted()
+winSort[-1] = group.get("email")[0]
+winSort.each((w) => {print(w)})
+
+**For loop syntax sugar (compiler):**
+
+```javascript
+// Source
+for item in collection {
+    print(item)
+}
+
+// Desugars to
+{
+    __iter = collection.__iter()
+    while true {
+        __next = __iter.__next()
+        if __next.done { break }
+        item = __next.value
+        print(item)
+    }
+}
+```
+**Your stdlib types already implement `__iter` by default.** Users can override or add to their own types.
+
+the test you ran worked:
+
+array     ✅ ITER_NEW handles it
+string    ✅ ITER_NEW handles it  
+object    ✅ ITER_NEW handles it
+range     ✅ RANGE_STEP_NEW + ITER_NEW
+custom    ✅ via __iter protocol
+
+the VM already does pure protocol dispatch via ITER_NEW, but isnt patcheable
+
+struct Point { x, y }
+
+Point : Iterable {
+    fn __iter() {
+        values = [@x, @y]
+        i = 0
+        return {
+            __next: fn() {
+                if i >= #values { return {done: true} }
+                val = values[i]
+                i += 1
+                {value: val, done: false}
+            }
+        }
+    }
+}
+
+p = Point{x: 10, y: 20}
+for coord in p { print(coord) }
+the only genuinely new thing in that whole wall is monkey patching:
+
+_orig = Array.__iter
+Array.__iter = fn(arr) { ... }
+
+fn @(){} // constructor
+fn @-(){} // destructor
+fn [](i)            // get index
+fn []=(i, v)        // set index
+fn #()              // length
+fn +(other)         // add
+fn -(other)         // sub
+fn *(other)         // mul
+fn /(other)         // div
+fn %(other)         // mod
+fn **(other)        // pow
+fn ==(other)        // equals
+fn <(other)         // less than
+fn >(other)         // greater than
+fn !()         // not
+fn ()(args...)      // callable
+fn |(other)         // bitwise or
+fn &(other)         // bitwise and
+fn str()            // to string
+fn repr()           // debug string
+fn []-()     // del obj[i]
+fn in(v)     // v in obj
+
+the spicy ones specific to havel:
+
+fn |>(next)      // obj |> next — custom pipeline behavior
+fn ~(pattern)  // obj ~ pattern — custom match
+fn __missing(key)    // obj.unknownKey — fallback for missing props
+
+__missing is genuinely useful for your modules — proxy objects, default values, dynamic dispatch:
+
+Config : Patchable {
+    fn __missing(key) {
+        return env.get(key) ?? defaults[key]
+    }
+}
+
+Debouncer : Callable {
+    fn ()(args...) {
+        if time.now() - @last > @delay {
+            @fn(args...)
+            @last = time.now()
+        }
+    }
+}
+
+d = Debouncer(myFn, 300)
+ctrl+k => d()   // debounced hotkey

@@ -73,6 +73,21 @@ struct TimerFirePayload {
     uint32_t timer_id = 0;
     bool has_callback_id = false;
 
+    // Set while this timer fire is queued but not yet dispatched.
+    //
+    // An interval schedules its next fire on a fixed period. If the
+    // previous fire has not been dispatched yet (the body is still
+    // running, or it is still queued behind other events), scheduling
+    // another one piles up events: a body slower than the period then
+    // accumulates a backlog that runs long after the interval was
+    // supposed to have finished, and each queued body consumes the VM's
+    // instruction budget again.
+    //
+    // The flag is cleared when the body has finished, so an interval
+    // fires again only after its previous body completed. A timeout is
+    // one-shot and leaves the flag alone.
+    std::shared_ptr<std::atomic<bool>> in_flight;
+
     static TimerFirePayload fromClosure(core::Value v, uint32_t timerId) {
         return TimerFirePayload{.closure = std::move(v),
                                 .callback_id = 0,
@@ -196,6 +211,14 @@ public:
      * Does not block or yield.
      *
      * Order guaranteed: FIFO
+     *
+     * NOT re-entrant: a handler that calls back into the VM can reach
+     * processAll() again (the VM's dispatch loop pumps pending events
+     * between chunks). Dispatching from inside a handler then nests one
+     * more VM call per queued event, and a timer that keeps firing while
+     * its own callback runs drives the stack to the call-depth limit.
+     * A nested call therefore returns without dispatching; the outer
+     * drain picks the remaining events up when it loops.
      */
     void processAll();
     
@@ -264,7 +287,19 @@ private:
     std::mutex callback_mutex_;
     std::condition_variable callback_cv_;
     std::atomic<bool> shutdown_workers_{false};
-    
+
+    // Guards against a re-entrant processAll(). A handler that calls
+    // back into the VM reaches processAll() again through the VM's
+    // dispatch loop (which pumps pending events between chunks). Without
+    // the guard, each nested drain dispatches another event from inside
+    // the previous handler's VM call, so the call depth grows with the
+    // number of queued events - a timer that keeps firing while its own
+    // callback runs drives the stack into the call-depth limit.
+    //
+    // Atomic (not a plain bool): the flag is written by whichever
+    // thread drains the queue and read by any nested drain.
+    std::atomic<bool> dispatching_{false};
+
     void initCallbackWorkers(size_t pool_size = 4);
     void callbackWorkerLoop();
 };

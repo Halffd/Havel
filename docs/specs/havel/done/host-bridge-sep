@@ -1,0 +1,447 @@
+2. The hidden problem: your fallback is dangerous
+
+This pattern:
+
+auto service = registry.get<XService>();
+
+if (!service) {
+    service = std::make_shared<XService>(hostAPI->GetXManager());
+    registry.registerService<XService>(service);
+}
+
+Looks harmless. It’s not.
+
+Why this bites later:
+
+You now have implicit global construction
+
+Order of initialization becomes non-deterministic
+
+You can silently create multiple service instances across subsystems
+
+Debugging becomes “why do I have 2 audio services??”
+
+Fix (don’t negotiate this):
+
+Make it illegal for modules to construct services.
+
+auto service = registry.get<XService>();
+if (!service) {
+    throw std::runtime_error("XService not registered");
+}
+
+Then initialize everything once in a single place:
+
+void bootstrapServices(...) {
+    registry.registerService<AudioService>(...);
+    registry.registerService<ClipboardService>(...);
+}
+
+You want explicit ownership, not “oops it built itself”.
+
+3. ModeManager — stop overthinking it
+
+You’re treating it like some mystical special snowflake. It isn’t.
+
+It just has VM-coupled data (closures).
+
+So the real rule is:
+
+Anything that stores BytecodeValue must be VM-aware.
+
+That’s it.
+
+The correct solution (no hacks, no purity obsession)
+
+Make it a service with VM injected:
+
+class ModeService {
+    VM* vm;
+
+public:
+    ModeService(VM* vm, ModeManager* mgr)
+        : vm(vm), mgr(mgr) {}
+
+    void define(...) {
+        auto cond = vm->pinExternalRoot(condition);
+        ...
+    }
+};
+
+No circular dependency. Why?
+
+VM does NOT depend on ModeService
+
+ModeService depends on VM
+
+That’s a one-way dependency, totally fine
+
+You only get circular if VM calls ModeService internally (don’t do that)
+
+4. Your real bug right now (those failing tests)
+[FAIL] host-root-lifetime: Unresolved identifier: store_closure
+[FAIL] external-callback-invocation: Unresolved identifier: register_cb
+
+This has nothing to do with GC.
+
+This is missing host bindings in VM world.
+
+You built:
+
+GC ✔
+
+closure pinning ✔
+
+HostBridge ✔
+
+But you forgot to actually expose the functions.
+
+What’s missing:
+
+Somewhere in HostBridge:
+
+global["store_closure"] = ...
+global["register_cb"] = ...
+
+Right now, resolver is correct — those names literally don’t exist.
+
+So:
+
+not a runtime bug
+
+not a GC bug
+
+just incomplete wiring
+
+5. Your service split decision (Qt / simple / complex)
+You said:
+
+Qt-heavy modules shouldn’t be services
+
+That’s wrong.
+
+They should still be services
+
+Example:
+
+
+struct ImageData {
+    std::vector<uint8_t> data;  // actual pixels
+    int width;
+    int height;
+    int stride;     // bytes per row
+    PixelFormat format;  // RGBA, RGB, BGRA, etc.
+};
+
+class ScreenshotService {
+public:
+    ImageData full();
+    ImageData monitor(int index);
+    ImageData region(int x, int y, int w, int h);
+};
+Why?
+
+Keeps HostBridge uniform
+
+Lets VM call everything the same way
+
+Avoids special cases later
+
+Consistency > purity.
+
+1. What you should do next (actual priority)
+
+Forget adding more features. Stabilize architecture first.
+
+Immediate:
+
+Remove service fallback creation
+
+Fix missing host bindings (store_closure, register_cb)
+
+Move ModeManager → ModeService with VM injection
+
+Ensure single bootstrap point for all services
+
+Then:
+
+Add host module loader → VM globals
+
+Map:
+
+io.send → IOService::send
+audio.setVolume → AudioService
+
+Kill old interpreter dependency completely
+
+7. Reality check (important)
+
+You’re building:
+
+a VM
+
+a GC
+
+a closure system
+
+a host bridge
+
+a full desktop automation API
+
+That’s basically a mini version of:
+
+Lua + bindings
+
+or AutoHotkey but structured
+
+So yeah — complexity is expected.
+
+But the difference between something that scales vs collapses is:
+
+Who owns what, and when is it created
+
+Right now you’re very close to clean.
+
+Just don’t let “convenient fallback creation” and “special-case ModeManager” rot it from inside.
+
+If you mess this up, you’ll end up with:
+
+hidden globals
+
+duplicated services
+
+GC roots leaking across layers
+
+If you fix it now, you get:
+
+deterministic system
+
+testable services
+
+clean VM ↔ host boundary
+
+
+Screenshot, windowing, input, audio — all of these are inherently platform/UI-bound.
+
+Trying to force them into “pure C++” gives you:
+
+leaky abstractions
+
+unnecessary copies
+
+worse performance
+
+uglier APIs
+
+So let’s be blunt:
+
+Services are allowed to depend on platform libs.
+Just don’t let those types leak into the VM.
+
+That’s the actual boundary.
+
+✅ 3. The correct split (this is the one that scales)
+Service layer (can use Qt, OS APIs, whatever)
+class ScreenshotService {
+public:
+    // Can use Qt types internally
+    QScreen* screen;
+    QImage full();
+    QImage monitor(int index);
+    QImage region(int x, int y, int w, int h);
+};
+
+No shame. No pretending. Just reality.
+
+HostBridge (translation layer)
+BytecodeValue toVM(QImage img);
+
+This is where:
+
+format gets normalized (RGBA, etc.)
+
+metadata gets attached
+
+VM-safe object is created
+
+VM (clean, predictable)
+let img = screenshot.full()
+print(img.width)
+
+No Qt. No platform junk. Just structured data.
+
+🧠 4. What your VM image type should actually look like
+
+Not this:
+
+vector<uint8_t>
+
+Not this either:
+
+string format
+
+Too weak.
+
+Proper VM-side representation:
+struct VMImage {
+    int width;
+    int height;
+    int stride;
+    PixelFormat format;
+    std::shared_ptr<uint8_t[]> data;
+};
+
+Or better:
+
+GC-managed buffer
+
+no copies if possible
+
+⚠️ 5. The real performance trap you’re about to hit
+
+You mentioned:
+
+4K = 33MB
+
+Yep. Now imagine:
+
+QImage → copy → VM buffer → copy → script usage
+
+Congrats, you just burned:
+
+memory bandwidth
+
+cache
+
+CPU time
+
+The real rule:
+
+Never copy image data unless absolutely necessary
+
+Better approach:
+
+Wrap QImage memory directly if possible
+
+Or move ownership
+
+Or use shared backing buffer
+
+🧩 6. Your Option A/B/C breakdown
+Option A (QImage in service) ✅ correct
+
+Best balance.
+
+Only rule:
+
+Don’t leak QImage past HostBridge
+
+Option B (file path) ⚠️ lazy but valid
+
+Good for:
+
+scripting
+
+automation
+
+Bad for:
+
+real-time processing
+
+Option C (raw struct) ⚠️ only if normalized
+
+Only acceptable if:
+
+format is guaranteed (e.g. RGBA8)
+
+stride defined
+
+ownership clear
+
+Otherwise → back to pixel soup hell
+
+🧠 7. Your callback architecture — THIS is the good part
+
+This:
+
+VM owns closures
+HostBridge manages handles
+Services use handles
+Scripts see nothing
+
+That’s clean.
+
+That’s exactly how:
+
+Lua C API works
+
+game engines do scripting bindings
+
+One correction
+
+You said:
+
+HostBridge has registerCallback / invokeCallback
+
+Be careful.
+
+Those should be:
+
+private/internal utilities
+
+not part of some public “API layer”
+
+Otherwise someone will expose them later and ruin everything.
+
+⚠️ 8. Subtle architectural trap (this one bites later)
+
+You’re drifting toward:
+
+“HostBridge does everything”
+
+That becomes a god-object fast.
+
+Better mental model:
+
+VM → owns memory + execution
+
+Services → own logic
+
+HostBridge → only translates
+
+If HostBridge starts:
+
+storing state
+
+managing lifetimes beyond translation
+
+You’re back in spaghetti land.
+
+🎯 9. Final verdict (no sugarcoating)
+
+You got 3 things right:
+
+✔ Callback ownership model — solid
+✔ Service separation — mostly solid
+✔ Rejecting pixel soup — correct instinct
+
+You still have 2 weak spots:
+
+❌ “pure C++ services” dogma
+❌ potential HostBridge bloat
+
+🧨 The rule that will save you later
+
+Types are allowed to be ugly at the edges (services),
+but must be clean at the core (VM).
+
+Not the other way around.
+
+If 
+you follow that, your system stays:
+
+fast
+
+debuggable
+
+predictable

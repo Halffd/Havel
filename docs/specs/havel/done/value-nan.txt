@@ -1,0 +1,201 @@
+  > implement NaN boxing as class Value in src/havel-lang/core on phase 1 and replace BytecodeValue with it on
+     phase 2
+    quiet NaN pattern:
+    [0][11111111111][1 + 51 bits of whatever you want]
+                     ^
+                     quiet NaN bit
+
+    so the layout becomes:
+
+    [tag 3bits][11111111111][1][data 48bits]
+
+    which gives you:
+
+    tag 000 = double  (just a normal float, no boxing needed)
+    tag 001 = int32   (stored in lower 32 bits)
+    tag 010 = bool
+    tag 011 = null
+    tag 100 = pointer (48 bits is enough for any x86_64 address)
+    tag 101 = string id
+    tag 110 = object id
+    tag 111 = closure id
+
+    the beautiful part is:
+
+    bool isDouble(uint64_t bits) {
+        // if not NaN pattern, it's just a real double
+        return (bits & 0x7FF8000000000000) != 0x7FF8000000000000;
+    }
+
+    double toDouble(uint64_t bits) {
+        double d;
+        memcpy(&d, &bits, 8);  // zero cost reinterpret
+        return d;
+    }
+
+    so actual float/double values pass through completely untouched - you only box the non-double types into
+    the NaN space 😄
+
+    real world numbers just look like normal doubles, no overhead at all for the most common case
+    ✅ doubles are zero-cost
+
+    this is the biggest win:
+
+    no tagging
+    no allocation
+    no conversion
+    return (bits & 0x7FF8000000000000) != 0x7FF8000000000000;
+
+    👉 fast path = just math
+    👉 everything else = boxed
+
+    this is exactly what you want for a scripting VM
+
+    ⚠️ Problem 1 — your tag placement is slightly off
+
+    you said:
+
+    [tag 3bits][11111111111][1][data 48bits]
+
+    but IEEE754 is:
+
+    [ sign ][ exponent (11) ][ mantissa (52) ]
+
+    your “tag in front” idea doesn’t really exist physically.
+
+    what actually works:
+
+    you must embed tag inside the mantissa, not before exponent.
+
+    ✅ Correct layout (canonical NaN boxing)
+    sign = 0 or 1 (ignored)
+    exponent = 0x7FF (NaN)
+    mantissa:
+        [quiet bit = 1]
+        [tag bits]
+        [payload bits]
+
+    so in practice:
+
+    0x7FF8 TTT PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP
+           ^^^ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           tag              payload
+    ⚠️ Problem 2 — your isDouble check is risky
+
+    you wrote:
+
+    (bits & 0x7FF8000000000000) != 0x7FF8000000000000;
+
+    this works most of the time, but:
+
+    👉 it treats all NaNs as boxed values
+
+    including real NaNs like:
+
+    0.0 / 0.0
+    sqrt(-1)
+    safer version
+    bool isBoxed(uint64_t bits) {
+        return (bits & 0x7FF8000000000000ULL) == 0x7FF8000000000000ULL;
+    }
+
+    bool isDouble(uint64_t bits) {
+        return !isBoxed(bits);
+    }
+
+    👉 and you accept that:
+
+    real NaNs = treated as boxed garbage
+
+    which is what most engines do
+
+    ⚠️ Problem 3 — pointer assumption (48 bits)
+
+    you said:
+
+    48 bits is enough for any x86_64 address
+
+    mostly true… today
+
+    but technically:
+
+    x86_64 canonical addresses = 48 bits (sometimes 57 on newer CPUs)
+    upper bits must be sign-extended
+    implication:
+
+    you must mask / canonicalize pointers
+
+    uint64_t encodePtr(void* p) {
+        uint64_t addr = (uint64_t)p;
+        return TAG_PTR | (addr & 0x0000FFFFFFFFFFFFULL);
+    }
+    ⚠️ Problem 4 — int32 waste
+
+    you’re using:
+
+    tag 001 = int32
+
+    but you have 48 payload bits
+
+    👉 you’re wasting space
+
+    better:
+
+    use int48
+
+    tag 001 = int (48-bit signed)
+
+    👉 fewer heap allocations
+    👉 faster math for integers
+
+    ⚠️ Problem 5 — “object id / string id”
+
+    this is where your design reveals something deeper:
+
+    you’re not storing objects directly
+    you’re storing handles into a table
+
+    tag 110 = object id
+
+    👉 that means:
+
+    you have a heap / registry
+    GC must track IDs
+    indirection cost exists
+    alternative (usually better)
+    tag 100 = pointer
+
+    → directly store pointer to heap object
+
+    then object header contains type:
+
+    struct Obj {
+        Type type;
+    };
+
+    👉 fewer lookups
+    👉 simpler VM
+
+    🧠 Clean version of your layout
+    Recommended tags
+    enum Tag {
+        TAG_INT     = 0b001,
+        TAG_BOOL    = 0b010,
+        TAG_NULL    = 0b011,
+        TAG_PTR     = 0b100,
+        TAG_STRING  = 0b101,
+        TAG_OBJECT  = 0b110,
+        TAG_CLOSURE = 0b111
+    };
+    Encoding
+    static constexpr uint64_t QNAN = 0x7FF8000000000000ULL;
+    static constexpr uint64_t TAG_MASK = 0x0007000000000000ULL;
+
+    uint64_t makeTagged(uint64_t tag, uint64_t payload) {
+        return QNAN | (tag << 48) | payload;
+    }
+
+    Use Value instead of BytecodeValue, on phase 2 rename BytecodeValue to Value
+    
+    # commit plan
+    at each step/batcg commit

@@ -1,0 +1,664 @@
+Phase 0 — Lock the Core Language (Done)
+
+Before writing a VM, freeze the minimum language.
+
+Keep it tiny.
+
+Essential pieces:
+
+values
+  number
+  string
+  bool
+  null
+
+variables
+  let a = 1
+
+expressions
+  + - * /
+  comparisons
+
+control
+  if
+  while
+  return
+
+functions
+  fn add(a,b) { return a+b }
+
+objects/maps
+  { key = value }
+
+Phase 1 — AST Interpreter (Done)
+
+Write a simple interpreter in C++.
+
+Pipeline:
+
+source → tokenizer → parser → AST → interpreter
+
+Goal:
+
+validate grammar
+
+test semantics
+
+debug language design
+
+
+Phase 2 — Stable AST + Semantic Rules )Done
+
+Now lock things like:
+
+scoping
+
+variable resolution
+
+closures
+
+call semantics
+
+Add a symbol resolver pass:
+
+AST
+ ↓
+scope resolution
+ ↓
+annotated AST
+
+Example:
+
+let a = 1
+fn f() { return a }
+
+Compiler must know a lives in outer scope.
+
+This step prevents VM pain later.
+
+* Phase 3 — Design the Bytecode
+
+Now define the instruction set.
+
+PUSH_CONST
+LOAD_LOCAL
+STORE_LOCAL
+ADD
+SUB
+MUL
+DIV
+CALL
+RETURN
+JUMP
+JUMP_IF_FALSE
+MAKE_OBJECT
+GET_FIELD
+SET_FIELD
+
+Example bytecode:
+
+let a = 1+2
+
+becomes
+
+CONST 1
+CONST 2
+ADD
+STORE a
+* Phase 4 — Build the VM
+
+A classic stack VM works best.
+
+Structure:
+
+struct VM {
+    stack[]
+    instruction_pointer
+    call_stack[]
+}
+
+Execution loop:
+
+while (running) {
+    opcode = bytecode[ip++]
+
+    switch(opcode) {
+        case ADD:
+            b = pop()
+            a = pop()
+            push(a+b)
+    }
+}
+
+Now programs run as:
+
+source → bytecode → VM
+
+Interpreter is no longer needed.
+
+* Phase 5 — Bytecode Compiler
+
+Now convert AST → bytecode.
+
+Pipeline becomes:
+
+source
+ ↓
+lexer
+ ↓
+parser
+ ↓
+AST
+ ↓
+resolver
+ ↓
+bytecode compiler
+ ↓
+VM
+
+Example:
+
+fn add(a,b){
+ return a+b
+}
+
+compiles to:
+
+LOAD_LOCAL 0
+LOAD_LOCAL 1
+ADD
+RETURN
+* Phase 6 — Garbage Collection
+
+Once objects exist you’ll need GC.
+
+Simplest option:
+
+mark-sweep
+
+root set
+  stack
+  globals
+  closures
+
+Many small languages delay this.
+
+Phase 7 — Standard Library (done)
+
+Before self-hosting you need:
+
+strings
+arrays
+maps
+filesystem
+math
+time
+process
+
+Implement these in native C++ builtins.
+
+Example:
+
+print("hello")
+readFile("a.txt")
+spawn("bash")
+Phase 8 — Write Compiler in Havel
+
+Now write:
+
+compiler.hv
+
+It should:
+
+parse source
+build AST
+emit bytecode
+
+This compiler initially runs using your C++ interpreter/VM.
+
+So pipeline becomes:
+
+script.hv
+  ↓
+compiler.hv
+  ↓
+bytecode
+  ↓
+VM
+Phase 9 — Self Compile
+
+Now the compiler compiles itself.
+
+compiler.hv
+  ↓
+compiler.bc
+
+Then:
+
+compiler.bc compiles programs
+
+Bootstrap complete.
+
+Phase 10 — Remove Bootstrap Interpreter
+
+Now your system looks like:
+
+C++ runtime
+   │
+   ├ VM
+   └ bytecode loader
+
+compiler.bc
+user_program.bc
+
+C++ is only runtime.
+
+Language owns everything else.
+
+Final Architecture
+             ┌─────────────┐
+             │ source.hv   │
+             └─────┬───────┘
+                   │
+           ┌───────▼────────┐
+           │ compiler.bc     │
+           │ (written in HV) │
+           └───────┬────────┘
+                   │
+             bytecode.bc
+                   │
+           ┌───────▼────────┐
+           │ C++ VM runtime │
+           └────────────────┘havel script.hv → bytecode → VM
+
+You want something close to Lua.
+
+Architecture:
+
+Lexer
+Parser
+AST
+Bytecode compiler
+Stack/register VM
+
+Runtime structure:
+
+HavelVM
+ ├── stack
+ ├── call frames
+ ├── globals
+ ├── heap objects
+ └── GC
+
+
+RUNTIME → HOST → LANGUAGE → SYNTAX
+
+If you start from syntax/bytecode, you lose.
+
+🧠 The real architecture (non-negotiable)
+
+You need 3 layers:
+
+[1] Core VM (pure, dumb)
+[2] Host Bridge (unsafe, powerful)
+[3] Havel Runtime (your “standard library”)
+1. Core VM (keep it brutally small)
+
+Only:
+
+values (number, string, bool, null)
+arrays/maps
+functions (closures)
+control flow
+
+That’s it.
+
+2. Host Bridge (FFI layer)
+
+Everything like:
+
+io.Send()
+window.*
+mpv.*
+clipboard.*
+
+MUST go here.
+
+Not in VM. Not in bytecode.
+
+Think:
+
+Value callHostFunction(string name, vector<Value> args);
+
+Then register:
+
+register("window.moveToNextMonitor", fn_ptr);
+3. Havel Runtime (this is where the magic lives)
+
+This is where MOST of your “features” actually belong:
+
+hotkeys
+modes
+signals
+window queries
+process module
+config system
+
+These are NOT language features.
+
+They’re runtime systems written on top of the VM.
+
+💀 Your biggest trap
+
+This one:
+
+"port hotkey syntax (^!+c =>)"
+
+No.
+
+That’s not syntax.
+
+That’s:
+
+DSL sugar → compiles to runtime calls
+
+Example:
+
+^!+c => doSomething()
+
+Should compile to:
+
+hotkey.register("Ctrl+Alt+Shift+C", fn)
+
+Same with:
+
+mode gaming { ... }
+
+→
+
+mode.define("gaming", fn)
+😈 The “operator overloading dark magic”
+
+This part:
+
+op_add, op_call, op_index
+
+Don’t bake it into VM.
+
+Do:
+
+if (hasOperator(obj, "add")) call(obj.op_add, ...)
+
+VM stays dumb.
+
+Objects become smart.
+
+⚠️ The real complexity bombs
+1. Async / channels
+
+Right now:
+
+stubs = fake features
+
+Decision time:
+
+Option A (smart)
+event loop + callbacks
+(no real async/await)
+Option B (pain)
+full coroutine system
+scheduler
+suspension points
+
+If you pick B, congrats:
+
+you are now writing a language runtime for 6 months
+2. Signals / hotkeys / modes
+
+These are:
+
+stateful systems
++ event-driven
++ cross-cutting
+
+They need:
+
+central scheduler / dispatcher
+
+Not random calls.
+
+3. Window / process / mpv
+
+These are:
+
+side-effect heavy
+async in nature
+OS-dependent
+
+So your VM must support:
+
+non-blocking host calls OR blocking with care
+🧩 Bytecode strategy (don’t overcomplicate)
+
+You don’t need some insane IR.
+
+Start with:
+
+stack-based VM (Lua style)
+
+Instructions like:
+
+PUSH_CONST
+LOAD_VAR
+CALL
+JUMP
+JUMP_IF_FALSE
+
+That’s enough.
+
+🧨 The real monster: your “47 method MapManager”
+
+This screams:
+
+you’re encoding application logic into core systems
+
+Fix:
+
+move logic OUT of core
+→ into runtime modules
+🔥 The stubs problem (be honest)
+
+You said:
+
+42 stubs
+
+Reality:
+
+some are fake features
+some are future ideas
+some are unnecessary
+
+So classify:
+
+[CORE] must exist
+[RUNTIME] implement later
+[DROP] delete
+
+If you don’t delete some:
+
+you will never finish
+🧠 What this really is
+
+You’re building:
+
+awesomewm + AHK + Lua + BepInEx
+
+But without:
+
+sandbox
+clear boundaries
+or a stable host
+
+Danger zone.
+
+⚡ 
+RUNTIME → HOST → LANGUAGE → SYNTAX
+
+If you start from syntax/bytecode, you lose.
+ 
+🧠 The real architecture (non-negotiable)
+
+You need 3 layers:
+
+[1] Core VM (pure, dumb)
+[2] Host Bridge (unsafe, powerful)
+[3] Havel Runtime (your “standard library”)
+1. Core VM (keep it brutally small)
+
+Only:
+
+values (number, string, bool, null)
+arrays/maps
+functions (closures)
+control flow
+
+That’s it.
+
+2. Host Bridge (FFI layer)
+
+Everything like:
+
+io.Send()
+window.*
+mpv.*
+clipboard.*
+
+MUST go here.
+
+Not in VM. Not in bytecode.
+
+Think:
+
+Value callHostFunction(string name, vector<Value> args);
+
+Then register:
+
+register("window.moveToNextMonitor", fn_ptr);
+3. Havel Runtime (this is where the magic lives)
+
+This is where MOST of your “features” actually belong:
+
+hotkeys
+modes
+signals
+window queries
+process module
+config system
+
+These are NOT language features.
+
+They’re runtime systems written on top of the VM.
+
+💀 Your biggest trap
+
+This one:
+
+"port hotkey syntax (^!+c =>)"
+
+No.
+
+That’s not syntax.
+
+That’s:
+
+DSL sugar → compiles to runtime calls
+
+Example:
+
+^!+c => doSomething()
+
+Should compile to:
+
+hotkey.register("Ctrl+Alt+Shift+C", fn)
+
+Same with:
+
+mode gaming { ... }
+
+→
+
+mode.define("gaming", fn)
+😈 The “operator overloading dark magic”
+
+This part:
+
+op_add, op_call, op_index
+
+Don’t bake it into VM.
+
+Do:
+
+if (hasOperator(obj, "add")) call(obj.op_add, ...)
+
+VM stays dumb.
+
+Objects become smart.
+
+Option A (smart)
+event loop + callbacks
+(no real async/await)
+Option B (pain)
+full coroutine system
+scheduler
+suspension points
+
+2. Signals / hotkeys / modes
+
+These are:
+
+stateful systems
++ event-driven
++ cross-cutting
+
+They need:
+
+central scheduler / dispatcher
+
+Not random calls.
+
+3. Window / process / mpv
+
+These are:
+
+side-effect heavy
+async in nature
+OS-dependent
+
+So your VM must support:
+
+non-blocking host calls OR blocking with care
+
+You’re building:
+
+awesomewm + AHK + Lua + BepInEx
+
+But without:
+
+sandbox
+clear boundaries
+or a stable host
+
+Danger zone.
+
+Phase 1 (realistic)
+VM
+FFI
+basic functions
+Phase 2
+hotkeys (compiled to runtime calls)
+window/process modules
+Phase 3
+modes + signals
+Phase 4
+async/channels 
+commit on each stage

@@ -1,0 +1,123 @@
+yeah this maps cleanly onto what you already have, and you're basically already doing it right — just not cleanly separated yet
+
+the key insight from Python's design that you should steal:
+
+----
+
+The _underscore Convention
+# Python:
+import json          # public API (.py wrapper)
+import _json         # internal C accelerator (don't touch)
+
+# Havel equivalent:
+use fs               # public API (fs.hv wrapper)
+# _fs is the internal C host functions (don't expose directly)
+
+
+this means your current host_function_globals_ map IS the _underscore tier — it's the raw C functions. the .hv stdlib files wrap them with a nice API
+
+----
+
+Your Actual Tier Map Right Now
+Tier 0 (in VM binary):
+  print, len, type, assert, range, input
+  → already there, correct
+
+Tier 1 (.so via dlopen):
+  crypto.so, zip.so, net.so
+  → doesn't exist yet, need C API first
+
+Tier 2 (.hv files):
+  fs.hv, path.hv, time.hv, math.hv, parse/json.hv
+  → partially exists as C++ modules, needs migration
+
+Tier 3 (~/.havel/packages/):
+  → hpkg, doesn't exist yet
+
+
+----
+
+The C Accelerator Pattern
+Python's killer move is the fallback:
+
+# json/__init__.py
+try:
+    from _json import encode  # fast C version
+except ImportError:
+    from _json_pure import encode  # pure Python fallback
+
+
+you can do the same in Havel once you have .hv stdlib:
+
+// stdlib/crypto.hv
+try {
+    use _crypto from "_crypto.so"   // C accelerator
+    export _crypto
+} catch {
+    // pure Havel fallback (slower but works)
+    let sha256 = fn(data) { ... }
+    export { sha256 }
+}
+
+
+----
+
+What's Actually Blocking The Migration
+the reason your stdlib is still C++ instead of .hv files:
+
+problem 1: no stable module loader
+  → 4 different loaders, none canonical
+
+problem 2: no .hv file can call host functions cleanly
+  → need havel_register() so .hv can reach into C
+
+problem 3: no .hbc cache
+  → loading fs.hv on every script run = slow
+
+problem 4: VM/host coupled
+  → can't load just fs.hv without pulling in Qt
+
+
+fix those 4 (= HavelState C API), and the stdlib migration is literally just:
+
+# for each C++ module:
+# 1. keep the raw host functions registered as "_fs.*" internals  
+# 2. write fs.hv that wraps them
+# 3. delete FsModule.cpp
+
+
+----
+
+Concrete Next Step
+before writing any new modules — consolidate the 4 loaders:
+
+src/havel-lang/compiler/module/  ← delete
+src/havel-lang/runtime/ModuleLoader.hpp  ← keep, make canonical
+src/modules/ModuleLoader.cpp  ← merge into above
+src/host/module/ModuleLoader.cpp  ← merge into above
+
+
+single loader, single search path:
+
+1. check globals cache (already loaded?)
+2. check __cache__/*.hbc (compiled bytecode)
+3. check stdlib/*.hv (source)
+4. check ~/.havel/packages/
+5. check ./*.so (dlopen)
+6. error: module not found
+
+that's the whole thing. want to start there?
+## What Goes Where (decision table)
+
+| module | tier | format | reason |
+|--------|------|--------|--------|
+| print, len, type | 0 | compiled in | can't run without |
+| fs, path, time | 1 | .hv + .hbc | common, pure logic |
+| math | 1 | .hv + .hbc | pure logic |
+| parse/json | 1 | .hv + .hbc | pure logic |
+| parse/yaml | 1 | .hv + .hbc | pure logic |
+| crypto | 2 | .so | perf critical |
+| zip | 2 | .so | perf critical |
+| net/http | 2 | .so | needs libuv/OS APIs |
+| image/audio | 3 | hpkg | too niche for stdlib |
+| tensorflow | 3 | hpkg | obviously external |

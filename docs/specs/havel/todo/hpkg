@@ -1,0 +1,26 @@
+What's missing (deferred):
+
+Remote registry (GitHub? npm-like API?) — publish just validates, doesn't upload
+
+Version resolution — dependencies are stored but not resolved/installed recursively
+
+install from git URL — only accepts local path or .hv file
+
+Semantic versioning — manifest uses "*" for deps, no parsing
+
+Lockfile — no havel.lock
+
+Uninstall with dependency checking
+
+Updating packages
+
+The architecture decision: hpkg is completely independent of the VM/module loader. It just copies files. The module loader is responsible for finding packages in ~/.havel/packages/. That's the right separation.
+
+Bugs:
+
+cmd_install line 234 copies source/name.hv to dest_dir/name.hv, but the manifest expects pkg_name/pkg_name.hv (nested). The directory install copies the whole source tree, but the single-file install creates a flat structure. Inconsistent.
+
+Missing from CMake: hpkg isn't built in Debug by default? It's in if(ENABLE_HAVEL_LANG) but no add_subdirectory or explicit enabling. Should be fine.
+
+
+Next: Wire module loader to search ~/.havel/packages/ when resolving bare module names. Right now use mypkg won't find anything.

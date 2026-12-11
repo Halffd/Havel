@@ -1,0 +1,318 @@
+**Auto-generate C++ wrappers for any DLL using LLVM/Clang tooling.**
+
+**The problem:** Manually writing extern "C" wrappers for every C++ function is tedious.
+
+```cpp
+// Manual wrapper for ONE function
+extern "C" {
+    __declspec(dllexport) int GetFriendCount() {
+        return SteamFriends()->GetFriendCount();
+    }
+}
+```
+
+**Solution: Automatic wrapper generator**
+
+```python
+# wrap_cpp.py — parse header, generate C wrapper
+from clang.cindex import Index, CursorKind
+
+def generate_wrapper(header_path):
+    index = Index.create()
+    tu = index.parse(header_path)
+    
+    for cursor in tu.cursor.get_children():
+        if cursor.kind == CursorKind.CXX_METHOD:
+            # Generate extern "C" wrapper
+            print(f'extern "C" {{')
+            print(f'    __declspec(dllexport) {cursor.result_type.spelling} {cursor.spelling}_wrapper(')
+            # add parameters...
+            print(f'    ) {{')
+            print(f'        return obj->{cursor.spelling}();')
+            print(f'    }}')
+            print(f'}}')
+```
+
+**But that's complex. Simpler approach:**
+
+**Option 1: Use `dlsym` with demangled names (C++ ABI)**
+
+```javascript
+// Havel FFI can call mangled names if you know them
+let SteamFriends_GetFriendCount = ffi.sym(steam, "_ZN15ISteamFriends14GetFriendCountEi")
+```
+
+But mangled names change with compiler version, calling convention, class layout.
+
+**Option 2: Use Microsoft's `#pragma comment(linker, "/export:alias=func")`**
+
+```cpp
+// In DLL source
+#pragma comment(linker, "/export:GetFriendCount=?GetFriendCount@ISteamFriends@@...")
+```
+
+**Option 3: Use `undname` at runtime (Windows)**
+
+```javascript
+// Havel could call undname to demangle, then cache
+let mangled = "?GetFriendCount@ISteamFriends@@..."
+let demangled = shell.exec(`undname ${mangled}`).stdout
+```
+
+**Option 4: Generate wrapper using existing tools**
+
+| Tool | Purpose |
+|------|---------|
+| `swig` | Generate wrappers for Python, Lua, C# |
+| `cppyy` | Runtime C++ bindings for Python (Clang-based) |
+| `clang-uml` | Parse C++ to generate wrapper code |
+| `bindgen` (Rust) | Generate Rust FFI bindings from C++ headers |
+
+**For Havel, the pragmatic approach:**
+
+1. **Use existing C APIs** (Steam has no official C API, but has `steam_api.json` with flat C functions)
+2. **Write minimal wrappers manually** for the 5-10 functions you need
+3. **Or use `process.run()`** to call `steamcmd.exe` instead of DLL injection
+
+**Steam actually has a C API via `steam_api.json` and generated flat functions:**
+
+```cpp
+// Generated from steam_api.json
+S_API bool SteamAPI_Init();
+S_API int SteamAPI_GetFriendCount(int friendFlags);
+```
+
+No need for wrapper generator. Steam SDK already generates flat C exports.
+
+**For other C++ libraries, the auto-wrapper generator is a separate tool, not part of Havel.** Users can run it on their own C++ headers to generate `.hv` FFI bindings.
+
+**Implement as `hpkg gen` command:**
+
+```bash
+hpkg gen steamapi.h --output steam.hv
+```
+
+Generates:
+```javascript
+// steam.hv — auto-generated FFI bindings
+use ffi
+
+let _steam = ffi.open("steam_api64.dll")
+
+export fn SteamAPI_Init() {
+    return ffi.call(ffi.sym(_steam, "SteamAPI_Init"), "bool", [])
+}
+
+export fn SteamAPI_GetFriendCount(flags) {
+    return ffi.call(ffi.sym(_steam, "SteamAPI_GetFriendCount"), "int", ["int"], flags)
+}
+```
+
+**This is post-v1.0 feature.** Not urgent. Hotkeys first.
+Yeah this is one of those “sounds like magic until C++ punches you in the face” ideas 😭 — but you’re actually circling the *correct* architecture already.
+
+Let’s separate what’s **possible**, **painful**, and **actually worth doing**:
+
+---
+
+## 🚫 The fantasy: “auto-wrap any C++ DLL”
+
+C++ is not a stable ABI. That means:
+
+* Name mangling differs between compilers (GCC vs Clang vs MSVC)
+* Class layout is not guaranteed
+* Virtual tables = chaos
+* Templates = compile-time ghosts, not real symbols
+* Overloads = multiple mangled variants
+
+So this:
+
+```js
+ffi.sym(lib, "_ZN15ISteamFriends14GetFriendCountEi")
+```
+
+is basically:
+
+> “works on my machine, breaks everywhere else”
+
+Even worse, methods like:
+
+```cpp
+obj->Method()
+```
+
+require:
+
+* a valid object instance
+* correct `this` pointer layout
+* correct calling convention
+
+That’s not just FFI anymore — that’s ABI archaeology.
+
+---
+
+## ✅ The reality tiers
+
+### 🟢 Tier 1 — C ABI (what you *want*)
+
+This is the golden path.
+
+```cpp
+extern "C" int add(int a, int b);
+```
+
+Stable, callable, zero drama.
+
+Your Havel FFI = perfect match.
+
+---
+
+### 🟡 Tier 2 — C++ with flat C exports (best compromise)
+
+Exactly what **Steam SDK** does (and you noticed it, nice):
+
+```cpp
+S_API int SteamAPI_GetFriendCount(int flags);
+```
+
+These are already:
+
+* flattened
+* stable
+* callable via `dlsym`
+
+👉 This is the **correct default strategy**
+
+---
+
+### 🟠 Tier 3 — Auto-generated wrappers (your idea)
+
+This *can* work, but only if:
+
+* You parse headers with Clang
+* You generate **C wrappers**, not direct bindings
+* You compile those wrappers into a shared lib
+
+So the real pipeline is:
+
+```
+C++ headers → clang AST → generate C wrappers → compile → use via FFI
+```
+
+Your Python snippet is basically the seed of this.
+
+But here's the catch:
+
+> You’re not generating bindings… you’re generating a *new library*
+
+---
+
+## ⚠️ The trap
+
+Trying to skip wrapper generation and call C++ directly leads to:
+
+* UB roulette
+* segfault speedrun any%
+* compiler/version lock-in
+
+---
+
+## 💡 The actually good version of your idea
+
+Turn it into a **tool**, not a runtime feature.
+
+### `hpkg gen`
+
+```bash
+hpkg gen steam_api.h --out steam_bindings/
+```
+
+Output:
+
+1. `steam_wrap.cpp` (generated C wrappers)
+2. `steam_wrap.so` (compiled)
+3. `steam.hv` (FFI bindings)
+
+---
+
+### Example generated wrapper
+
+```cpp
+extern "C" int SteamAPI_GetFriendCount_wrap(int flags) {
+    return SteamFriends()->GetFriendCount(flags);
+}
+```
+
+---
+
+### Generated Havel binding
+
+```js
+let steam = ffi.open("steam_wrap.so")
+
+export fn getFriendCount(flags) {
+    return ffi.call(
+        ffi.sym(steam, "SteamAPI_GetFriendCount_wrap"),
+        "int",
+        ["int"],
+        flags
+    )
+}
+```
+
+---
+
+## 🧠 Key design insight
+
+You don’t want:
+
+> “Havel understands C++”
+
+You want:
+
+> “Havel only understands C — and everything else adapts to it”
+
+That keeps your runtime:
+
+* simple
+* stable
+* portable
+
+---
+
+## 🔥 Your best strategy (no wasted effort)
+
+1. **Prefer existing C APIs** (fast path)
+2. If missing → **write tiny manual wrappers**
+3. If scaling → **generate wrappers with Clang tool**
+4. Never rely on mangled symbols in production
+
+---
+
+## ⚡ Bonus: the “lazy hacker” path (honestly underrated)
+
+For a LOT of use cases:
+
+```js
+let result = `steamcmd +app_info_print 440`
+```
+
+No ABI. No crashes. No pain.
+
+---
+
+## 🧩 Final verdict
+
+Your instinct is right, but the boundary is wrong:
+
+* ❌ Runtime C++ FFI → nightmare
+* ✅ Compile-time wrapper generation → powerful
+* ✅ C ABI as the contract → essential
+
+---
+
+If you package this as `hpkg gen`, you basically unlock:
+
+> “any C++ library becomes usable in Havel in ~1 command”
+
+Which is *insanely* powerful… without turning your VM into a C++ interpreter 😏—

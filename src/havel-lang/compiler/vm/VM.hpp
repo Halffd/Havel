@@ -717,6 +717,10 @@ public:
     uint32_t timer_id = 0;
     bool is_timeout = false;
     bool has_callback_id = false;
+    // The interval's in-flight flag. Cleared once this callback's body
+    // has finished, so the interval can schedule its next fire. A null
+    // flag (timeouts, callback-id producers) means "nothing to clear".
+    std::shared_ptr<std::atomic<bool>> in_flight;
   };
   std::vector<PendingTimerCallback> pending_timer_callbacks_;
   std::mutex pending_timer_mutex_;

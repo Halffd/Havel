@@ -1,0 +1,79 @@
+1. OBJECT_GET wraps functions in a bound object — wrong for globals:
+
+// this is doing too much:
+if (it->second.isHostFuncId()) {
+    auto boundObj = heap_.allocateObject();  // ← allocates every access!
+    (*bObj)["fn"] = it->second;
+    (*bObj)["self"] = object;               // ← self = _G, makes no sense
+    pushStack(Value::makeObjectId(boundObj.id));
+}
+
+// _G.print should just return the function directly
+// globals are not methods, they have no "self"
+// just:
+pushStack(it->second);  // done
+
+2. Mismatched indentation in the diff — signals rushed edits:
+
+// some blocks use tabs, some use spaces
+// OBJECT_GET_RAW moved from spaces to tabs
+// this is cosmetic but suggests the agent was patching around existing code
+// rather than doing clean rewrites
+
+3. globals_stack_ is still there:
+
+// VM.hpp still has:
+std::vector<std::unordered_map<std::string, Value>> globals_stack_;
+// this was the "overengineered" thing from earlier
+// but now runInContext actually uses it... so maybe intentional?
+// worth deciding: is runInContext a feature you want?
+
+4. ARRAY_SET on _G writes to the heap object AND globals — but OBJECT_SET only writes to globals:
+
+// ARRAY_SET (_G["x"] = 42):
+(*object)[*key] = value;  // writes heap object
+globals[*key] = value;    // writes globals map  ← both
+
+// OBJECT_SET (_G.x = 42):
+obj->set(*keyStr, value);  // writes heap object
+globals[*keyStr] = value;  // writes globals map  ← both
+// ok these match, fine
+
+5. The numeric index path on _G is weird:
+
+// this handles _G[0], _G[1] etc as "get nth global name"
+// did you actually want this? it's undocumented behavior
+// and rebuilds the allKeys vector on EVERY access (O(n) per lookup)
+if (key_value.isInt()) {
+    std::vector<std::string> allKeys;  // ← rebuilt every time
+    // ...
+}
+
+----
+
+The Real Question
+does _G.print need to be callable? right now it gets wrapped in a bound object which breaks it:
+
+_G.print("hello")   // breaks — tries to call {fn: print, self: _G}
+print("hello")      // works
+
+if you remove the bound-object wrapping and just return the raw function value, both should work. the bound-object pattern is for method calls on regular objects (obj.method() needs self = obj), but globals don't have a self
+
+----
+
+Quick Fix
+// in OBJECT_GET, replace the _G function-wrapping block with:
+if (object.asObjectId() == globals_mirror_object_id_) {
+    auto key = keyFromValue(key_value, &heap_, current_chunk);
+    if (!key) { pushStack(Value::makeNull()); break; }
+    
+    auto it = globals.find(*key);
+    if (it != globals.end()) { pushStack(it->second); break; }
+    
+    auto hostIt = host_function_globals_.find(*key);
+    if (hostIt != host_function_globals_.end()) { pushStack(hostIt->second); break; }
+    
+    pushStack(Value::makeNull());
+    break;
+}
+// no bound objects, no special function handling, just return the value

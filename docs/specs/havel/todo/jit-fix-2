@@ -1,0 +1,55 @@
+
+INT tag in the diff:
+
+// WRONG - uses (1ULL << 48) which is just the tag bits raw
+uint64_t tagBits = (0x7FF8000000000000ULL | (1ULL << 48));
+
+correct based on your Value.hpp:
+
+// INT48 tag = 0x1, lives at bits 48-50
+// so: QNAN | (0x1 << 48) | (payload & PAYLOAD_MASK)
+// which is exactly makeTaggedRaw(INT48, payload)
+
+static constexpr uint64_t INT_TAG_BITS = 
+    0x7FF8000000000000ULL | (0x1ULL << 48);
+// = 0x7FF9000000000000ULL
+
+auto boxInt = [&](llvm::Value* raw) {
+    // mask to 48 bits first, THEN OR the tag
+    llvm::Value* masked = builder.CreateAnd(raw, 
+        ConstantInt::get(i64, 0x0000FFFFFFFFFFFFULL));
+    return builder.CreateOr(masked,
+        ConstantInt::get(i64, 0x7FF9000000000000ULL));
+};
+
+auto unboxInt = [&](llvm::Value* boxed) {
+    // mask payload
+    llvm::Value* payload = builder.CreateAnd(boxed,
+        ConstantInt::get(i64, 0x0000FFFFFFFFFFFFULL));
+    // sign extend from bit 47
+    // shl by 16 then ashr by 16 does the trick
+    llvm::Value* shl = builder.CreateShl(payload, 
+        ConstantInt::get(i64, 16));
+    return builder.CreateAShr(shl,
+        ConstantInt::get(i64, 16));
+};
+
+extended types like arrays/closures also need fixing:
+
+// ARRAY_ID: QNAN | (EXTENDED << 48) | (ARRAY_ID << 44) | id
+// = 0x7FF8000000000000 | (7 << 48) | (1 << 44) | id
+// = 0x7FFF100000000000 | id
+
+static constexpr uint64_t ARRAY_TAG_BITS = 
+    0x7FF8000000000000ULL | (0x7ULL << 48) | (0x1ULL << 44);
+// = 0x7FFF100000000000ULL
+
+so inside the JIT, to check if a value is int:
+
+// check tag bits 48-50 == 0x1
+llvm::Value* tag = builder.CreateAnd(val, 
+    ConstantInt::get(i64, 0x0007000000000000ULL));
+llvm::Value* isInt = builder.CreateICmpEQ(tag,
+    ConstantInt::get(i64, 0x0001000000000000ULL));
+
+the key insight is your extended tag payload is only 44 bits not 48, because bits 44-47 are eaten by the extended tag — so the extended payload mask is 0x00000FFFFFFFFFFFULL not 0x0000FFFFFFFFFFFFULL

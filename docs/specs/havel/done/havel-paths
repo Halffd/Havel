@@ -1,0 +1,7 @@
+path a: fix self hosted pipeline that the agent is stuck on reverting it and finish it and test on my scripts 
+path b: fix self hosted pipeline and make it work on all tests 
+path c: fix scheduler bug and bytecode chunk boke preventing goroutines
+path d: add modes syntax to self hosted and make it work
+path e: test if multiple hotkeys inside when blocks work
+path f: test if intervals and class still will work
+path g: re-enable llvm+jit and test it with self hosted

@@ -1,0 +1,2 @@
+fn alpha(x) { x * 2.0 }
+fn beta(x) { x + 1.0 }

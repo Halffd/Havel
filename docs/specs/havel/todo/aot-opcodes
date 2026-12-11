@@ -1,0 +1,104 @@
+LLVM AOT for Havel. Focus on **more opcodes** and **fast startup**.
+
+## More Opcodes (What's Missing)
+
+Your bytecode VM has ~60 opcodes. For AOT, you need LLVM IR equivalents:
+
+| Category | Bytecode Opcodes | LLVM IR | Priority |
+|----------|-----------------|---------|----------|
+| **Control flow** | JUMP, JUMP_IF_FALSE, JUMP_IF_TRUE | `br`, `switch` | High |
+| **Calls** | CALL, CALL_HOST, TAIL_CALL | `call`, `tail call` | High |
+| **Returns** | RETURN | `ret` | High |
+| **Arithmetic** | ADD, SUB, MUL, DIV, MOD, POW | `add`, `sub`, `mul`, `sdiv`, `srem`, `call @pow` | High |
+| **Comparisons** | EQ, NEQ, LT, LTE, GT, GTE | `icmp`, `fcmp` | High |
+| **Logical** | AND, OR, NOT | `and`, `or`, `xor` (for bools) | High |
+| **Load/Store** | LOAD_VAR, STORE_VAR, LOAD_GLOBAL, STORE_GLOBAL | `load`, `store`, global variables | High |
+| **Constants** | LOAD_CONST | Immediate values or constant pool | High |
+| **Arrays** | ARRAY_NEW, ARRAY_GET, ARRAY_SET, ARRAY_PUSH, ARRAY_LEN | Call runtime functions | Medium |
+| **Objects** | OBJECT_NEW, OBJECT_GET, OBJECT_SET | Call runtime functions | Medium |
+| **Closures** | CLOSURE_NEW, LOAD_UPVALUE, STORE_UPVALUE | LLVM trampolines or runtime calls | Medium |
+| **Iterators** | ITER_NEW, ITER_NEXT | Call runtime | Low |
+| **Exceptions** | TRY_ENTER, TRY_EXIT, THROW | `landingpad`, `invoke` | Low (complex) |
+
+## Fast Startup: What Kills Startup Time
+
+**The Problem:** LLVM optimization passes (O2/O3) are slow. Running them on every script = dead.
+
+**Solutions:**
+
+### 1. Compile to native code offline (not at runtime)
+```bash
+# Pre-compile stdlib to .o files
+havel compile stdlib/*.hv --output libhavel_stdlib.a
+
+# Link with your app
+gcc main.c libhavel_stdlib.a -o myapp
+```
+
+Startup: instant. No LLVM passes at runtime.
+
+### 2. Cache compiled functions
+```cpp
+// First call compiles
+auto fn = compile_to_native(source);
+cache[source_hash] = fn;
+
+// Second call uses cached pointer
+fn();  // no LLVM overhead
+```
+
+### 3. Tiered compilation (like V8)
+- **Tier 0:** Bytecode interpreter (starts fast)
+- **Tier 1:** Baseline JIT (quick & dirty, no opts)
+- **Tier 2:** Optimizing JIT (expensive, runs in background)
+
+### 4. Lazy compilation
+Don't compile everything upfront. Compile functions on first call. Keep bytecode for the rest.
+
+### 5. Use MCJIT or OrcV2 with pre-compiled libraries
+```cpp
+// Pre-compile hot functions to .obj
+// Load them at runtime
+auto obj = load_object_file("hot_functions.obj");
+auto fn = jit->lookup("hot_function");
+```
+
+## Minimal Viable AOT Plan
+
+**Phase 1: Baseline (fast startup)**
+- Compile to C instead of LLVM IR
+- `gcc -O2` runs once (offline), not per script
+- Startup: instant
+
+**Phase 2: LLVM IR generation (more opcodes)**
+- Implement the High priority opcodes first
+- Skip exceptions, closures, iterators initially
+- Use runtime calls for complex ops (array/object)
+
+**Phase 3: Caching**
+- Store compiled functions in `.hbc` (Havel Bytecode Cache)
+- Load + mmap instead of recompiling
+
+**Phase 4: Incremental compilation (Tiered)**
+- Start with bytecode interpreter
+- Background thread compiles hot functions
+- Swap to native when ready
+
+## The Real Answer for Fast Startup
+
+**Don't JIT at all for scripts.** Use AOT compilation at install time:
+
+```bash
+# User installs a package
+hpkg install myapp
+# Pre-compiles all .hv to native .so
+hpkg build --release myapp
+# Binary starts instantly
+./myapp
+```
+
+For REPL: compile to bytecode (fast), not native. REPL is interactive, not performance-critical.
+
+For long-running servers: JIT hot functions in background.
+
+**What's your use case?** Scripts (run once) or long-running processes?

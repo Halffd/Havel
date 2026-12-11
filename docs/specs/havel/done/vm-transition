@@ -1,0 +1,435 @@
+Good. This dump tells a very specific story—and it’s not a GC problem.
+
+Your GC is fine. Your VM is fine. Your architecture split is what’s biting you.
+
+---
+
+## ❌ The actual failures
+
+```
+[FAIL] host-root-lifetime: Unresolved identifier: store_closure
+[FAIL] external-callback-invocation: Unresolved identifier: register_cb
+```
+
+This is **not runtime failure**.
+This is **compile-time name resolution failure**.
+
+Translation:
+👉 Your VM never even *sees* those functions.
+
+---
+
+## 🔍 What’s really broken
+
+Your system currently has **two worlds that don’t meet**:
+
+### 1. Compiler / Resolver world
+
+* Knows:
+
+  * locals
+  * globals (declared)
+  * stdlib (maybe)
+
+* Does NOT know:
+
+  * `store_closure`
+  * `register_cb`
+
+---
+
+### 2. VM / HostBridge world
+
+* Has:
+
+  * `system.gc`
+  * `system.gcStats`
+  * probably callbacks + GC roots
+
+* But those are injected **at runtime**, not at compile-time
+
+---
+
+### 💥 Result
+
+Resolver goes:
+
+> "store_closure? never heard of it bro"
+
+And kills compilation before VM even runs.
+
+---
+
+## ⚠️ Core design flaw
+
+You treated host functions like:
+
+> "eh just expose them in VM globals"
+
+But your language is **lexically resolved ahead of time**.
+
+So anything not declared = 💀
+
+---
+
+## 🧠 You have 3 real options
+
+### OPTION A — Inject host symbols into resolver (correct fix)
+
+Teach your compiler about host functions:
+
+```cpp
+resolver.declareGlobal("store_closure");
+resolver.declareGlobal("register_cb");
+```
+
+Or better:
+
+```cpp
+for (auto& fn : hostBridge.listFunctions()) {
+    resolver.declareGlobal(fn.name);
+}
+```
+
+This keeps:
+
+* static resolution ✅
+* nice errors ✅
+* no dynamic lookup hacks ✅
+
+---
+
+### OPTION B — Fallback dynamic global lookup (lazy fix)
+
+Let unresolved identifiers fall through:
+
+```cpp
+if (!resolved) {
+    emit LOAD_GLOBAL "store_closure"
+}
+```
+
+VM then resolves at runtime.
+
+Pros:
+
+* quick fix
+
+Cons:
+
+* destroys compile-time guarantees
+* typo bugs become runtime bugs
+* slower
+
+---
+
+### OPTION C — Namespaced host API (cleanest long-term)
+
+You already *half did this*:
+
+```
+system.gc()
+system.gcStats()
+```
+
+So extend it:
+
+```
+system.storeClosure(...)
+system.registerCallback(...)
+```
+
+Now resolver only needs:
+
+```cpp
+declareGlobal("system");
+```
+
+Everything else becomes runtime property lookup:
+
+```
+LOAD_GLOBAL "system"
+OBJECT_GET "storeClosure"
+CALL
+```
+
+This is:
+
+* clean
+* scalable
+* avoids global namespace pollution
+
+---
+
+## 🧠 My blunt recommendation
+
+Don’t pollute global scope.
+
+Go with:
+
+> **C — namespaced host API**
+
+Then your failing tests become:
+
+```js
+system.storeClosure(...)
+system.registerCallback(...)
+```
+
+And your resolver problem disappears completely.
+
+---
+
+## ⚠️ Subtle GC insight (important for your earlier questions)
+
+These failing tests are exactly about:
+
+* closure lifetime
+* external roots
+* callback persistence
+
+So once fixed, verify:
+
+* closures survive GC when pinned
+* closures die when unpinned
+* no accidental retention via globals
+
+Right now you're not even reaching that stage.
+
+---
+
+## 🔧 Minimal patch to unblock you (fastest path)
+
+If you just want green tests:
+
+```cpp
+resolver.declareGlobal("store_closure");
+resolver.declareGlobal("register_cb");
+```
+
+Done.
+
+But that’s duct tape.
+
+---
+
+## 🧠 Bigger architectural truth
+
+You now have:
+
+* a real compiler
+* a real VM
+* a real GC
+
+So you **cannot pretend globals are dynamic anymore**.
+
+Everything must exist at compile-time or be explicitly dynamic.
+
+---
+
+## Final take
+
+Your system is actually in a strong place:
+
+* closures ✔
+* upvalues ✔
+* GC ✔
+* bytecode ✔
+
+The failure is just:
+
+> “compiler doesn’t know about host functions”
+
+That’s a 20-line fix—but also a design fork.
+
+Choose wisely now or you’ll hate yourself in 3 months—
+
+
+**THE ROAD AHEAD**
+
+You've got a **complete bytecode VM** with:
+- Objects, arrays, sets
+- Closures with upvalues
+- Garbage collection
+- Host bridge with object model
+- Callback rooting
+
+Now it's time to make it **do something real**.
+
+---
+
+## THE IMMEDIATE NEXT STEPS
+
+### 1. Callback Execution (Critical)
+**Status:** Callbacks are rooted but not invoked
+
+```cpp
+// In HostBridge.cpp
+void triggerHotkey(const std::string& key) {
+    auto root_id = hotkey_map[key];
+    auto callback = vm.externalRootValue(root_id);
+    vm.call(callback, {});  // <-- IMPLEMENT THIS
+}
+```
+
+**Tasks:**
+- Connect EventListener hotkey detection to `triggerHotkey()`
+- Implement `VM::call()` for external callbacks
+- Handle arguments (hotkey modifiers, etc.)
+- Error handling (what if callback throws?)
+
+**Time:** 1-2 days
+
+---
+
+### 2. Real Window Control
+**Current:** `window.moveToNextMonitor()` is a stub that just logs
+
+**Tasks:**
+- Implement `WindowHostObject` methods that call your C++ WindowManager
+- `window.getActive()` → returns window object with id, title, etc.
+- `window.moveToMonitor(id, monitorIndex)`
+- `window.close(id)`
+- `window.resize(id, width, height)`
+- `window.on("focus", callback)` — event subscription
+
+**Time:** 2-3 days
+
+---
+
+### 3. Real Input/Output
+**Current:** `io.Send()` is a stub
+
+**Tasks:**
+- Connect to your existing `IO::Send()` implementation
+- `io.sendKey(key, press)` — individual key events
+- `io.mouseMove(x, y)`
+- `io.mouseClick(button)`
+- `io.getMousePosition()`
+
+**Time:** 1-2 days
+
+---
+
+### 4. Mode System Integration
+**Current:** `mode.define()` stores callback but doesn't activate
+
+**Tasks:**
+- Connect to `ModeManager`
+- `mode.define("gaming", condition, enter_fn, exit_fn)`
+- Mode switching triggers callbacks
+- Condition evaluation in Havel
+
+**Time:** 2-3 days
+
+---
+
+### 5. Process Module
+**Current:** `process.find()` is a stub
+
+**Tasks:**
+- Implement process enumeration
+- `process.list()` → array of PIDs
+- `process.name(pid)` → process name
+- `process.find(name)` → array of matching PIDs
+- `process.kill(pid)` — with caution
+
+**Time:** 1-2 days
+
+---
+
+## THE MEDIUM-TERM GOALS
+
+### 6. Script Loading
+**Tasks:**
+- `use "module.hv"` — load other Havel files
+- Module cache
+- `export` keyword
+
+**Time:** 2-3 days
+
+---
+
+### 7. Error Handling
+**Current:** Errors just throw and crash
+
+**Tasks:**
+- Line numbers in errors
+- Stack traces
+- `try/catch` syntax
+- Custom error types
+
+**Time:** 2-3 days
+
+---
+
+### 8. REPL Integration
+**Current:** REPL still uses old interpreter
+
+**Tasks:**
+- Replace old interpreter with bytecode VM
+- `havel --repl` launches bytecode REPL
+- Command history
+- Auto-completion
+
+**Time:** 1-2 days
+
+---
+
+### 9. Configuration System
+**Tasks:**
+- `config.get("key")` — read from config file
+- `config.set("key", value)` — write
+- Nested keys: `config.gaming.classes`
+
+**Time:** 1 day
+
+---
+
+### 10. Documentation
+**Tasks:**
+- Language reference
+- API documentation
+- Examples
+- Tutorial
+
+**Time:** 3-5 days
+
+---
+
+## THE LONG-TERM VISION
+
+### 11. Self-Hosting
+- Write bytecode compiler in Havel
+- Compile Havel with Havel
+- Remove C++ dependency except VM
+
+### 12. JIT Compilation
+- LLVM backend
+- Native code generation
+- 10-100x speedup
+
+### 13. Language Server
+- IDE integration
+- Autocomplete
+- Go-to-definition
+
+---
+
+## MY RECOMMENDATION
+
+**Focus on the bridge first:**
+
+1. **Callback Execution** — make hotkeys work
+2. **Window Control** — make windows move
+3. **IO** — make keyboard/mouse work
+
+Then you have a **functional automation system** that can actually control your desktop.
+
+After that, polish with:
+- Error handling
+- Script loading
+- REPL
+
+---
+  

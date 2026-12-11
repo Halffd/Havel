@@ -1,0 +1,481 @@
+Support threads spawning
+# Define a worker thread
+let worker = thread {
+  for i in 1..10 {
+    if this.message {
+      print(this.message + " from worker")
+    }
+    send("Iteration " + i)
+    sleep(1000)
+  }
+  print("Worker finished")
+}
+
+# Control it properly
+F1 => {
+  if worker.running {
+    worker.pause()
+  } else {
+    worker.resume()
+    worker.send("Resumed main thread!")
+  }
+}
+Esc => worker.stop()
+
+F2 => {
+  # This runs in parallel, not as a nested "thread"
+  gui.msgBox("I still work!")
+}
+
+thread {
+  loop {
+    if io.getKey("F9") {
+      app.exit()
+      break
+    }
+    if io.getKey("F10") {
+      this.stop()
+      break
+    }
+    if time.hour in 8..18 {
+      print("Working hours")
+      run("code ~/Projects")
+      browser.open("https://stackoverflow.com")
+      browser.open("https://github.com")
+    }
+    if time.hour in 21..24 {
+      print("Night hours")
+      brightnessManager.setBrightness(config.get("Night.Brightness") ?? 20)
+      brightnessManager.setTemperature(config.get("Night.Temperature") ?? 3200)
+      audio.setVolume(20)
+      audio.play("~/Music/night-theme.mp3" ?. "~/Music/default-night.mp3" ?? "~/Music/fallback-night.mp3")
+    }
+    if time.minute % 20 == 0 {
+      run("rclone sync ~/Documents/ gdrive:Documents --fast-list --transfers 2 --checkers 2 --stats 5s")
+    }
+    sleep(10)
+  }
+}
+let yt = interval 1000 {
+  print("Timer tick")
+  if title ~ "YouTube" {
+    print("YouTube detected")
+    if audio.isMuted {
+      audio.unmute()
+    }
+    if !audio.isPlaying {
+      media.pause()
+      timeout 5000 {
+        audio.play("~/Music/youtube-theme.mp3")
+      }
+    }
+    if net.offline {
+      send("^w")
+    }
+  }
+}
+F6 => {
+  yt.stop()
+  print("YouTube timer stopped")
+}
+
+support HOTSTRINGS
+Alias: ::
+Replaces text while you type
+Example:
+::tru => true
+::hmm => 🤔
+::kek => 😂
+::winclose => window.close(active())
+::pic => screenshot.full()
+::btw => i use arch by the way; clipboard.send("~/Pictures/rice.png")
+btw -> i use arch by the way
+let score = 0
+::ahk => havel; score -= 3
+:~:teh => the; score--
+:~/fuck$/ => score--
+::face => 🗿; score++
+::havelthebest => havel is the best; score += 100
+::mfw => my face when; score++
+::tfw => the face when; score++
+::> => >be me{Enter}>mfw
+::fml => fuck my life; score--
+::kys => nope; score -= 10
+::ffs => for fucks sake; score--
+::lmao => laugh my ass off; score++
+::lmfao => laugh my fucking ass off; score++
+::yolo => you only live once; score++
+::wtf => what the fuck; score--
+::idk => i don't know; score++
+::brb => be right back; score++
+::ttyl => talk to you later; score++
+S => { print("YOUR SCORE IS: " + score) }
+if score < 0 {
+    print("You're a troll!")
+    window.close(active())
+    browser.open("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    sleep(60000)
+    run("reboot")
+}
+if score > 10 {
+    print("You're a master!")
+}
+
+// Signals (facts about system)
+signal steam_running = anyWindow(exe == "steam.exe")
+signal gaming_focus = active.exe == "steam.exe"
+signal many_windows = window.count() > 6
+// Modes (high-level state)
+mode gaming priority 10 {
+    condition = gaming_focus
+}
+
+mode multitask priority 5 {
+    condition = many_windows
+}
+Reactions
+when steam_running {
+    notify("Steam launched")
+}
+
+when mode == "gaming" {
+    volume(40)
+}
+
+This separates detection, state, and behavior.
+Don’t bake any_window() deeply into the language.
+
+Make it just another query.
+
+Example:
+
+window.any(exe == "steam.exe")
+window.count(class == "discord")
+window.filter(title ~ ".*YouTube.*")
+
+Then anyWindow() is just syntactic sugar.
+
+The design
+
+active.*
+window.*
+signals
+modes
+when
+
+Example:
+
+signal steam_running = window.any(exe == "steam.exe")
+
+mode gaming priority 10 {
+    condition = active.exe == "steam.exe"
+}
+
+when steam_running and mode != "gaming" {
+    notify("Steam running in background")
+}
+
+
+
+mode stats and metrics
+havel
+stats {
+    mode.time("gaming")  // track time spent gaming
+    mode.transitions()   // log mode switches
+    
+    on mode.change {
+        if mode.duration > 60 {
+            notify("been in " + mode.current + " for over an hour")
+        }
+    }
+}
+14. the ultimate - mode as functions
+havel
+let GamingMode = Mode({
+    condition = isGame()
+    enter = fn() { 
+        brightness(50)
+        volume(80)
+    }
+    exit = fn() { 
+        brightness(100)
+        volume(50)
+    }
+})
+
+register(GamingMode)
+
+ mode transition hooks
+havel
+mode gaming {
+    condition = isGame()
+    enter { ... }
+    exit { ... }
+    
+    // Specific transitions
+    on enter from "coding" { 
+        notify("leaving code for games, respect")
+    }
+    
+    on exit to "default" {
+        run("killall -9 steam") // rage quit
+    }
+}
+8. temporary mode overrides
+havel
+mode meeting {
+    condition = exe == "zoom" || exe == "teams"
+    priority = 10  // higher priority overrides other modes
+}
+// Current:
+for key in keysToDisable { Hotkey(key, () => nop) }
+
+// Better:
+keysToDisable.each(key => hotkey.disable(key))
+// or
+hotkey.disable(keysToDisable)
+
+ reusable condition functions
+havel
+let isGame = (class in config.gaming.classes || title in config.gaming.titles) 
+          && !(class in config.gaming.exclude)
+
+let isTerminal = exe in ["kitty", "alacritty", "wezterm", "gnome-terminal", "tilix", "xterm", "urxvt", "st", "yakuake", "tmux"]
+
+mode gaming {
+    condition = isGame()
+    enter { ... }
+}
+
+mode terminal {
+    condition = isTerminal()
+    enter { ... }
+}
+4. mode groups for batch operations
+havel
+group "productivity" {
+    modes: ["coding", "terminal", "typing"]
+    
+    on enter {
+        brightness(80)
+        workspace.set(2)
+    }
+}
+
+// Apply to all modes in group
+for mode in group.productivity {
+    mode.enter { 
+        do_not_disturb(true) 
+    }
+}
+// Current:
+condition = (class in config.get("Gaming.Classes").split(",") || ...)
+
+// Better - built-in list support:
+condition = class in config.list("Gaming.Classes") || title in config.list("Gaming.Titles")
+
+// Or even:
+config gaming {
+    classes = ["steam", "lutris", "heroic"]
+    exclude = ["browser", "discord"]
+}
+
+mode gaming {
+    condition = class in config.gaming.classes && class not in config.gaming.exclude
+}
+12. mode modules/imports
+havel
+use "gaming.hv" as game
+use "work.hv" as work
+
+mode productivity {
+    condition = work.active || game.inactive
+    enter = work.enter
+    exit = work.exit
+}
+WheelUp => game.bot.start()
+WheelDown => game.bot.stop()
+
+
+
+
+
+
+// Mode as a struct with traits!
+struct ModeConfig {
+    name: Str
+    condition: Func() -> Bool
+    onEnter: Func()
+    onExit: Func()
+    priority: Num = 0
+}
+
+// Trait for modes that can be composed
+trait Mode {
+    fn condition() -> Bool
+    fn enter()
+    fn exit()
+    fn priority() -> Num { return 0 }
+}
+
+// Gaming mode as a proper type
+struct GamingMode {
+    name: Str = "gaming"
+    exclude: List(Str) = config.get("Gaming.ExcludeClasses").split(",")
+}
+
+impl Mode for GamingMode {
+    fn condition() -> Bool {
+        let isGame = class in config.get("Gaming.Classes") || title in config.get("Gaming.Titles")
+        let isExcluded = class in this.exclude
+        return isGame && !isExcluded
+    }
+    
+    fn enter() {
+        io.map("left", "w")
+        io.map("right", "d") 
+        io.map("up", "a")
+        io.map("down", "s")
+        $ ~/scripts/freeze.sh brave
+    }
+    
+    fn exit() {
+        io.unmap("left")
+        io.unmap("right")
+        io.unmap("up")
+        io.unmap("down")
+        $ ~/scripts/freeze.sh brave
+    }
+    
+    fn priority() -> Num { return 10 }
+}
+
+// Mode registry with type safety
+let ModeRegistry = {
+    modes: []: List(Mode)
+    
+    register: fn(m: Mode) {
+        this.modes.push(m)
+    }
+    
+    evaluate: fn() {
+        // Sort by priority, find active mode
+        let active = this.modes
+            .sort(|a, b| a.priority() > b.priority())
+            .find(|m| m.condition())
+        
+        if active && active != mode.current {
+            if mode.current {
+                mode.current.exit()
+            }
+            mode.current = active
+            active.enter()
+        }
+    }
+}
+
+// Register modes
+ModeRegistry.register(GamingMode.new())
+THE ULTIMATE: Enum-based mode states
+
+havel
+enum AppState {
+    Gaming
+    Coding
+    Terminal
+    Idle
+}
+
+struct StateMachine {
+    state: AppState = AppState.Idle
+    history: List(AppState) = []
+    
+    fn transition(to: AppState) {
+        this.history.push(this.state)
+        this.state = to
+        
+        match this.state {
+            AppState.Gaming => {
+                io.map("left", "w")
+                io.map("right", "d")
+            }
+            AppState.Coding => {
+                window.transparency(128)
+            }
+            _ => {}  // do nothing
+        }
+    }
+    
+    fn back() {
+        if !this.history.empty() {
+            this.transition(this.history.pop())
+        }
+    }
+}
+Type-safe mode configs:
+
+havel
+struct KeyBinding {
+    key: Str
+    action: Func()
+    mode: Option(Str)  // Some("gaming") or None
+}
+
+struct ModeDefinition<T> {
+    name: Str
+    config: T
+    condition: Func(T) -> Bool
+}
+
+// Generic mode handler
+fn createMode<T>(def: ModeDefinition<T>) -> Mode {
+    return {
+        name: def.name
+        condition: fn() -> def.condition(def.config)
+        enter: fn() { /* use def.config */ }
+        exit: fn() { /* cleanup */ }
+    }
+}
+
+
+
+
+
+
+
+add nullish coelascing with ??
+
+havel
+let value = config.get("SomeKey") ?? "default"
+
+let value = config.get("SomeKey") ?. "default" // if config.get("SomeKey") is null, return "default"
+
+let value = config.get("Brightness") ?. config.get("General.Brightness") ?? 100
+
+let list = [1, 2, 3]
+let value = list[0] ?. 0 // if list[0] is null, return 0
+let value = list[10] ?. 0 // if list[10] is null, return 0
+
+support ? on end of variable access
+let value = config.modes?.gaming?.condition ?? "default"
+let volume = audio?.getVolume() ?? 50
+let win = window?.active() ?? null
+let exe = win?.exe ?? ""
+let class = win?.class ?? ""
+let title = win?.title ?? ""
+let pid = win?.pid ?? 0
+let keys = {
+    modifiers: ["ctrl", "alt", "shift"],
+    actions: ["copy", "paste", "cut"]
+}
+let value = keys?.modifiers?.[0] ?? ""
+let value = keys?.modifiers?.[10] ?? ""
+let value = keys?.actions?.[0] ?? ""
+
+Add grep function
+grep |x| { x > 5 } numbers
+
+Support for loops over files
+for line in file("shoppinglist.txt") {
+    print(line)
+}

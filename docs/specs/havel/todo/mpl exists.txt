@@ -1,0 +1,820 @@
+ial impl exists
+
+3. ITER_NEW/ITER_NEXT in JIT
+   → you JUST got for loops working
+   → they'll silently fall back to interpreter in JIT
+   → easy win since interpreter impl is fresh
+
+
+do second — correctness:
+
+4. Coroutines Option A (skip JIT, use interpreter)
+   → 2h, just detect yield → flag function → interpreter only
+   → don't do Option B yet, that's months of work
+
+5. STRUCT_NEW/STRUCT_GET/STRUCT_SET
+   → protocols/structs you just designed won't JIT
+
+
+do later — performance:
+
+6. Tail calls
+7. Type specialization  
+8. JIT cache / .hbc
+9. Baseline JIT tier
+
+
+the AOT/libhavel_rt.a split:
+
+
+
+the agent is right that:
+
+ByteCompiler → Bytecode → JIT    (existing)
+                        → AOT    (object file extraction)
+is cleaner than two compilers. but honestly don't touch this until the JIT is actually correct. a fast binary that crashes on closures is worse than a slow interpreter that works
+
+
+
+
+
+the FFI+JIT question:
+
+// JIT sees this:
+ffi.call(glClear, 0x4000)
+
+// needs to know at JIT time:
+// - glClear is a pointer
+// - 0x4000 is int32
+// - return is void
+ffi.cdef at startup is the right call. matches what you already have in the REPL exploration. the alternative (runtime resolution) kills the whole point of JIT
+
+
+
+
+
+what's the actual state of the JIT right now — is it opt-in with a flag or does it run everything by default?
+
+llvm/jit or class patching/protocols better?
+also do i support both fn __add() and fn +()? fn init and fn __init? fn del and fn __del? fn __index() and fn []()?
+
+JIT vs protocols first:
+
+
+
+do both, they're not competing. protocols are language design, JIT is runtime. but if forced to pick what to work on TODAY — protocols, because:
+
+// this is broken without protocols
+wins = WindowList(window.find("Chrome"))
+winSort = wins.sorted()
+winSort[-1] = group.get("email")[0]  // needs __setindex
+you're writing real scripts that need __setindex, __iter, __str right now. JIT is a perf thing, protocols are a correctness thing
+
+
+
+
+
+on the double syntax question — pick one, here's the obvious choices:
+
+// operators — symbolic wins, cleaner
+fn +(other)         ✅
+fn __add(other)     ❌ drop it
+
+// constructor — no keyword wins
+fn init(args)       ✅  
+fn __init(args)     ❌ drop it
+
+// destructor — same
+fn del()            ❌ del is a keyword!
+fn destroy()        ✅
+fn cleanup()        ✅
+
+// indexing — symbolic wins
+fn [](i)            ✅
+fn __index(i)       ❌ drop it
+so the full clean set:
+
+fn init()           // constructor
+fn destroy()        // destructor (not del, del is taken)
+fn [](i)            // get index
+fn []=(i, v)        // set index
+fn #()              // length
+fn +(other)         // add
+fn -(other)         // sub
+fn *(other)         // mul
+fn /(other)         // div
+fn %(other)         // mod
+fn **(other)        // pow
+fn ==(other)        // equals
+fn <(other)         // less than
+fn >(other)         // greater than
+fn ()(args...)      // callable
+fn |(other)         // bitwise or
+fn &(other)         // bitwise and
+fn str()            // to string
+fn repr()           // debug string
+one syntax, no aliases, no __ prefix noise
+
+
+
+the __ prefix is python brain — python needed it to avoid conflicts with user methods. havel has @ for self and _ for private so there's no conflict
+
+fn @(){} // constructor
+fn @-(){} // destructor ?
+
+oh that's actually clever — @ is already "this/self" so:
+
+fn @() {}    // constructor — "initialize self"
+fn @-() {}   // destructor — "destroy self"
+reads really naturally. @ = birth, @- = death
+
+
+
+full picture:
+
+fn @()          // constructor
+fn @-()         // destructor
+
+fn [](i)        // index get
+fn []=(i, v)    // index set
+fn #()          // length
+
+fn +(other)     // operators
+fn -(other)
+fn *(other)
+fn /(other)
+fn %(other)
+fn **(other)
+fn ==(other)
+fn <(other)
+fn >(other)
+fn ()(args...)  // callable
+
+fn str()        // to string
+fn repr()       // debug repr
+and usage:
+
+class Vec2 {
+    x, y
+
+    fn @(x, y) {
+        @x = x
+        @y = y
+    }
+
+    fn @-() {
+        print("Vec2 destroyed")
+    }
+
+    fn +(other) {
+        Vec2(@x + other.x, @y + other.y)
+    }
+
+    fn str() {
+        "Vec2($@x, $@y)"
+    }
+}
+
+v = Vec2(1, 2)
+print(v)        // Vec2(1, 2)
+only question — does fn @() conflict with anything in the lexer? @ is currently self-reference and @@ is static. fn @ as a method name might need a special parse rule
+
+150 lines
+$ head -150 /home/all/repos/havel/modules/x11.hv > /tmp/x11_150.hv && cat > /tmp/test_x11_150b.hv << 'SCRIPT'
+use x11_150
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_150b.hv 2>&1 | grep -E 'ERROR|Parse|ok|Unexpected'
+2026-04-29 16:25:30.543 [WARNING] Duplicate X11 code 269025072 found! Previous: bookmarks, New: favorites
+2026-04-29 16:25:30.543 [WARNING] Duplicate Windows code 171 found! Previous: bookmarks, New: favorites
+2026-04-29 16:25:31.063 [ERROR] Execution error: Module x11_150 failed to parse: Unexpected ':' in expression
+Unexpected token in expression
+# Narrow down parse error line
+$ for n in 110 115 120 125 130 135 140 145 150; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << SCRIPT
+use x11_${n}
+print("ok")
+SCRIPT
+  ERRS=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Parse')
+  echo "Lines 1-${n}: ${ERRS} parse errors"
+done
+Lines 1-110: 0 parse errors
+Lines 1-115: 0 parse errors
+Lines 1-120: 0 parse errors
+Lines 1-125: 0 parse errors
+# Continue binary search
+$ for n in 130 140 150; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << SCRIPT
+use x11_${n}
+print("ok")
+SCRIPT
+  ERRS=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Parse')
+  echo "Lines 1-${n}: ${ERRS} parse errors"
+done
+Lines 1-130: 0 parse errors
+Lines 1-140: 0 parse errors
+# Test 150 lines
+$ head -150 /home/all/repos/havel/modules/x11.hv > /tmp/x11_150.hv
+cat > /tmp/test_x11_150c.hv << 'SCRIPT'
+use x11_150
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_150c.hv 2>&1 | grep -c 'Parse'
+0
+# Test 200 lines
+$ head -200 /home/all/repos/havel/modules/x11.hv > /tmp/x11_200.hv
+cat > /tmp/test_x11_200c.hv << 'SCRIPT'
+use x11_200
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_200c.hv 2>&1 | grep -c 'Parse'
+0
+# Test 300 lines
+$ head -300 /home/all/repos/havel/modules/x11.hv > /tmp/x11_300.hv
+cat > /tmp/test_x11_300c.hv << 'SCRIPT'
+use x11_300
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_300c.hv 2>&1 | grep -E 'Parse|ok|Unexpected'
+2026-04-29 16:34:03.971 [WARNING] Duplicate X11 code 269025072 found! Previous: bookmarks, New: favorites
+2026-04-29 16:34:03.971 [WARNING] Duplicate Windows code 171 found! Previous: bookmarks, New: favorites
+2026-04-29 16:34:04.502 [ERROR] Execution error: Module x11_300 failed to parse: Unexpected ':' in expression
+Unexpected ':' in expression
+Unexpected token in expression
+Unexpected token in expression
+# Test 250 lines
+$ head -250 /home/all/repos/havel/modules/x11.hv > /tmp/x11_250.hv
+cat > /tmp/test_x11_250c.hv << 'SCRIPT'
+use x11_250
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_250c.hv 2>&1 | grep -c 'Parse'
+0
+# Find exact error range
+$ for n in 260 270 280 290 300; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  ERRS=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Parse')
+  echo "Lines 1-${n}: ${ERRS} parse errors"
+done
+Lines 1-260: 2 parse errors
+Lines 1-270: 2 parse errors
+Lines 1-280: 2 parse errors
+Lines 1-290: 2 parse errors
+Error is between 250-260. Let me read that section:
+→ Read modules/x11.hv [limit=20, offset=250]
+Line 258-259: ffi.call(_XGetClassHint, "int32", ["pointer", "uint64", "pointer"],\n dpy, win, _hint) — this multi-line call should now work with my fix. But line 251 is different:
+# Test ffi.call with no type array
+$ cat > /tmp/test_ffi3.hv << 'SCRIPT'
+use ffi
+_XFree = ffi.bind("libX11.so.6", "XFree", "int32", ["pointer"])
+_hint = ffi.allocBytes(16)
+ffi.call(_XFree, "int32", _hint)
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_ffi3.hv 2>&1 | grep -E 'ok|ERROR|Parse'
+(no output)
+<bash_metadata>
+bash tool terminated command after exceeding timeout 30000 ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.
+</bash_metadata>
+# Get ffi3 test output
+$ ./build-debug/havel /tmp/test_ffi3.hv 2>&1 | tail -5
+#15 0x7fb64a0276c0  (/usr/lib/libc.so.6+0x276c0) (BuildId: ca0db5ab57a36507d61bbcf4988d344974331f19)
+    #16 0x7fb64a0277f8 in __libc_start_main (/usr/lib/libc.so.6+0x277f8) (BuildId: ca0db5ab57a36507d61bbcf4988d344974331f19)
+    #17 0x561c2fde6594 in _start (/home/all/repos/havel/build-debug/havel+0x2393594)
+SUMMARY: AddressSanitizer: 16 byte(s) leaked in 1 allocation(s).
+Just memory leaks, no parse error. The issue is specifically between lines 250-260. Let me look more carefully at line 258:
+# Test multi-line ffi.call
+$ cat > /tmp/test_ffi4.hv << 'SCRIPT'
+use ffi
+_XFree = ffi.bind("libX11.so.6", "XFree", "int32", ["pointer"])
+_XGetClassHint = ffi.bind("libX11.so.6", "XGetClassHint", "int32", ["pointer", "uint64", "pointer"])
+_dpy = 0
+_win = 0
+_hint = ffi.allocBytes(16)
+_ret = ffi.call(_XGetClassHint, "int32", ["pointer", "uint64", "pointer"],
+    _dpy, _win, _hint)
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_ffi4.hv 2>&1 | grep -E 'ok|ERROR|Parse'
+2026-04-29 16:41:54.905 [WARNING] Duplicate X11 code 269025072 found! Previous: bookmarks, New: favorites
+2026-04-29 16:41:54.906 [WARNING] Duplicate Windows code 171 found! Previous: bookmarks, New: favorites
+ok
+==2770293==ERROR: LeakSanitizer: detected memory leaks
+    #4 0x559f1dcc4a24 in _ZSt13__invoke_implIN5havel4core5ValueERZZNS0_7modules3ffi17registerFFIModuleERNS0_8compiler5VMApiEENK3$_0clIPFS2_S7_RKSt6vectorIS2_SaIS2_EEEEEDaPKcT_EUlSE_E_JSE_EESJ_St14__invoke_otherOT0_DpOT1_ /usr/lib64/gcc/x86_64-pc-linux-gnu/15.2.1/../../../../include/c++/15.2.1/bits/invoke.h:63:14
+    #5 0x559f1dcc4904 in _ZSt10__invoke_rIN5havel4core5ValueERZZNS0_7modules3ffi17registerFFIModuleERNS0_8compiler5VMApiEENK3$_0clIPFS2_S7_RKSt6vectorIS2_SaIS2_EEEEEDaPKcT_EUlSE_E_JSE_EENSt9enable_ifIX16is_invocable_r_vISJ_T0_DpT1_EESJ_E4typeEOSN_DpOSO_ /usr/lib64/gcc/x86_64-pc-linux-gnu/15.2.1/../../../../include/c++/15.2.1/bits/invoke.h:116:9
+    #6 0x559f1dcc459c in _ZNSt17_Function_handlerIFN5havel4core5ValueERKSt6vectorIS2_SaIS2_EEEZZNS0_7modules3ffi17registerFFIModuleERNS0_8compiler5VMApiEENK3$_0clIPFS2_SD_S7_EEEDaPKcT_EUlS7_E_E9_M_invokeERKSt9_Any_dataS7_ /usr/lib64/gcc/x86_64-pc-linux-gnu/15.2.1/../../../../include/c++/15.2.1/bits/std_function.h:292:9
+It works! The multi-line ffi.call with args on next line parses fine now. Let me test the full x11.hv again more carefully:
+# Test full x11 module v3
+$ cat > /tmp/test_x11_v3.hv << 'SCRIPT'
+use x11
+print("x11 loaded ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_v3.hv 2>&1 | grep -E 'x11 loaded|ERROR|Parse'
+2026-04-29 16:43:13.118 [ERROR] Execution error: Module x11 failed to parse: Unexpected ':' in expression
+Still failing. Let me find the exact problematic line more carefully:
+# Test 255 lines
+$ head -255 /home/all/repos/havel/modules/x11.hv > /tmp/x11_255.hv
+cat > /tmp/test_x11_255.hv << 'SCRIPT'
+use x11_255
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_255.hv 2>&1 | grep -c 'Parse'
+0
+# Test 256 lines
+$ head -256 /home/all/repos/havel/modules/x11.hv > /tmp/x11_256.hv
+cat > /tmp/test_x11_256.hv << 'SCRIPT'
+use x11_256
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_256.hv 2>&1 | grep -c 'Parse'
+0
+# Find exact error line 257-262
+$ for n in 257 258 259 260 261 262; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  ERRS=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Parse')
+  echo "Lines 1-${n}: ${ERRS} parse errors"
+done
+Lines 1-257: 2 parse errors
+Lines 1-258: 2 parse errors
+Lines 1-259: 2 parse errors
+Lines 1-260: 2 parse errors
+Line 257 causes the error! Let me read it:
+→ Read modules/x11.hv [limit=5, offset=255]
+Wait, line 257 is _hint = ffi.allocBytes(16) — that should parse fine. But the test says lines 1-256 work but 1-257 fails. That means line 257 is the issue. But ffi.allocBytes(16) looks correct. Let me test it directly:
+# Test ffi.allocBytes
+$ cat > /tmp/test_alloc.hv << 'SCRIPT'
+use ffi
+_hint = ffi.allocBytes(16)
+print("ok: ${_hint}")
+SCRIPT
+./build-debug/havel /tmp/test_alloc.hv 2>&1 | grep -E 'ok:|ERROR|Parse'
+ok: unknown
+==2775178==ERROR: LeakSanitizer: detected memory leaks
+That works. The issue must be in context — when parsed as part of the module, the preceding code causes a different parse state. Let me try truncating differently — maybe the issue is that the FFI bind call at line 258 creates a multi-line call that now works, but the following if _ret == 0 { on line 260 creates an issue because the parser consumed the } from the preceding function or something:
+# Test 260 lines detailed
+$ head -260 /home/all/repos/havel/modules/x11.hv > /tmp/x11_260.hv
+cat > /tmp/test_x11_260d.hv << 'SCRIPT'
+use x11_260
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_260d.hv 2>&1 | grep -E 'Parse|Unexpected'
+2026-04-29 16:51:29.153 [ERROR] Execution error: Module x11_260 failed to parse: Unexpected ':' in expression
+Unexpected ':' in expression
+Unexpected token in expression
+Unexpected token in expression
+Let me check what's on line 262:
+→ Read modules/x11.hv [limit=10, offset=260]
+Line 262: {resName: "", resClass: ""} — This is an object literal returned as the value of the if block. The : after resName is causing the "Unexpected ':' in expression" error. The issue is that when an object literal {...} appears as the last expression in an if block, the parser might be confused. Let me test:
+# Test object literal as if-block return
+$ cat > /tmp/test_obj_return.hv << 'SCRIPT'
+fn foo() {
+    if true {
+        {a: 1, b: 2}
+    }
+}
+print("ok: ${foo()}")
+SCRIPT
+./build-debug/havel /tmp/test_obj_return.hv 2>&1 | grep -E 'ok:|ERROR|Parse'
+ok: {b: 2, a: 1}
+That works. But in the x11 code, the object literal is the result of ffi.free(_hint) being called first, then the object literal is the implicit return:
+# Test object literal after assignment in if
+$ cat > /tmp/test_obj_after_call.hv << 'SCRIPT'
+fn foo() {
+    _x = 0
+    if _x == 0 {
+        {a: 1, b: 2}
+    }
+}
+print("ok: ${foo()}")
+SCRIPT
+./build-debug/havel /tmp/test_obj_after_call.hv 2>&1 | grep -E 'ok:|ERROR|Parse'
+ok: {b: 2, a: 1}
+# Test object literal after ffi.free in if block
+$ cat > /tmp/test_obj_after_ffi.hv << 'SCRIPT'
+use ffi
+fn foo() {
+    _hint = ffi.allocBytes(16)
+    _ret = 0
+    if _ret == 0 {
+        ffi.free(_hint)
+        {resName: "", resClass: ""}
+    }
+}
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_obj_after_ffi.hv 2>&1 | grep -E 'ok|ERROR|Parse|Unexpected'
+2026-04-29 16:55:12.998 [WARNING] Duplicate X11 code 269025072 found! Previous: bookmarks, New: favorites
+2026-04-29 16:55:12.998 [WARNING] Duplicate Windows code 171 found! Previous: bookmarks, New: favorites
+ok
+Works standalone! The issue must be something earlier in x11.hv that corrupts the parse state. Let me try a different approach — extract just the function at line 256 and test it:
+# Test getClassHint in module context
+$ head -254 /home/all/repos/havel/modules/x11.hv > /tmp/x11_pre_gch.hv
+cat > /tmp/test_gch.hv << 'SCRIPT'
+use x11_pre_gch
+fn getClassHint(dpy, win) {
+    _hint = ffi.allocBytes(16)
+    _ret = ffi.call(_XGetClassHint, "int32", ["pointer", "uint64", "pointer"],
+        dpy, win, _hint)
+    if _ret == 0 {
+        ffi.free(_hint)
+        {resName: "", resClass: ""}
+    } else {
+        _res_name_ptr = ffi.get_u64(_hint)
+        _res_class_ptr = ffi.get_u64(ffi.ptr_add(_hint, 8))
+        _rn = ""
+        _rc = ""
+        if _res_name_ptr != 0 {
+            _rn = ffi.string(_res_name_ptr)
+        }
+        if _res_class_ptr != 0 {
+            _rc = ffi.string(_res_class_ptr)
+        }
+        ffi.call(_XFree, "int32", _p, _res_name_val)
+        ffi.call(_XFree, "int32", _p, _res_class_val)
+        ffi.free(_hint)
+        {resName: _rn, resClass: _rc}
+    }
+}
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_gch.hv 2>&1 | grep -E 'ok|ERROR|Parse|Unexpected'
+2026-04-29 16:56:39.697 [WARNING] Duplicate X11 code 269025072 found! Previous: bookmarks, New: favorites
+2026-04-29 16:56:39.697 [WARNING] Duplicate Windows code 171 found! Previous: bookmarks, New: favorites
+2026-04-29 16:56:40.008 [ERROR] Execution error: Module x11_pre_gch failed to parse: Unexpected ':' in expression
+Unexpected ':' in expression
+Unexpected token in expression
+Unexpected token in expression
+The error is from x11_pre_gch (the module up to line 254), not from the new code. The parse error is already present before line 257! My earlier binary search was misleading because the FFI runtime errors were masking parse errors. Let me do a cleaner search by counting only Parse errors:
+# Binary search with cleaner parse error count
+$ for n in 100 120 140 160 180 200 220 240 254; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  ERRS=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep 'Parse' | wc -l)
+  echo "Lines 1-${n}: ${ERRS} parse errors"
+done
+Lines 1-100: 2 parse errors
+Lines 1-120: 2 parse errors
+Lines 1-140: 2 parse errors
+Lines 1-160: 2 parse errors
+# Get actual parse error message
+$ head -100 /home/all/repos/havel/modules/x11.hv > /tmp/x11_100.hv
+cat > /tmp/test_x11_100e.hv << 'SCRIPT'
+use x11_100
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_100e.hv 2>&1 | grep 'Parse'
+(no output)
+# Get all errors from 100 lines
+$ ./build-debug/havel /tmp/test_x11_100e.hv 2>&1 | grep -i 'error\|parse\|unexpected'
+(no output)
+# Get tail of 100-line test
+$ ./build-debug/havel /tmp/test_x11_100e.hv 2>&1 | tail -3
+2026-04-29 17:02:18.287 [INFO] Havel initialized successfully
+2026-04-29 17:02:18.287 [INFO] Havel initialized successfully
+No error with 100 lines! My earlier count was wrong. Let me be more careful:
+# Test 254 lines for unexpected
+$ head -254 /home/all/repos/havel/modules/x11.hv > /tmp/x11_254.hv
+cat > /tmp/test_x11_254e.hv << 'SCRIPT'
+use x11_254
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_254e.hv 2>&1 | grep -i 'unexpected'
+2026-04-29 17:03:42.417 [ERROR] Execution error: Module x11_254 failed to parse: Unexpected ':' in expression
+Unexpected ':' in expression
+Unexpected token in expression
+Unexpected token in expression
+# Test 200 lines
+$ head -200 /home/all/repos/havel/modules/x11.hv > /tmp/x11_200.hv
+cat > /tmp/test_x11_200e.hv << 'SCRIPT'
+use x11_200
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_200e.hv 2>&1 | grep -i 'unexpected'
+2026-04-29 17:04:47.088 [ERROR] Execution error: Module x11_200 failed to parse: Unexpected ':' in expression
+# Test 150 lines
+$ head -150 /home/all/repos/havel/modules/x11.hv > /tmp/x11_150.hv
+cat > /tmp/test_x11_150e.hv << 'SCRIPT'
+use x11_150
+print("ok")
+SCRIPT
+./build-debug/havel /tmp/test_x11_150e.hv 2>&1 | grep -i 'unexpected'
+2026-04-29 17:06:20.054 [ERROR] Execution error: Module x11_150 failed to parse: Unexpected ':' in expression
+Unexpected token in expression
+# Precise binary search for colon error
+$ for n in 110 115 120 125 130 135 140 145 150; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  RESULT=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Unexpected')
+  echo "Lines 1-${n}: ${RESULT} unexpected errors"
+done
+Lines 1-110: 1 unexpected errors
+Lines 1-115: 1 unexpected errors
+Lines 1-120: 1 unexpected errors
+Lines 1-125: 1 unexpected errors
+# Narrow down exact line
+$ for n in 101 102 103 104 105 106 107 108 109 110; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  RESULT=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Unexpected')
+  echo "Lines 1-${n}: ${RESULT} unexpected errors"
+done
+Lines 1-101: 1 unexpected errors
+Lines 1-102: 1 unexpected errors
+Lines 1-103: 1 unexpected errors
+Lines 1-104: 1 unexpected errors
+# Narrow to lines 95-100
+$ for n in 95 96 97 98 99 100; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  RESULT=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Unexpected')
+  echo "Lines 1-${n}: ${RESULT} unexpected errors"
+done
+Lines 1-95: 1 unexpected errors
+Lines 1-96: 1 unexpected errors
+Lines 1-97: 1 unexpected errors
+Lines 1-98: 1 unexpected errors
+# Check lines 80-95
+$ for n in 80 85 90 95; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  RESULT=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Unexpected')
+  echo "Lines 1-${n}: ${RESULT} unexpected errors"
+done
+Lines 1-80: 1 unexpected errors
+Lines 1-85: 1 unexpected errors
+The error exists even with just 80 lines. Let me check even earlier:
+# Check lines 30-70
+$ for n in 30 40 50 60 70; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  RESULT=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Unexpected')
+  echo "Lines 1-${n}: ${RESULT} unexpected errors"
+done
+Lines 1-30: 1 unexpected errors
+Lines 1-40: 1 unexpected errors
+# Check lines 10-25
+$ for n in 10 15 20 25; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_${n}.hv
+  cat > /tmp/test_x11_${n}.hv << 'SCRIPT'
+use x11_${n}
+print("ok")
+SCRIPT
+  RESULT=$(./build-debug/havel /tmp/test_x11_${n}.hv 2>&1 | grep -c 'Unexpected')
+  echo "Lines 1-${n}: ${RESULT} unexpected errors"
+done
+Lines 1-10: 1 unexpected errors
+Lines 1-15: 1 unexpected errors
+Even 10 lines has an error! Let me see what the first 10 lines are:
+→ Read modules/x11.hv [limit=15]
+Wait — this has ffi.open() and ffi.bind() not the raw dlopen/dlsym pattern I saw earlier. Let me check what ffi.open is:
+# Test ffi.open
+$ cat > /tmp/test_ffi_open.hv << 'SCRIPT'
+use ffi
+_xlib = ffi.open("libX11.so.6")
+print("xlib: ${_xlib}")
+SCRIPT
+./build-debug/havel /tmp/test_ffi_open.hv 2>&1 | grep -E 'xlib:|ERROR|Parse|Unexpected'
+xlib: unknown
+Works. Let me try the first 10 lines exactly:
+# Test first 10 lines directly
+$ head -10 /home/all/repos/havel/modules/x11.hv > /tmp/x11_10.hv
+./build-debug/havel /tmp/test_x11_10.hv 2>&1 | grep -E 'ERROR|Parse|Unexpected|ok'
+2026-04-29 17:22:12.978 [WARNING] Duplicate X11 code 269025072 found! Previous: bookmarks, New: favorites
+2026-04-29 17:22:12.978 [WARNING] Duplicate Windows code 171 found! Previous: bookmarks, New: favorites
+2026-04-29 17:22:13.252 [ERROR] Execution error: ParseError: Shell command requires expression: $ firefox, $ (cmd), $! [array], $! var, or $! "string"
+ParseError: Unexpected token in expression
+The problem is in the test script, not the module! When I use x11_10, the test script itself also has print("ok"). The issue is the test script is trying to parse use x11_10 where the module file path has a number. Let me test without the use — just run the truncated file directly:
+# Run first 10 lines directly
+$ head -10 /home/all/repos/havel/modules/x11.hv > /tmp/x11_test10.hv
+./build-debug/havel /tmp/x11_test10.hv 2>&1 | grep -E 'ERROR|Parse|Unexpected'
+(no output)
+No errors! The problem was my binary search methodology — use x11_10 doesn't find a module called x11_10, and the module resolution was failing. I need a different approach. Let me add a print("ok") at the end of each truncation and run the file directly:
+# Test x11 truncations directly
+$ for n in 50 100 150 200 250 300 350 400 466; do
+  head -${n} /home/all/repos/havel/modules/x11.hv > /tmp/x11_test_${n}.hv
+  echo 'print("OK_AT_'${n}'")' >> /tmp/x11_test_${n}.hv
+  RESULT=$(./build-debug/havel /tmp/x11_test_${n}.hv 2>&1 | grep -c 'Unexpected')
+  echo "Lines 1-${n}: ${RESULT} unexpected errors"
+done
+Lines 1-50: 0 unexpected errors
+Lines 1-100: 0 unexpected errors
+Lines 1-150: 2 unexpected errors
+Lines 1-200: 1 unexpected errors
+Error starts between 100 and 150. Continue:
+~ Writing command...
+
+the binary search was lying to you the whole time because use x11_10 was failing to find the module, not failing to parse it 😭
+
+
+
+the real error is between lines 100-150. what's in that range:
+
+$ sed -n '100,150p' /home/all/repos/havel/modules/x11.hv
+my bet is it's one of:
+
+// option 1 — object with colon inside a function call arg
+ffi.bind(_xlib, "XSomething", "int32", {key: "val"})
+//                                            ^ unexpected ':'
+
+// option 2 — type annotation on a variable
+_x: int = ffi.something()
+//  ^ unexpected ':'
+
+// option 3 — ternary-style colon
+_result = _x > 0 ? _a : _b
+//                     ^ unexpected ':' in expression
+the ternary one is the most likely suspect actually — does havel support ? : ternary or only if/else? because if the parser doesn't handle ternary expressions that colon would blow up exactly like this
+
+
+
+run:
+
+$ sed -n '100,150p' /home/all/repos/havel/modules/x11.hv | grep ':'
+and paste what you get, that'll find it immediately
+
+• Continued and implemented the next exception-handling improvement for JIT:
+
+  - Updated src/havel-lang/compiler/vm/VM.hpp:402 so tryEnterPublic(...) now takes an
+    explicit stack_depth.
+  - Updated src/havel-lang/compiler/BytecodeOrcJIT.cpp:68 bridge havel_vm_try_enter(...) to
+    pass that depth into VM.
+  - Updated JIT lowering for TRY_ENTER in src/havel-lang/compiler/BytecodeOrcJIT.cpp:3084
+    to send vstack.size() at that instruction point.
+
+  Why this matters: JIT try handlers were previously using VM operand stack size implicitly
+  (or 0 before the first fix), which can desync unwind depth. Now handler stack depth is
+  modeled from JIT evaluation state.
+
+  Verification:
+
+  - CCACHE_DISABLE=1 cmake --build build-llvm -j4 --target havel_lang succeeded, including
+    recompilation of BytecodeOrcJIT.cpp.
+
+  Next step I can do now: make THROW lowering explicitly unreachable after
+  havel_vm_throw_value and start wiring a dedicated JIT throw helper that can eventually
+  support non-C++ unwind catch dispatch inside compiled frames.
+
+nice, that's a real fix not just a stub
+
+
+
+the stack depth desync was exactly the kind of bug that's invisible until you have nested try/catch in JIT and the unwind goes to the wrong handler
+
+
+
+
+
+the unreachable after havel_vm_throw_value is the right next move:
+
+// current (probably)
+builder.CreateCall(throwFn, {vmPtr, valueArg});
+// falls through to next instruction — wrong
+
+// correct
+builder.CreateCall(throwFn, {vmPtr, valueArg});
+builder.CreateUnreachable();  // LLVM knows this path is dead
+this matters because:
+
+LLVM won't try to optimize dead code after the throw
+prevents phantom branches that confuse the JIT frame model
+sets up cleanly for the landing pad approach later
+
+
+the bigger picture for JIT exception handling after this:
+
+done ✅  TRY_ENTER with correct stack depth
+next →   THROW + unreachable  
+then →   TRY_EXIT cleanup on normal exit
+then →   actual catch dispatch without C++ unwind
+          (walk handler stack in havel_vm_throw, jump to catch_ip)
+finally → landingpad for C++ exceptions crossing boundary
+the catch dispatch without C++ unwind is the hard one — basically reimplementing setjmp/longjmp but in LLVM IR. worth doing Option A (skip JIT for try blocks, use interpreter) while you build toward that
+
+
+
+is the throw helper going to be a new bridge function or reusing havel_vm_throw_value?
+
+diff --git a/src/havel-lang/lexer/Lexer.cpp b/src/havel-lang/lexer/Lexer.cpp
+index 70613a07..eb9f2c3e 100644
+--- a/src/havel-lang/lexer/Lexer.cpp
++++ b/src/havel-lang/lexer/Lexer.cpp
+@@ -448,31 +448,31 @@ Token Lexer::scanString(bool isFString, bool isRegexString, char quote) {
+         value += escaped;
+         break;
+       }
+-    } else if (c == '$' && isFString && braceDepth == 0) {
+-      // $var interpolation in f-strings only
+-      hasInterpolation = true;
+-      value += advance(); // $
++} else if (c == '$' && braceDepth == 0) {
++        // $var and ${...} interpolation in all strings
++        hasInterpolation = true;
++        value += advance(); // $
+ 
+-      if (isAlpha(peek()) || peek() == '_') {
+-        value += '{';
+-        while (!isAtEnd() && (isAlphaNumeric(peek()) || peek() == '_')) {
+-          value += advance();
+-        }
+-        if (!isAtEnd() && peek() == '?') {
+-          value += advance();
+-        }
+-        value += '}';
+-      } else if (peek() == '@') {
+-        value += '{';
+-        value += advance(); // @
+-        while (!isAtEnd() && (isAlphaNumeric(peek()) || peek() == '_')) {
+-          value += advance();
+-        }
+-        if (!isAtEnd() && peek() == '?') {
+-          value += advance();
++        if (isAlpha(peek()) || peek() == '_') {
++            value += '{';
++            while (!isAtEnd() && (isAlphaNumeric(peek()) || peek() == '_')) {
++                value += advance();
++            }
++            if (!isAtEnd() && peek() == '?') {
++                value += advance();
++            }
++            value += '}';
++        } else if (peek() == '@') {
++            value += '{';
++            value += advance(); // @
++            while (!isAtEnd() && (isAlphaNumeric(peek()) || peek() == '_')) {
++                value += advance();
++            }
++            if (!isAtEnd() && peek() == '?') {
++                value += advance();
++            }
++            value += '}';
+         }
+-        value += '}';
+-      }
+     } else if (c == '{' && isFString && braceDepth == 0) {
+       // F-string interpolation: {...}
+       // Check if this is a format specifier (has :) or just an expression
+@@ -600,9 +600,9 @@ Token Lexer::scanMultilineString(bool isFString, char quote) {
+         value += escaped;
+         break;
+       }
+-    } else if (c == '$' && isFString && braceDepth == 0) {
+-      // $var interpolation in f-strings only
+-      hasInterpolation = true;
++} else if (c == '$' && braceDepth == 0) {
++        // $var and ${...} interpolation in all strings
++        hasInterpolation = true;
+       value += advance(); // $
+ 
+       if (peek() == '{') {
+@@ -1054,10 +1054,11 @@ prevType == TokenType::Not ||
+     // Handle strings - both single and double quotes work the same
+     if (c == '"' || c == '\'') {
+         char quote = c;
+-        bool isFString = true;
++        bool isFString = false;
+         bool isRegexString = false;
+         if (!tokens.empty() && tokens.back().type == TokenType::Identifier) {
+             if (tokens.back().value == "f" || tokens.back().value == "F") {
++                isFString = true;
+                 tokens.pop_back();
+             } else if (tokens.back().value == "u" || tokens.back().value == "U") {
+                 isFString = false;
+@@ -1073,8 +1074,7 @@ prevType == TokenType::Not ||
+         if (position + 2 < source.length() &&
+             source[position] == quote && source[position + 1] == quote) {
+             advance();
+-          
+-                isFString = true;  advance();
++            advance();
+             tokens.push_back(scanMultilineString(isFString, quote));
+         } else {
+             tokens.push_back(scanString(isFString, isRegexString, quote));
+

@@ -1,0 +1,1 @@
+for each key and aliases in KeyMap.cpp and for each modifiers symbols (+,#,^,!,$,@,|,~)  or &and any combination of them only when at start of line or an assignment/expression and followed by if or => or :: or & (combo hotkey) or :up/:down/ up/ down treat it as a hotkey

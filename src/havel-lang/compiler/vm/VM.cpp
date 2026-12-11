@@ -343,6 +343,14 @@ void VM::closeOpenUpvaluesForSpawn(uint32_t closure_id) {
 }
 
 VM::~VM() {
+  // Stop the timer threads BEFORE anything else. Their callbacks read
+  // the event queue pointer (which the owner may already have released)
+  // and push into it; a timer still ticking when the VM - or the queue's
+  // owner - goes away reads freed memory. The timer threads capture
+  // `this`, so they must not outlive the VM.
+  heap_.stopAllIntervals();
+  heap_.stopAllTimeouts();
+
   // Safety net for embedders that never call flushTier2Queue() from their own
   // shutdown path. HavelEngine::shutdown() flushes while the JIT is still
   // attached; from here the backend is normally already released, so this

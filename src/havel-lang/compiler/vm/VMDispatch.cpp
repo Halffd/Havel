@@ -854,12 +854,12 @@ __attribute__((hot, noinline)) void VM::runDispatchFast(size_t stop_frame_depth)
     dispatch_initialized = true;
   }
 
-  // Instruction accounting must survive across dispatch-loop entries:
+// Instruction accounting must survive across dispatch-loop entries:
   // a module-heavy run re-enters the loop per wrapped call (thousands of
   // entries per parse), and a per-entry counter reset loses every entry
   // whose op count never crosses an 8192 batch boundary - the
   // self-hosted parse undercounted most of its executed ops this way.
-  // beginFastTick() resets this where a tick budget demands a fresh
+  // beginFastTick() resets it where a tick budget demands a fresh
   // count; everywhere else it accumulates for the run's lifetime.
   uint64_t &counter = dispatch_instr_counter_;
 
@@ -2131,7 +2131,23 @@ op_BIT_RSH:
     auto &frm = frame_arena_[frame_count_ - 1];
     const auto &inst = frm.function->instructions[frm.ip];
     frm.ip++;
-    execBinaryOp(inst);
+    // execBinaryOp throws std::runtime_error for a division by zero (or a
+    // modulo by zero) via COMPILER_THROW_AT. This label block has no exception
+    // handler - the fast path is a computed-goto graph, and C++ forbids jumping
+    // into or out of a try - so the error used to escape the dispatch loop
+    // entirely and terminate the process: a script's `catch` never ran.
+    //
+    // The error is stashed and the dispatch falls back to the slow path, whose
+    // handlers (VM.cpp ~2486, and the same shape as the arm around CALL) route
+    // it through handleScriptThrow so the script's `catch` sees it. Raising
+    // after the catch block, not from inside it, is what keeps the goto legal.
+    try {
+      execBinaryOp(inst);
+    } catch (const std::runtime_error &e) {
+      pending_runtime_error_ = e.what();
+      has_pending_runtime_error_ = true;
+      goto slow_dispatch_fallback;
+    }
     counter++;
     if ((counter & 8191) == 0) {
       // Scheduler time-slice: when a tick budget is armed, return at this
@@ -3458,6 +3474,15 @@ op_STRING_GET_FAST:
     }
 
   slow_dispatch_fallback:
+    // A runtime error stashed by the fast path (see the execBinaryOp label
+    // block) is re-raised here so the slow dispatch loop's handlers route it
+    // through handleScriptThrow and into the script's `catch`. Raising from the
+    // normal flow, not from inside a catch, is what makes the goto legal.
+    if (has_pending_runtime_error_) {
+      std::string msg = std::move(pending_runtime_error_);
+      has_pending_runtime_error_ = false;
+      throw std::runtime_error(msg);
+    }
     // Suspension or complex opcode encountered — return to caller's slow path
     // static init: getenv on every slow-path return was 3.5% of a closure
     // call benchmark profile

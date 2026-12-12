@@ -2351,7 +2351,27 @@ void VM::runDispatchLoop(size_t stop_frame_depth) {
 
   if (use_fast_path) {
 #if HAVE_COMPUTED_GOTO
-    runDispatchFast(stop_frame_depth);
+    // The fast loop re-raises a runtime error it caught in its execBinaryOp
+    // label block (VMDispatch.cpp's slow_dispatch_fallback), because a goto out
+    // of a catch is illegal. Catch it here, where the same std::runtime_error
+    // arm as the slow path below routes it through handleScriptThrow into the
+    // script's `catch`.
+    try {
+      runDispatchFast(stop_frame_depth);
+    } catch (const ScriptThrow &thrown) {
+      ::havel::stdlib::notifyRuntimeError(thrown.value.toString());
+      if (!handleScriptThrow(thrown.value)) {
+        throw ScriptError(thrown.value, "Uncaught exception", "", 0, 0);
+      }
+    } catch (const std::runtime_error &e) {
+      Value exceptionValue = Value::makeStringId(heap_.allocateString(e.what()).id);
+      ::havel::stdlib::notifyRuntimeError(e.what());
+      if (handleScriptThrow(exceptionValue)) {
+        current_executing_fiber_ = saved_fiber_flag;
+        goto slow_path;
+      }
+      rethrowHostError(e);
+    }
     // If suspension was requested (indicated by last_suspension_reason_),
     // return immediately so caller can handle it
     if (g_sleep_trace) {

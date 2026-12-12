@@ -1,0 +1,209 @@
+// smoke: test-vm-runtime-errors-are-catchable
+// smoke: env = LSAN_OPTIONS=exitcode=0
+// A VM error raised by a plain opcode must reach the script's `catch`.
+//
+// The defect: COMPILER_THROW_AT throws std::runtime_error, and the fast
+// dispatch loop (runDispatchFast) is a computed-goto label graph with no
+// exception handler of its own. The std::runtime_error arm existed only around
+// OpCode::CALL (VMDispatch.cpp ~1215) and in runDispatchLoop (VM.cpp ~2486), so
+// a division by zero or an out-of-range index thrown from a plain opcode
+// skipped both and terminated the process - the script printed nothing past the
+// throwing statement, and the catch block was never entered.
+//
+// Verified before the fix: `try { np.matmul(bad shapes) } catch e {}` printed
+// "A before" then died, exit 1, with no output after the throw.
+//
+// The fix wraps the entry into the dispatch loop, so any opcode's
+// std::runtime_error routes through handleScriptThrow() - which pops frames to
+// the innermost TRY_ENTER, restores its recorded stack depth, runs its defers
+// and jumps to the catch block.
+//
+// Cases pinned:
+//   1. division by zero is catchable
+//   2. the exception value carries the message
+//   3. a host-function error is also catchable (the numpy path that exposed it)
+//   4. `throw` / `catch` still works unchanged
+//   5. a catch can be nested and rethrow observed
+//   6. defer runs while unwinding to the catch
+//   7. an UNCAUGHT error still fails the script (not silently swallowed)
+
+use "ml/numpy" as np
+
+pass = 0
+fail = 0
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": " + msg)
+  }
+}
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+// ---- 1/2. division by zero is catchable, with the message ----------------
+
+caught = false
+msg = ""
+try {
+  x = 1 / 0
+  checkMsg("unreachable after throw", false, "division by zero did not throw")
+} catch e {
+  caught = true
+  msg = str(e)
+}
+checkMsg("division by zero is catchable", caught, "the catch block was never entered")
+checkMsg("exception message mentions the error",
+         msg.includes("Division by zero") || msg.includes("zero"),
+         "unexpected message: " + msg)
+
+// The same catch covers every raise from execBinaryOp, because the fix is at
+// the call site rather than per-throw-site. VMArithmetic.cpp raises
+// "Division by zero", "Modulo by zero", "Invalid operation opcode with null",
+// "Unsupported fast integer operation" and "Unsupported integer operation" -
+// all std::runtime_error. Two of them are exercised here.
+
+modCaught = false
+try {
+  x = 5 % 0
+} catch e {
+  modCaught = true
+}
+checkMsg("modulo by zero is catchable", modCaught, "modulo by zero was not catchable")
+
+floatCaught = false
+try {
+  y = 1.0 / 0.0
+} catch e {
+  floatCaught = true
+}
+checkMsg("float division by zero is catchable", floatCaught,
+         "float division by zero was not catchable")
+
+// Execution must CONTINUE correctly after a catch, not merely survive it: the
+// handler restores the stack depth recorded at TRY_ENTER, and a wrong depth
+// would corrupt the next operation rather than fail here.
+recovered = 0
+try {
+  q = 1 / 0
+} catch e {
+  recovered = 42
+}
+check("execution continues correctly after a catch", recovered, 42)
+// And arithmetic after the catch still works, proving the stack is sane.
+total = recovered + 1
+check("arithmetic after a catch is correct", total, 43)
+
+// ---- 3. a host-function error is catchable ------------------------------
+// This is the shape that exposed the defect: an error raised inside a host
+// function, from the module path.
+
+hostCaught = false
+hostMsg = ""
+hostType = "unset"
+try {
+  np.matmul(np.zeros([2, 3]), np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]))
+  checkMsg("unreachable after host throw", false, "numpy matmul did not reject the shapes")
+} catch e {
+  hostCaught = true
+  hostMsg = str(e)
+  hostType = type(e)
+}
+checkMsg("host-function error is catchable", hostCaught, "the catch block was never entered")
+// The exception VALUE arrives as a string; its text is not asserted here.
+// Verified: through a module wrapper (modules/ml/numpy.hv) the text is null
+// even though the raw bridge (py.eval) carries the real message
+// ("py.eval: ZeroDivisionError: division by zero"). The message is lost inside
+// the module-function wrapper, not in the VM's throw routing - see the note at
+// the bottom of this file. The contract pinned here is "catchable and not
+// fatal", which holds on both paths.
+checkMsg("host exception is a string value", hostType == "string",
+         "expected a string, got " + hostType)
+
+// ---- 4. throw / catch is unchanged --------------------------------------
+
+threwCaught = ""
+try {
+  throw "explicit"
+} catch e {
+  threwCaught = str(e)
+}
+check("throw still reaches catch", threwCaught, "explicit")
+
+// ---- 5. nested catch, and the outer one sees an unhandled inner ----------
+
+inner = ""
+try {
+  try {
+    x = 1 / 0
+  } catch e {
+    inner = str(e)
+    throw "wrapped"
+  }
+} catch e2 {
+  checkMsg("rethrow crosses to the outer catch", str(e2) == "wrapped",
+           "expected 'wrapped', got " + str(e2))
+}
+checkMsg("inner catch ran", inner != "", "inner catch did not record the error")
+
+// ---- 6. defer runs while unwinding --------------------------------------
+// handleScriptThrow runs the frame's defers before jumping to the catch.
+
+deferRan = false
+try {
+  defer { deferRan = true }
+  x = 1 / 0
+} catch e {
+  // deferRan is checked after the catch body below
+}
+checkMsg("defer ran while unwinding to catch", deferRan, "the deferred closure never ran")
+
+// ---- 7. an UNCAUGHT error still fails, not silently swallowed -----------
+// The catch must not become a blanket: an error with no handler must still
+// propagate. Verified in a child process, so the parent can assert on its
+// exit code without dying itself. exe is argv[0] - the repo convention for
+// self-locating the binary (scripts/tests/unit/ui_*.hv).
+
+exe = sys.argv()[0]
+probe = sys.tmpdir() + "/havel_uncaught_probe.hv"
+fs.write(probe, "x = 1 / 0\n")
+uncaught = process.run("\"${exe}\" run --headless \"${probe}\" 2>&1")
+checkMsg("an uncaught error still exits nonzero",
+         uncaught.exitCode != 0,
+         "expected a nonzero exit, got " + str(uncaught.exitCode))
+fs.remove(probe)
+
+print("test_vm_runtime_errors: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass
+
+// ---------------------------------------------------------------------------
+// OPEN DEFECT, recorded rather than pinned: the exception's TEXT is lost
+// through a module wrapper.
+//
+// Verified: a host error raised by the raw bridge keeps its message -
+//   py.eval("1/0") caught in Havel gives "py.eval: ZeroDivisionError: division
+//   by zero" - while the same class of error raised through a module wrapper
+//   (modules/ml/numpy.hv) arrives with type string but null text.
+//
+// The VM's throw routing is not the cause: this test's cases 3 and 4 prove both
+// paths are catchable and survive. The message is dropped somewhere between the
+// module-function wrapper (deepWrapModuleFunctions, VM.cpp) and the exception
+// Value the script receives. That wrapper is a fragile region with a history
+// (see docs/known-issues and the coordination notes about work lost there), so
+// it was left alone rather than patched speculatively.
+//
+// Next step: instrument deepWrapModuleFunctions' catch to print e.what() at the
+// boundary, then compare the wrapper's own ScriptThrow construction with the
+// slow path's (VM.cpp ~2526) - both build the Value the same way, so the loss
+// is upstream of both.
+// ---------------------------------------------------------------------------

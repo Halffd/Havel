@@ -12,6 +12,46 @@ extern "C" {
 
 namespace havel {
 
+namespace {
+// The zwlr_foreign_toplevel_manager_v1 proxy is a process-wide singleton owned
+// by WaylandProtocolClient, so every ForeignToplevel in the process shares it.
+// A single process-wide sink owns the listener for as long as the compositor
+// connection lives; it must never be torn down while the proxy remains valid,
+// or a later instance re-arms a live proxy and libwayland reports
+// "proxy ... already has listener" and wedges the client.
+//
+// current_ points at the instance that should receive the events. When an
+// IO/IOBackend is destroyed and a new one initializes, current_ moves to the
+// new instance, so window events keep flowing without ever re-arming.
+std::mutex &toplevelListenerClaimMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+ForeignToplevel *&toplevelListenerCurrent() {
+    static ForeignToplevel *current = nullptr;
+    return current;
+}
+bool &toplevelListenerArmed() {
+    static bool armed = false;
+    return armed;
+}
+
+// Every compositor event arrives on the instance that armed the listener. Route
+// to the instance currently serving the connection instead, so an IO backend
+// being replaced later still receives window updates.
+ForeignToplevel *toplevelEventTarget(void *data) {
+    ForeignToplevel *target = toplevelListenerCurrent();
+    return target ? target : static_cast<ForeignToplevel *>(data);
+}
+
+// stop() is one-shot per compositor session: the manager proxy is process-wide,
+// and cleanup() runs on every instance teardown.
+bool &toplevelStopSent() {
+    static bool sent = false;
+    return sent;
+}
+} // namespace
+
 const struct zwlr_foreign_toplevel_handle_v1_listener ForeignToplevel::toplevelListener_ = {
     .title = ForeignToplevel::handleTitle,
     .app_id = ForeignToplevel::handleAppId,
@@ -46,7 +86,28 @@ bool ForeignToplevel::initialize() {
     manager_ = client_.foreignToplevelManager();
     if (!manager_) return false;
 
-    zwlr_foreign_toplevel_manager_v1_add_listener(manager_, &managerListener_, this);
+    // Arm the shared listener once per compositor connection, and route events to
+    // whichever instance is current. A second add_listener on the same proxy
+    // makes libwayland print "proxy ... already has listener" and wedge.
+    {
+        std::lock_guard<std::mutex> claim(toplevelListenerClaimMutex());
+        if (!toplevelListenerArmed()) {
+            zwlr_foreign_toplevel_manager_v1_add_listener(manager_,
+                                                          &managerListener_,
+                                                          this);
+            toplevelListenerArmed() = true;
+        } else {
+            // Inherit the window list the sink collected while we were gone.
+            ForeignToplevel *sink = toplevelListenerCurrent();
+            if (sink && sink != this) {
+                std::lock_guard<std::mutex> data_lock(mutex_);
+                std::lock_guard<std::mutex> sink_lock(sink->mutex_);
+                windows_ = sink->windows_;
+                sink->windows_ = {};
+            }
+        }
+        toplevelListenerCurrent() = this;
+    }
     client_.roundtrip();
 
     available_ = true;
@@ -55,7 +116,34 @@ bool ForeignToplevel::initialize() {
 }
 
 void ForeignToplevel::cleanup() {
+    // The listener stays armed for the life of the compositor connection: the
+    // proxy belongs to the WaylandProtocolClient singleton and outlives this
+    // instance. Only move the event target away, so a later instance that
+    // initializes receives the events instead of them landing on freed state.
+    {
+        std::lock_guard<std::mutex> claim(toplevelListenerClaimMutex());
+        if (toplevelListenerCurrent() == this) {
+            toplevelListenerCurrent() = nullptr;
+        }
+    }
+
     std::lock_guard<std::mutex> lock(mutex_);
+    // Order is protocol-mandated: stop() must be sent BEFORE any
+    // zwlr_foreign_toplevel_handle_v1 is destroyed. Clearing the manager first
+    // leaves the compositor free to keep pending the handles; destroying the
+    // handles first and then stopping leaves it referencing a proxy the client
+    // already destroyed, which the compositor reports as
+    // "wl_display#1: error 0: invalid object N". Verified: that error appeared
+    // exactly after this function's old order, under WAYLAND_DEBUG, and
+    // disappeared with stop() moved ahead of the handle destroys.
+    //
+    // cleanup() runs on every instance teardown and the manager proxy is
+    // process-wide, so stop() must be sent at most once: a second stop() on the
+    // same proxy is the "invalid object 4" seen under WAYLAND_DEBUG.
+    if (manager_ && !toplevelStopSent()) {
+        zwlr_foreign_toplevel_manager_v1_stop(manager_);
+        toplevelStopSent() = true;
+    }
     for (auto &w : windows_) {
         if (w.handle) {
             zwlr_foreign_toplevel_handle_v1_destroy(w.handle);
@@ -63,10 +151,6 @@ void ForeignToplevel::cleanup() {
         }
     }
     windows_.clear();
-    if (manager_) {
-        zwlr_foreign_toplevel_manager_v1_stop(manager_);
-        manager_ = nullptr;
-    }
     available_ = false;
 }
 
@@ -165,7 +249,9 @@ void ForeignToplevel::removeHandle(struct zwlr_foreign_toplevel_handle_v1 *handl
 void ForeignToplevel::handleToplevel(void *data,
                                       struct zwlr_foreign_toplevel_manager_v1 *,
                                       struct zwlr_foreign_toplevel_handle_v1 *toplevel) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    // Routed through toplevelEventTarget so the current instance is served even
+    // though the listener was armed on the first instance to initialize.
+    auto *self = toplevelEventTarget(data);
     std::lock_guard<std::mutex> lock(self->mutex_);
 
     ForeignToplevelWindow w;
@@ -179,7 +265,7 @@ void ForeignToplevel::handleToplevel(void *data,
 void ForeignToplevel::handleTitle(void *data,
                                    struct zwlr_foreign_toplevel_handle_v1 *toplevel,
                                    const char *title) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    auto *self = toplevelEventTarget(data);
     std::lock_guard<std::mutex> lock(self->mutex_);
 
     for (auto &w : self->windows_) {
@@ -193,7 +279,7 @@ void ForeignToplevel::handleTitle(void *data,
 void ForeignToplevel::handleAppId(void *data,
                                    struct zwlr_foreign_toplevel_handle_v1 *toplevel,
                                    const char *appId) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    auto *self = toplevelEventTarget(data);
     std::lock_guard<std::mutex> lock(self->mutex_);
 
     for (auto &w : self->windows_) {
@@ -207,7 +293,7 @@ void ForeignToplevel::handleAppId(void *data,
 void ForeignToplevel::handleOutputEnter(void *data,
                                          struct zwlr_foreign_toplevel_handle_v1 *toplevel,
                                          struct wl_output *output) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    auto *self = toplevelEventTarget(data);
     std::lock_guard<std::mutex> lock(self->mutex_);
 
     for (auto &w : self->windows_) {
@@ -232,7 +318,7 @@ void ForeignToplevel::handleOutputLeave(void *data,
 void ForeignToplevel::handleState(void *data,
                                    struct zwlr_foreign_toplevel_handle_v1 *toplevel,
                                    struct wl_array *state) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    auto *self = toplevelEventTarget(data);
     std::lock_guard<std::mutex> lock(self->mutex_);
 
     for (auto &w : self->windows_) {
@@ -263,7 +349,7 @@ void ForeignToplevel::handleState(void *data,
 
 void ForeignToplevel::handleDone(void *data,
                                   struct zwlr_foreign_toplevel_handle_v1 *toplevel) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    auto *self = toplevelEventTarget(data);
     std::lock_guard<std::mutex> lock(self->mutex_);
 
     for (const auto &w : self->windows_) {
@@ -276,7 +362,7 @@ void ForeignToplevel::handleDone(void *data,
 
 void ForeignToplevel::handleClosed(void *data,
                                     struct zwlr_foreign_toplevel_handle_v1 *toplevel) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    auto *self = toplevelEventTarget(data);
     std::lock_guard<std::mutex> lock(self->mutex_);
     self->removeHandle(toplevel);
 }
@@ -289,7 +375,7 @@ void ForeignToplevel::handleParent(void *data,
 
 void ForeignToplevel::managerFinished(void *data,
                                        struct zwlr_foreign_toplevel_manager_v1 *) {
-    auto *self = static_cast<ForeignToplevel *>(data);
+    auto *self = toplevelEventTarget(data);
     self->available_ = false;
 }
 

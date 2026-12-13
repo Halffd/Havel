@@ -553,6 +553,7 @@ endif()
 if(NOT WINDOWS)
 pkg_check_modules(WAYLAND REQUIRED wayland-client wayland-protocols)
 pkg_check_modules(XKBCOMMON REQUIRED xkbcommon)
+pkg_check_modules(FREETYPE REQUIRED freetype2)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
 # Protocol generation setup
@@ -577,6 +578,10 @@ endfunction()
 # Gamma control protocol (in-tree, wlroots)
 set(GAMMA_XML ${CMAKE_SOURCE_DIR}/protocols/wlr/wlr-gamma-control-unstable-v1.xml)
 generate_wayland_protocol(wlr-gamma-control-unstable-v1 ${GAMMA_XML})
+
+# XDG shell protocol (native UI windows)
+set(XDG_SHELL_XML ${PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml)
+generate_wayland_protocol(xdg-shell ${XDG_SHELL_XML})
 
 # XDG output protocol (system)
 set(XDG_XML ${PROTOCOLS_DIR}/unstable/xdg-output/xdg-output-unstable-v1.xml)
@@ -611,6 +616,8 @@ endif()
 # Create wayland protocols library
 set(ALL_PROTO_SOURCES
   ${PROTO_SOURCES}
+  ${GENERATED_PROTO_DIR}/xdg-shell-client-protocol.h
+  ${GENERATED_PROTO_DIR}/xdg-shell-protocol.c
   ${GENERATED_PROTO_DIR}/wlr-gamma-control-unstable-v1-client-protocol.h
   ${GENERATED_PROTO_DIR}/wlr-gamma-control-unstable-v1-protocol.c
   ${GENERATED_PROTO_DIR}/xdg-output-unstable-v1-client-protocol.h
@@ -884,7 +891,9 @@ list(APPEND CORE_SOURCES
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_HEADLESS)
-  list(APPEND CORE_SOURCES "src/host/ui/NativeBackend.cpp")
+  list(APPEND CORE_SOURCES
+    "src/host/ui/NativeBackend.cpp"
+    "src/host/ui/WaylandClient.cpp")
   add_compile_definitions(HAVE_NATIVE_UI_BACKEND)
 endif()
 
@@ -1421,6 +1430,7 @@ endif()
 list(APPEND COMMON_LIBS
     OpenGL::GL
     ${WAYLAND_LIBRARIES}
+    ${FREETYPE_LIBRARIES}
     ${DBUS_LIBRARIES}
     ${ALSA_LIBRARIES}
     Threads::Threads
@@ -1938,6 +1948,7 @@ target_include_directories(havel_core
         ${CMAKE_SOURCE_DIR}/src/include
     PRIVATE
         ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${FREETYPE_INCLUDE_DIRS}
 )
 if(ENABLE_HAVEL_LANG AND TARGET gen_module_globals)
   add_dependencies(havel_core gen_module_globals)

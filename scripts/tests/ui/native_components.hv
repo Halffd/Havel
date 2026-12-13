@@ -1,4 +1,6 @@
-// Manual-run native component regression. Run with QT_QPA_PLATFORM=offscreen.
+// Manual-run native component regression. Run with QT_QPA_PLATFORM=offscreen,
+// or under ./build.sh's native-ui CI fixture (scripts/ci/native-ui-backend-test.sh)
+// which owns a private Xvfb.
 // Verifies the real backend factories and named kwargs without showing a window.
 
 use ui

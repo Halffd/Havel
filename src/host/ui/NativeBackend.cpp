@@ -1,5 +1,9 @@
 #include "NativeBackend.hpp"
 
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <freetype/ftsynth.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -56,14 +60,31 @@ std::string rgbString(int r, int g, int b) {
 
 } // namespace
 
+namespace {
+// An exported-but-empty variable is "absent", not "present". Treating
+// WAYLAND_DISPLAY="" as a Wayland session sent the X11 fallback path into a
+// Wayland attempt that could never connect, and made a test believe it had
+// verified Wayland while it was running on X11.
+const char *envValue(const char *name) {
+  const char *value = std::getenv(name);
+  return value && *value ? value : nullptr;
+}
+} // namespace
+
 NativeBackend::NativeBackend() = default;
 NativeBackend::~NativeBackend() { shutdown(); }
 
 bool NativeBackend::isAvailable() const {
   if (initialized_) return true;
-  if (std::getenv("HAVEL_HEADLESS") &&
-      std::string(std::getenv("HAVEL_HEADLESS")) == "1") return false;
-  Display *display = XOpenDisplay(nullptr);
+  if (envValue("HAVEL_HEADLESS") &&
+      std::string(envValue("HAVEL_HEADLESS")) == "1") return false;
+  const char *forced = envValue("HAVEL_NATIVE_BACKEND");
+  if (envValue("WAYLAND_DISPLAY") &&
+      (!forced || std::string(forced) != "x11")) return true;
+  const char *nativeDisplay = envValue("HAVEL_NATIVE_DISPLAY");
+  Display *display = XOpenDisplay(nativeDisplay && *nativeDisplay
+                                      ? nativeDisplay
+                                      : nullptr);
   if (!display) return false;
   XCloseDisplay(display);
   return true;
@@ -71,8 +92,49 @@ bool NativeBackend::isAvailable() const {
 
 bool NativeBackend::initialize() {
   if (initialized_) return true;
-  if (!isAvailable()) return false;
-  display_ = XOpenDisplay(nullptr);
+  if (envValue("HAVEL_HEADLESS") &&
+      std::string(envValue("HAVEL_HEADLESS")) == "1") return false;
+  const char *forced = envValue("HAVEL_NATIVE_BACKEND");
+  const bool forceWayland = forced && std::string(forced) == "wayland";
+  const bool forceX11 = forced && std::string(forced) == "x11";
+  const char *waylandDisplay = envValue("WAYLAND_DISPLAY");
+  if (forceWayland && !waylandDisplay) return false;
+  if (waylandDisplay && !forceX11) {
+    initializeWaylandCallbacks();
+    if (wayland_ && wayland_->initialize()) {
+      // Wayland is the transport; rendering must not depend on a font being
+      // installed, so faces are loaded best-effort and text falls back empty.
+      useWayland_ = true;
+      initialized_ = true;
+      shuttingDown_ = false;
+      FT_Library library = nullptr;
+      if (FT_Init_FreeType(&library) == 0) {
+        ftLibrary_ = library;
+        std::vector<std::string> fonts;
+        if (const char *custom = envValue("HAVEL_NATIVE_FONT")) fonts.push_back(custom);
+        fonts.insert(fonts.end(), {"/usr/share/fonts/TTF/DejaVuSans.ttf",
+                                   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                                   "/usr/share/fonts/dejavu/DejaVuSans.ttf"});
+        for (const auto &path : fonts) {
+          FT_Face face = nullptr;
+          if (FT_New_Face(library, path.c_str(), 0, &face) == 0) {
+            ftFace_ = face;
+            FT_Set_Pixel_Sizes(face, 0, 12);
+            break;
+          }
+        }
+      }
+      return true;
+    }
+    wayland_.reset();
+    if (forceWayland) return false;
+  }
+
+  // Honor an explicit display first, then fall back to the ambient DISPLAY.
+  // XOpenDisplay(nullptr) resolves the environment itself, so an empty
+  // "HAVEL_NATIVE_DISPLAY" must not be passed through as a display name.
+  const char *nativeDisplay = envValue("HAVEL_NATIVE_DISPLAY");
+  display_ = XOpenDisplay(nativeDisplay ? nativeDisplay : nullptr);
   if (!display_) return false;
   font_ = XLoadQueryFont(display_, "fixed");
   if (!font_) font_ = XLoadQueryFont(display_, "9x15");
@@ -90,6 +152,42 @@ bool NativeBackend::initialize() {
   return true;
 }
 
+void NativeBackend::initializeWaylandCallbacks() {
+  WaylandClient::Callbacks callbacks;
+  callbacks.configure = [this](uint32_t id, int width, int height) {
+    auto *state = stateFor(id);
+    if (!state) return;
+    if (width > 0 && height > 0) {
+      state->width = width;
+      state->height = height;
+      state->root->set("width", static_cast<int64_t>(width))
+          .set("height", static_cast<int64_t>(height));
+    }
+    redraw(state->id);
+  };
+  callbacks.close = [this](uint32_t id) {
+    if (auto *state = stateFor(id)) emit(state->root, "close");
+    closeXWindow(id, true);
+  };
+  callbacks.button = [this](uint32_t id, int x, int y, unsigned button,
+                            bool pressed) {
+    handleButton(id, x, y, button, pressed);
+  };
+  callbacks.motion = [this](uint32_t id, int x, int y) {
+    auto *state = stateFor(id);
+    auto element = state ? resolve(state->pressed) : nullptr;
+    if (state && element && element->type == ui::ElementType::SLIDER)
+      updateSlider(*state, element, x);
+    else if (element)
+      emit(element, "mousemove", x, y);
+  };
+  callbacks.key = [this](uint32_t id, uint32_t keysym, bool pressed,
+                         const std::string &utf8) {
+    handleInputKey(id, keysym, utf8, pressed);
+  };
+  wayland_ = std::make_unique<WaylandClient>(std::move(callbacks));
+}
+
 void NativeBackend::shutdown() {
   if (!initialized_) return;
   shuttingDown_ = true;
@@ -98,16 +196,24 @@ void NativeBackend::shutdown() {
   ids.reserve(windows_.size());
   for (const auto &[id, state] : windows_) ids.push_back(id);
   for (auto id : ids) closeXWindow(id, true, false);
-  if (trayWindow_) XDestroyWindow(display_, trayWindow_);
-  if (trayMenuWindow_) XDestroyWindow(display_, trayMenuWindow_);
+  if (!useWayland_) {
+    if (trayWindow_) XDestroyWindow(display_, trayWindow_);
+    if (trayMenuWindow_) XDestroyWindow(display_, trayMenuWindow_);
+  }
   trayWindow_ = 0;
   trayMenuWindow_ = 0;
   elements_.clear();
   images_.clear();
   if (font_) XFreeFont(display_, font_);
   font_ = nullptr;
-  XCloseDisplay(display_);
+  if (display_) XCloseDisplay(display_);
   display_ = nullptr;
+  if (ftFace_) FT_Done_Face(static_cast<FT_Face>(ftFace_));
+  if (ftLibrary_) FT_Done_FreeType(static_cast<FT_Library>(ftLibrary_));
+  ftFace_ = nullptr;
+  ftLibrary_ = nullptr;
+  wayland_.reset();
+  useWayland_ = false;
   initialized_ = false;
   shuttingDown_ = false;
 }
@@ -329,9 +435,31 @@ const NativeBackend::TopLevel *NativeBackend::stateFor(x11::Window id) const {
 x11::Window NativeBackend::createTopLevel(
     const std::shared_ptr<ui::UIElement> &root, bool utility,
     bool overrideRedirect) {
-  if (!display_ || !root) return 0;
+  if (!root) return 0;
   int width = std::max(1, intProp(root, "width", intProp(root, "w", 640)));
   int height = std::max(1, intProp(root, "height", intProp(root, "h", 480)));
+  std::string title = stringProp(root, "title", "Havel UI");
+
+  if (useWayland_) {
+    auto surface = wayland_->createSurface(title, width, height);
+    if (!surface) return 0;
+    auto id = static_cast<x11::Window>(surface->id);
+    TopLevel state;
+    state.root = root;
+    state.id = id;
+    state.waylandSurface = std::move(surface);
+    state.width = width;
+    state.height = height;
+    state.utility = utility;
+    state.overrideRedirect = overrideRedirect;
+    windows_.emplace(id, std::move(state));
+    root->nativeHandle = reinterpret_cast<void *>(static_cast<uintptr_t>(id));
+    markRealized(root, id, true);
+    layout(*stateFor(id));
+    return id;
+  }
+
+  if (!display_) return 0;
   int x = intProp(root, "x", 0);
   int y = intProp(root, "y", 0);
   auto id = XCreateSimpleWindow(display_, DefaultRootWindow(display_), x, y,
@@ -341,7 +469,6 @@ x11::Window NativeBackend::createTopLevel(
                    ButtonReleaseMask | PointerMotionMask | StructureNotifyMask |
                    FocusChangeMask);
   XSetWMProtocols(display_, id, &wmDelete_, 1);
-  std::string title = stringProp(root, "title", "Havel UI");
   XStoreName(display_, id, title.c_str());
   XChangeProperty(display_, id, netWmName_, utf8String_, 8, PropModeReplace,
                   reinterpret_cast<const unsigned char *>(title.data()), title.size());
@@ -399,21 +526,23 @@ void NativeBackend::show(std::shared_ptr<ui::UIElement> element) {
   realize(element);
   auto *state = stateFor(element);
   if (!state) return;
-  XMapRaised(display_, state->id);
+  if (useWayland_) wayland_->show(state->id);
+  else XMapRaised(display_, state->id);
   state->visible = true;
   state->root->visible = true;
   activeWindow_ = state->id;
   redraw(state->id);
-  XFlush(display_);
+  if (display_) XFlush(display_);
 }
 
 void NativeBackend::hide(std::shared_ptr<ui::UIElement> element) {
   auto *state = stateFor(element);
   if (!state) return;
-  XUnmapWindow(display_, state->id);
+  if (useWayland_) wayland_->hide(state->id);
+  else XUnmapWindow(display_, state->id);
   state->visible = false;
   state->root->visible = false;
-  XFlush(display_);
+  if (display_) XFlush(display_);
 }
 
 void NativeBackend::closeXWindow(x11::Window id, bool destroy, bool notify) {
@@ -421,7 +550,8 @@ void NativeBackend::closeXWindow(x11::Window id, bool destroy, bool notify) {
   if (found == windows_.end() || found->second.closing) return;
   auto root = found->second.root;
   found->second.closing = true;
-  if (destroy && display_) XDestroyWindow(display_, id);
+  if (destroy && useWayland_) wayland_->destroySurface(id);
+  else if (destroy && display_) XDestroyWindow(display_, id);
   if (found->second.gc) XFreeGC(display_, found->second.gc);
   if (activeWindow_ == id) activeWindow_ = 0;
   if (trayWindow_ == id) trayWindow_ = 0;
@@ -554,6 +684,31 @@ void NativeBackend::layoutElement(TopLevel &state,
 }
 
 unsigned long NativeBackend::color(const std::string &name) {
+  if (useWayland_) {
+    static const std::unordered_map<std::string, unsigned long> named = {
+        {"black", 0x000000}, {"white", 0xffffff}, {"red", 0xff0000},
+        {"green", 0x008000}, {"blue", 0x0000ff}, {"transparent", 0x000000}};
+    if (auto found = named.find(name); found != named.end()) return found->second;
+    if (name.size() == 7 && name[0] == '#') {
+      try {
+        return std::stoul(name.substr(1), nullptr, 16);
+      } catch (const std::exception &) {
+        return 0;
+      }
+    }
+    if (name.size() == 4 && name[0] == '#') {
+      try {
+        unsigned value = std::stoul(name.substr(1), nullptr, 16);
+        unsigned r = (value >> 8) & 0xf;
+        unsigned g = (value >> 4) & 0xf;
+        unsigned b = value & 0xf;
+        return (r * 17 << 16) | (g * 17 << 8) | b * 17;
+      } catch (const std::exception &) {
+        return 0;
+      }
+    }
+    return 0x202020;
+  }
   if (!display_) return 0;
   XColor color{};
   if (!XParseColor(display_, DefaultColormap(display_, DefaultScreen(display_)),
@@ -569,20 +724,174 @@ int NativeBackend::textWidth(const std::string &value) const {
 }
 
 void NativeBackend::setForeground(TopLevel &state, const std::string &name) {
-  XSetForeground(display_, state.gc, color(name));
+  if (useWayland_) state.foreground = color(name);
+  else XSetForeground(display_, state.gc, color(name));
+}
+
+void NativeBackend::drawPoint(TopLevel &state, int x, int y) {
+  if (!useWayland_) {
+    XDrawPoint(display_, state.id, state.gc, x, y);
+    return;
+  }
+  auto &surface = *state.waylandSurface;
+  if (x < 0 || y < 0 || x >= surface.width || y >= surface.height) return;
+  surface.pixels[static_cast<std::size_t>(y) * surface.width + x] =
+      static_cast<uint32_t>(state.foreground);
+}
+
+void NativeBackend::fillRectangle(TopLevel &state, int x, int y, int w, int h) {
+  if (!useWayland_) {
+    XFillRectangle(display_, state.id, state.gc, x, y, w, h);
+    return;
+  }
+  int x2 = std::min(x + w, state.waylandSurface->width);
+  int y2 = std::min(y + h, state.waylandSurface->height);
+  for (int py = std::max(0, y); py < y2; ++py)
+    for (int px = std::max(0, x); px < x2; ++px) drawPoint(state, px, py);
+}
+
+void NativeBackend::drawLine(TopLevel &state, int x1, int y1, int x2, int y2) {
+  if (!useWayland_) {
+    XDrawLine(display_, state.id, state.gc, x1, y1, x2, y2);
+    return;
+  }
+  int dx = std::abs(x2 - x1);
+  int sx = x1 < x2 ? 1 : -1;
+  int dy = -std::abs(y2 - y1);
+  int sy = y1 < y2 ? 1 : -1;
+  int error = dx + dy;
+  while (true) {
+    drawPoint(state, x1, y1);
+    if (x1 == x2 && y1 == y2) break;
+    int twice = 2 * error;
+    if (twice >= dy) { error += dy; x1 += sx; }
+    if (twice <= dx) { error += dx; y1 += sy; }
+  }
+}
+
+void NativeBackend::drawRectangle(TopLevel &state, int x, int y, int w, int h) {
+  if (!useWayland_) {
+    XDrawRectangle(display_, state.id, state.gc, x, y, w, h);
+    return;
+  }
+  drawLine(state, x, y, x + w, y);
+  drawLine(state, x + w, y, x + w, y + h);
+  drawLine(state, x + w, y + h, x, y + h);
+  drawLine(state, x, y + h, x, y);
+}
+
+void NativeBackend::drawArc(TopLevel &state, int x, int y, int w, int h,
+                            int start, int span) {
+  if (!useWayland_) {
+    XDrawArc(display_, state.id, state.gc, x, y, w, h, start, span);
+    return;
+  }
+  constexpr double pi = 3.14159265358979323846;
+  double cx = x + w / 2.0;
+  double cy = y + h / 2.0;
+  double rx = w / 2.0;
+  double ry = h / 2.0;
+  int px = 0;
+  int py = 0;
+  for (int degree = 0; degree <= span; degree += 64) {
+    double angle = (start + degree) / 64.0 * pi / 180.0;
+    int nx = static_cast<int>(cx + std::cos(angle) * rx);
+    int ny = static_cast<int>(cy - std::sin(angle) * ry);
+    if (degree) drawLine(state, px, py, nx, ny);
+    px = nx;
+    py = ny;
+  }
+}
+
+void NativeBackend::fillArc(TopLevel &state, int x, int y, int w, int h,
+                            int start, int span) {
+  if (!useWayland_) {
+    XFillArc(display_, state.id, state.gc, x, y, w, h, start, span);
+    return;
+  }
+  constexpr double pi = 3.14159265358979323846;
+  double cx = x + w / 2.0;
+  double cy = y + h / 2.0;
+  double rx = std::max(1.0, w / 2.0);
+  double ry = std::max(1.0, h / 2.0);
+  for (int py = y; py <= y + h; ++py) {
+    for (int px = x; px <= x + w; ++px) {
+      double nx = (px - cx) / rx;
+      double ny = (cy - py) / ry;
+      if (nx * nx + ny * ny > 1.0) continue;
+      double angle = std::atan2(ny, nx) * 180.0 / pi;
+      if (angle < 0) angle += 360.0;
+      double begin = start / 64.0;
+      double extent = span / 64.0;
+      double relative = std::fmod(angle - begin + 360.0, 360.0);
+      if (extent >= 360.0 || relative <= extent) drawPoint(state, px, py);
+    }
+  }
 }
 
 void NativeBackend::drawText(TopLevel &state, const Rect &rect,
                              const std::string &value,
                              const std::string &colorName,
                              const std::string &align, bool bold) {
-  if (!font_ || value.empty()) return;
+  if (value.empty()) return;
   int width = textWidth(value);
   int x = rect.x + 4;
   if (align == "center") x = rect.x + std::max(2, (rect.w - width) / 2);
   else if (align == "right") x = rect.x + std::max(2, rect.w - width - 4);
-  int baseline = rect.y + std::max(font_->ascent, (rect.h + font_->ascent - font_->descent) / 2);
   setForeground(state, colorName);
+
+  if (useWayland_) {
+    auto face = static_cast<FT_Face>(ftFace_);
+    auto &surface = *state.waylandSurface;
+    if (!face) return;
+    int baseline = rect.y + (rect.h + 12) / 2;
+    int penX = x;
+    for (std::size_t offset = 0; offset < value.size();) {
+      uint32_t codepoint = static_cast<unsigned char>(value[offset++]);
+      if ((codepoint & 0xe0) == 0xc0 && offset < value.size()) {
+        uint32_t b1 = static_cast<unsigned char>(value[offset++]) & 0x3f;
+        codepoint = ((codepoint & 0x1f) << 6) | b1;
+      } else if ((codepoint & 0xf0) == 0xe0 && offset + 1 < value.size()) {
+        uint32_t b1 = static_cast<unsigned char>(value[offset++]) & 0x3f;
+        uint32_t b2 = static_cast<unsigned char>(value[offset++]) & 0x3f;
+        codepoint = ((codepoint & 0x0f) << 12) | (b1 << 6) | b2;
+      } else if ((codepoint & 0xf8) == 0xf0 && offset + 2 < value.size()) {
+        uint32_t b1 = static_cast<unsigned char>(value[offset++]) & 0x3f;
+        uint32_t b2 = static_cast<unsigned char>(value[offset++]) & 0x3f;
+        uint32_t b3 = static_cast<unsigned char>(value[offset++]) & 0x3f;
+        codepoint = ((codepoint & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3;
+      }
+      if (FT_Load_Char(face, codepoint, FT_LOAD_RENDER) != 0) continue;
+      if (bold) FT_GlyphSlot_Embolden(face->glyph);
+      const auto &bitmap = face->glyph->bitmap;
+      for (unsigned int row = 0; row < bitmap.rows; ++row) {
+        for (unsigned int column = 0; column < bitmap.width; ++column) {
+          unsigned char alpha = bitmap.buffer[row * bitmap.pitch + column];
+          if (!alpha) continue;
+          int px = penX + face->glyph->bitmap_left + static_cast<int>(column);
+          int py = baseline - face->glyph->bitmap_top + static_cast<int>(row);
+          if (px < rect.x || py < rect.y || px >= rect.x + rect.w ||
+              py >= rect.y + rect.h || px < 0 || py < 0 ||
+              px >= surface.width || py >= surface.height) continue;
+          auto &pixel = surface.pixels[static_cast<std::size_t>(py) * surface.width + px];
+          unsigned r = (state.foreground >> 16) & 0xff;
+          unsigned g = (state.foreground >> 8) & 0xff;
+          unsigned b = state.foreground & 0xff;
+          unsigned oldR = (pixel >> 16) & 0xff;
+          unsigned oldG = (pixel >> 8) & 0xff;
+          unsigned oldB = pixel & 0xff;
+          pixel = ((r * alpha + oldR * (255 - alpha)) / 255 << 16) |
+                  ((g * alpha + oldG * (255 - alpha)) / 255 << 8) |
+                  ((b * alpha + oldB * (255 - alpha)) / 255);
+        }
+      }
+      penX += face->glyph->advance.x >> 6;
+    }
+    return;
+  }
+
+  if (!font_) return;
+  int baseline = rect.y + std::max(font_->ascent, (rect.h + font_->ascent - font_->descent) / 2);
   XRectangle clip{static_cast<short>(rect.x), static_cast<short>(rect.y),
                   static_cast<unsigned short>(std::max(0, rect.w)),
                   static_cast<unsigned short>(std::max(0, rect.h))};
@@ -646,7 +955,7 @@ void NativeBackend::drawImage(TopLevel &state, const Rect &rect,
       std::size_t offset = (static_cast<std::size_t>(sy) * image->width + sx) * 3;
       setForeground(state, rgbString(image->rgb[offset], image->rgb[offset + 1],
                                     image->rgb[offset + 2]));
-      XDrawPoint(display_, state.id, state.gc, rect.x + x, rect.y + y);
+      drawPoint(state, rect.x + x, rect.y + y);
     }
   }
 }
@@ -660,7 +969,7 @@ void NativeBackend::drawElement(TopLevel &state,
   std::string background = stringProp(element, "background");
   if (!background.empty()) {
     setForeground(state, background);
-    XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w, rect.h);
+    fillRectangle(state, rect.x, rect.y, rect.w, rect.h);
   }
   std::string foreground = stringProp(element, "color", "#202020");
   if (type == ui::ElementType::TEXT || type == ui::ElementType::LABEL) {
@@ -668,15 +977,15 @@ void NativeBackend::drawElement(TopLevel &state,
              stringProp(element, "align", "left"), boolProp(element, "bold"));
   } else if (type == ui::ElementType::BUTTON) {
     setForeground(state, state.pressed == element->id ? "#a8c8e8" : "#d8d8d8");
-    XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w, rect.h);
+    fillRectangle(state, rect.x, rect.y, rect.w, rect.h);
     setForeground(state, "#505050");
-    XDrawRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w - 1, rect.h - 1);
+    drawRectangle(state, rect.x, rect.y, rect.w - 1, rect.h - 1);
     drawText(state, rect, stringProp(element, "text"), foreground, "center");
   } else if (type == ui::ElementType::INPUT || type == ui::ElementType::TEXTAREA) {
     setForeground(state, "#ffffff");
-    XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w, rect.h);
+    fillRectangle(state, rect.x, rect.y, rect.w, rect.h);
     setForeground(state, state.focused == element->id ? "#3070c0" : "#808080");
-    XDrawRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w - 1, rect.h - 1);
+    drawRectangle(state, rect.x, rect.y, rect.w - 1, rect.h - 1);
     std::string value = stringProp(element, "value");
     std::string displayed = value.empty() ? stringProp(element, "placeholder") : value;
     if (!value.empty() && boolProp(element, "password"))
@@ -684,13 +993,13 @@ void NativeBackend::drawElement(TopLevel &state,
     drawText(state, rect, displayed, value.empty() ? "#888888" : foreground);
   } else if (type == ui::ElementType::CHECKBOX || type == ui::ElementType::TOGGLE) {
     setForeground(state, foreground);
-    XDrawRectangle(display_, state.id, state.gc, rect.x + 2, rect.y + 5, 16, 16);
+    drawRectangle(state, rect.x + 2, rect.y + 5, 16, 16);
     bool checked = type == ui::ElementType::CHECKBOX ? boolProp(element, "checked")
                                                      : boolProp(element, "value");
     if (checked) {
-      XDrawLine(display_, state.id, state.gc, rect.x + 4, rect.y + 13,
+      drawLine(state, rect.x + 4, rect.y + 13,
                 rect.x + 8, rect.y + 18);
-      XDrawLine(display_, state.id, state.gc, rect.x + 8, rect.y + 18,
+      drawLine(state, rect.x + 8, rect.y + 18,
                 rect.x + 17, rect.y + 7);
     }
     Rect labelRect{rect.x + 25, rect.y, rect.w - 25, rect.h};
@@ -701,31 +1010,31 @@ void NativeBackend::drawElement(TopLevel &state,
     int value = std::clamp(intProp(element, "value", min), min, max);
     int handle = rect.x + (rect.w - 12) * (value - min) / (max - min);
     setForeground(state, "#808080");
-    XDrawLine(display_, state.id, state.gc, rect.x, rect.y + rect.h / 2,
+    drawLine(state, rect.x, rect.y + rect.h / 2,
               rect.x + rect.w - 1, rect.y + rect.h / 2);
     setForeground(state, "#4080c0");
-    XFillRectangle(display_, state.id, state.gc, handle, rect.y + 3, 12, rect.h - 6);
+    fillRectangle(state, handle, rect.y + 3, 12, rect.h - 6);
   } else if (type == ui::ElementType::DROPDOWN) {
     setForeground(state, "#ffffff");
-    XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w, rect.h);
+    fillRectangle(state, rect.x, rect.y, rect.w, rect.h);
     setForeground(state, "#606060");
-    XDrawRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w - 1, rect.h - 1);
+    drawRectangle(state, rect.x, rect.y, rect.w - 1, rect.h - 1);
     drawText(state, rect, stringProp(element, "value", "Select"), foreground);
     drawText(state, {rect.x + rect.w - 22, rect.y, 18, rect.h}, "v", foreground, "center");
   } else if (type == ui::ElementType::PROGRESS) {
     setForeground(state, "#d0d0d0");
-    XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w, rect.h);
+    fillRectangle(state, rect.x, rect.y, rect.w, rect.h);
     int max = std::max(1, intProp(element, "max", 100));
     int value = std::clamp(intProp(element, "value", 0), 0, max);
     setForeground(state, "#4080c0");
-    XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w * value / max, rect.h);
+    fillRectangle(state, rect.x, rect.y, rect.w * value / max, rect.h);
   } else if (type == ui::ElementType::SPINNER) {
     setForeground(state, "#4080c0");
-    XDrawArc(display_, state.id, state.gc, rect.x + 3, rect.y + 3,
+    drawArc(state, rect.x + 3, rect.y + 3,
              rect.w - 6, rect.h - 6, 30 * 64, 270 * 64);
   } else if (type == ui::ElementType::DIVIDER || type == ui::ElementType::MENU_SEP) {
     setForeground(state, "#a0a0a0");
-    XDrawLine(display_, state.id, state.gc, rect.x, rect.y + rect.h / 2,
+    drawLine(state, rect.x, rect.y + rect.h / 2,
               rect.x + rect.w - 1, rect.y + rect.h / 2);
   } else if (type == ui::ElementType::ICON) {
     drawText(state, rect, stringProp(element, "name", "?"), foreground, "center");
@@ -747,21 +1056,47 @@ void NativeBackend::redraw(const std::shared_ptr<ui::UIElement> &element) {
 
 void NativeBackend::redraw(x11::Window id) {
   auto *state = stateFor(id);
-  if (!state || !display_) return;
+  if (!state || (!display_ && !useWayland_)) return;
+  int width = std::max(1, intProp(state->root, "width", state->width));
+  int height = std::max(1, intProp(state->root, "height", state->height));
+  if (width != state->width || height != state->height) {
+    state->width = width;
+    state->height = height;
+    if (useWayland_) {
+      state->waylandSurface->width = width;
+      state->waylandSurface->height = height;
+      state->waylandSurface->pixels.assign(
+          static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
+    } else {
+      XResizeWindow(display_, id, width, height);
+    }
+  }
   layout(*state);
   setForeground(*state, "#f4f4f4");
-  XFillRectangle(display_, id, state->gc, 0, 0, state->width, state->height);
+  fillRectangle(*state, 0, 0, state->width, state->height);
   drawElement(*state, state->root);
   for (const auto &[rect, index] : state->dropdownOptions) {
     auto options = splitOptions(stringProp(resolve(state->openDropdown), "options"));
     if (index >= options.size()) continue;
     setForeground(*state, "#ffffff");
-    XFillRectangle(display_, id, state->gc, rect.x, rect.y, rect.w, rect.h);
+    fillRectangle(*state, rect.x, rect.y, rect.w, rect.h);
     setForeground(*state, "#606060");
-    XDrawRectangle(display_, id, state->gc, rect.x, rect.y, rect.w - 1, rect.h - 1);
+    drawRectangle(*state, rect.x, rect.y, rect.w - 1, rect.h - 1);
     drawText(*state, rect, options[index], "#202020");
   }
-  XFlush(display_);
+  if (useWayland_) {
+    if (state->opacity < 1.0) {
+      for (auto &pixel : state->waylandSurface->pixels) {
+        unsigned r = ((pixel >> 16) & 0xff) * state->opacity;
+        unsigned g = ((pixel >> 8) & 0xff) * state->opacity;
+        unsigned b = (pixel & 0xff) * state->opacity;
+        pixel = (r << 16) | (g << 8) | b;
+      }
+    }
+    wayland_->present(*state->waylandSurface);
+  } else {
+    XFlush(display_);
+  }
 }
 
 std::shared_ptr<ui::UIElement> NativeBackend::hitTest(TopLevel &state, int x, int y) const {
@@ -905,6 +1240,16 @@ void NativeBackend::handleButton(x11::Window id, int x, int y,
 }
 
 void NativeBackend::handleKey(x11::Window id, const x11::XKeyEvent &event) {
+  KeySym symbol = XLookupKeysym(const_cast<x11::XKeyEvent *>(&event), 0);
+  char text[64];
+  int count = XLookupString(const_cast<x11::XKeyEvent *>(&event), text,
+                            sizeof(text), nullptr, nullptr);
+  handleInputKey(id, symbol, std::string(text, count > 0 ? count : 0), true);
+}
+
+void NativeBackend::handleInputKey(x11::Window id, uint32_t keysym,
+                                   const std::string &utf8, bool pressed) {
+  if (!pressed) return;
   auto *state = stateFor(id);
   if (!state) return;
   auto element = resolve(state->focused);
@@ -913,30 +1258,23 @@ void NativeBackend::handleKey(x11::Window id, const x11::XKeyEvent &event) {
   std::string value = stringProp(element, "value");
   std::size_t &cursor = state->cursors[element->id];
   cursor = std::min(cursor, value.size());
-  // Xlib's API predates const-correctness; XLookupKeysym only reads.
-  KeySym symbol = XLookupKeysym(const_cast<x11::XKeyEvent *>(&event), 0);
-  if (symbol == XK_BackSpace) {
+  if (keysym == XK_BackSpace) {
     if (cursor > 0) value.erase(--cursor, 1);
-  } else if (symbol == XK_Delete) {
+  } else if (keysym == XK_Delete) {
     if (cursor < value.size()) value.erase(cursor, 1);
-  } else if (symbol == XK_Left) {
+  } else if (keysym == XK_Left) {
     if (cursor > 0) --cursor;
-  } else if (symbol == XK_Right) {
+  } else if (keysym == XK_Right) {
     if (cursor < value.size()) ++cursor;
-  } else if (symbol == XK_Home) {
+  } else if (keysym == XK_Home) {
     cursor = 0;
-  } else if (symbol == XK_End) {
+  } else if (keysym == XK_End) {
     cursor = value.size();
-  } else if (symbol == XK_Return || symbol == XK_KP_Enter) {
+  } else if (keysym == XK_Return || keysym == XK_KP_Enter) {
     emit(element, "change", value);
     emit(element, "submit", value);
   } else {
-    char text[64];
-    // Same const_cast as the XLookupKeysym call above - Xlib predates const.
-    int count = XLookupString(const_cast<x11::XKeyEvent *>(&event), text,
-                              sizeof(text), nullptr, nullptr);
-    for (int i = 0; i < count; ++i) {
-      unsigned char c = static_cast<unsigned char>(text[i]);
+    for (unsigned char c : utf8) {
       if (c >= 32 && c != 127) value.insert(value.begin() + cursor++, c);
     }
   }
@@ -1000,6 +1338,12 @@ void NativeBackend::handleEvent(const x11::XEvent &event) {
 }
 
 void NativeBackend::pumpEvents(int timeoutMs) {
+  if (useWayland_) {
+    wayland_->pumpEvents(timeoutMs);
+    expireNotifications();
+    if (idleCallback_) idleCallback_();
+    return;
+  }
   if (!display_) return;
   auto deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
   do {
@@ -1094,7 +1438,7 @@ void NativeBackend::drawCanvas(TopLevel &state,
                                const std::shared_ptr<ui::UIElement> &element,
                                const Rect &rect) {
   setForeground(state, "#ffffff");
-  XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w, rect.h);
+  fillRectangle(state, rect.x, rect.y, rect.w, rect.h);
   std::string pen = element->canvasStrokeColor;
   std::string fill = element->canvasFillColor;
   int lineWidth = std::max(1, static_cast<int>(element->canvasStrokeWidth));
@@ -1110,7 +1454,7 @@ void NativeBackend::drawCanvas(TopLevel &state,
   XRectangle clip{static_cast<short>(rect.x), static_cast<short>(rect.y),
                   static_cast<unsigned short>(rect.w),
                   static_cast<unsigned short>(rect.h)};
-  XSetClipRectangles(display_, state.gc, 0, 0, &clip, 1, 0);
+  if (!useWayland_) XSetClipRectangles(display_, state.gc, 0, 0, &clip, 1, 0);
   for (const auto &command : element->canvasCommands) {
     const auto &type = command.type;
     if (type == ui::CanvasCmdType::SET_COLOR || type == ui::CanvasCmdType::SET_STROKE) {
@@ -1127,23 +1471,23 @@ void NativeBackend::drawCanvas(TopLevel &state,
     }
     if (type == ui::CanvasCmdType::SET_FONT || type == "begin_stroke" ||
         type == "end_stroke") continue;
-    XSetLineAttributes(display_, state.gc, lineWidth, LineSolid, CapRound, JoinRound);
+    if (!useWayland_) XSetLineAttributes(display_, state.gc, lineWidth, LineSolid, CapRound, JoinRound);
     if (type == ui::CanvasCmdType::CLEAR) {
       setForeground(state, "#ffffff");
-      XFillRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w, rect.h);
+      fillRectangle(state, rect.x, rect.y, rect.w, rect.h);
     } else if (type == ui::CanvasCmdType::LINE) {
       setForeground(state, pen);
-      XDrawLine(display_, state.id, state.gc,
+      drawLine(state,
                 rect.x + command.getParam("x1", 0), rect.y + command.getParam("y1", 0),
                 rect.x + command.getParam("x2", 0), rect.y + command.getParam("y2", 0));
     } else if (type == ui::CanvasCmdType::RECT) {
       setForeground(state, pen);
-      XDrawRectangle(display_, state.id, state.gc,
+      drawRectangle(state,
                      rect.x + command.getParam("x", 0), rect.y + command.getParam("y", 0),
                      command.getParam("w", 0), command.getParam("h", 0));
     } else if (type == ui::CanvasCmdType::FILL_RECT) {
       setForeground(state, fill == "transparent" ? pen : fill);
-      XFillRectangle(display_, state.id, state.gc,
+      fillRectangle(state,
                      rect.x + command.getParam("x", 0), rect.y + command.getParam("y", 0),
                      command.getParam("w", 0), command.getParam("h", 0));
     } else if (type == ui::CanvasCmdType::CIRCLE || type == ui::CanvasCmdType::FILL_CIRCLE) {
@@ -1152,13 +1496,13 @@ void NativeBackend::drawCanvas(TopLevel &state,
       int y = rect.y + command.getParam("cy", 0) - r;
       setForeground(state, type == ui::CanvasCmdType::FILL_CIRCLE && fill != "transparent" ? fill : pen);
       if (type == ui::CanvasCmdType::FILL_CIRCLE)
-        XFillArc(display_, state.id, state.gc, x, y, 2 * r, 2 * r, 0, 360 * 64);
+        fillArc(state, x, y, 2 * r, 2 * r, 0, 360 * 64);
       else
-        XDrawArc(display_, state.id, state.gc, x, y, 2 * r, 2 * r, 0, 360 * 64);
+        drawArc(state, x, y, 2 * r, 2 * r, 0, 360 * 64);
     } else if (type == ui::CanvasCmdType::ARC) {
       int r = command.getParam("r", 0);
       setForeground(state, pen);
-      XDrawArc(display_, state.id, state.gc,
+      drawArc(state,
                rect.x + command.getParam("cx", 0) - r,
                rect.y + command.getParam("cy", 0) - r, 2 * r, 2 * r,
                command.getParam("start", 0) * 64, command.getParam("span", 0) * 64);
@@ -1173,7 +1517,7 @@ void NativeBackend::drawCanvas(TopLevel &state,
       int x = command.getParam("x", 0);
       int y = command.getParam("y", 0);
       setForeground(state, pen);
-      XDrawLine(display_, state.id, state.gc, rect.x + lastX, rect.y + lastY,
+      drawLine(state, rect.x + lastX, rect.y + lastY,
                 rect.x + x, rect.y + y);
       lastX = x;
       lastY = y;
@@ -1188,7 +1532,7 @@ void NativeBackend::drawCanvas(TopLevel &state,
         double u = 1.0 - t;
         int x = static_cast<int>(u*u*u*x0 + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3);
         int y = static_cast<int>(u*u*u*y0 + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3);
-        XDrawLine(display_, state.id, state.gc, rect.x + x0, rect.y + y0,
+        drawLine(state, rect.x + x0, rect.y + y0,
                   rect.x + x, rect.y + y);
         x0 = x;
         y0 = y;
@@ -1202,10 +1546,10 @@ void NativeBackend::drawCanvas(TopLevel &state,
                 paramString(command, "path"));
     }
   }
-  XSetLineAttributes(display_, state.gc, 1, LineSolid, CapRound, JoinRound);
-  XSetClipMask(display_, state.gc, x11::XNone);
+  if (!useWayland_) XSetLineAttributes(display_, state.gc, 1, LineSolid, CapRound, JoinRound);
+  if (!useWayland_) XSetClipMask(display_, state.gc, x11::XNone);
   setForeground(state, "#606060");
-  XDrawRectangle(display_, state.id, state.gc, rect.x, rect.y, rect.w - 1, rect.h - 1);
+  drawRectangle(state, rect.x, rect.y, rect.w - 1, rect.h - 1);
 }
 
 void NativeBackend::canvasFlush(std::shared_ptr<ui::UIElement> canvas) {
@@ -1254,6 +1598,32 @@ void NativeBackend::canvasFill(std::shared_ptr<ui::UIElement> canvas,
   if (!canvas || !state) return;
   auto rect = state->rects[canvas->id];
   if (x < 0 || y < 0 || x >= rect.w || y >= rect.h) return;
+  if (useWayland_) {
+    auto &surface = *state->waylandSurface;
+    unsigned long target = surface.pixels[
+        static_cast<std::size_t>(rect.y + y) * surface.width + rect.x + x];
+    unsigned long replacement = color(canvas->canvasFillColor == "transparent"
+                                          ? canvas->canvasStrokeColor
+                                          : canvas->canvasFillColor);
+    if (target != replacement) {
+      std::vector<std::pair<int, int>> pending{{x, y}};
+      while (!pending.empty()) {
+        auto [px, py] = pending.back();
+        pending.pop_back();
+        if (px < 0 || py < 0 || px >= rect.w || py >= rect.h) continue;
+        auto &pixel = surface.pixels[
+            static_cast<std::size_t>(rect.y + py) * surface.width + rect.x + px];
+        if (pixel != target) continue;
+        pixel = replacement;
+        pending.push_back({px - 1, py});
+        pending.push_back({px + 1, py});
+        pending.push_back({px, py - 1});
+        pending.push_back({px, py + 1});
+      }
+      wayland_->present(surface);
+    }
+    return;
+  }
   XImage *image = XGetImage(display_, state->id, rect.x, rect.y, rect.w, rect.h,
                             AllPlanes, ZPixmap);
   if (!image) return;
@@ -1434,7 +1804,8 @@ void NativeBackend::trayNotify(const std::string &title,
 void NativeBackend::trayShow() {
   if (!trayWindow_) trayIcon(trayIconPath_, trayTooltip_);
   if (auto *state = stateFor(trayWindow_)) {
-    XMapRaised(display_, trayWindow_);
+    if (useWayland_) wayland_->show(trayWindow_);
+    else XMapRaised(display_, trayWindow_);
     state->visible = true;
     state->root->visible = true;
     redraw(trayWindow_);
@@ -1443,7 +1814,8 @@ void NativeBackend::trayShow() {
 
 void NativeBackend::trayHide() {
   if (auto *state = stateFor(trayWindow_)) {
-    XUnmapWindow(display_, trayWindow_);
+    if (useWayland_) wayland_->hide(trayWindow_);
+    else XUnmapWindow(display_, trayWindow_);
     state->visible = false;
     state->root->visible = false;
   }
@@ -1593,8 +1965,15 @@ void NativeBackend::showNotification(const std::string &title,
 }
 
 bool NativeBackend::setOpacity(x11::Window id, double opacity) {
-  if (!display_ || !id) return false;
   opacity = std::clamp(opacity, 0.0, 1.0);
+  if (useWayland_) {
+    auto *state = stateFor(id);
+    if (!state) return false;
+    state->opacity = opacity;
+    redraw(id);
+    return true;
+  }
+  if (!display_ || !id) return false;
   unsigned long value = static_cast<unsigned long>(opacity * 0xffffffffUL);
   Atom property = XInternAtom(display_, "_NET_WM_WINDOW_OPACITY", x11::XFalse);
   XChangeProperty(display_, static_cast<Window>(id), property, XA_CARDINAL, 32,

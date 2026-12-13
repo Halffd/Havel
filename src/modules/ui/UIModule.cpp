@@ -10,6 +10,7 @@
 #endif
 #include "UIElement.hpp"
 #include "havel-lang/compiler/vm/VM.hpp"
+#include "host/ui/NativeBackend.hpp"
 #include "host/ui/UIManager.hpp"
 
 #include <stdexcept>
@@ -931,6 +932,16 @@ static Value uiGetApi(const VMApi &api) {
   return api.makeString(host::UIManager::instance().currentApiName());
 }
 
+static Value uiTransport(const VMApi &api) {
+  // "native" alone does not say which transport the backend chose. A fixture
+  // that cannot tell X11 from Wayland will silently pass on the wrong one.
+  auto *backend = host::UIManager::instance().backend();
+  if (const auto *native = dynamic_cast<const host::NativeBackend *>(backend)) {
+    return api.makeString(native->usingWayland() ? "wayland" : "x11");
+  }
+  return api.makeString("none");
+}
+
 static Value uiIsAvailable(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty())
     return Value::makeBool(false);
@@ -1455,6 +1466,12 @@ void registerUIModule(const compiler::VMApi &api) {
                          return uiGetApi(api);
                        });
 
+  api.registerFunction("ui.transport",
+                       [api](const std::vector<Value> &args) {
+                         (void)args;
+                         return uiTransport(api);
+                       });
+
   api.registerFunction("ui.isAvailable",
                        [api](const std::vector<Value> &args) {
                          return uiIsAvailable(api, args);
@@ -1570,6 +1587,7 @@ void registerUIModule(const compiler::VMApi &api) {
   api.setField(uiObj, "trayNotify", api.makeFunctionRef("ui.trayNotify"));
   api.setField(uiObj, "setApi", api.makeFunctionRef("ui.setApi"));
   api.setField(uiObj, "getApi", api.makeFunctionRef("ui.getApi"));
+  api.setField(uiObj, "transport", api.makeFunctionRef("ui.transport"));
   api.setField(uiObj, "isAvailable", api.makeFunctionRef("ui.isAvailable"));
   api.setField(uiObj, "showMenu", api.makeFunctionRef("ui.showMenu"));
   api.setField(uiObj, "showContextMenu", api.makeFunctionRef("ui.showContextMenu"));

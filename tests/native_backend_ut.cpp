@@ -7,6 +7,7 @@
 #include "x11.h"
 
 #include <array>
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <poll.h>
@@ -22,6 +23,10 @@ protected:
     if (const char *value = std::getenv("DISPLAY")) {
       oldDisplay_ = value;
       hadDisplay_ = true;
+    }
+    if (const char *value = std::getenv("HAVEL_NATIVE_DISPLAY")) {
+      oldNativeDisplay_ = value;
+      hadNativeDisplay_ = true;
     }
     if (const char *value = std::getenv("HAVEL_HEADLESS")) {
       oldHeadless_ = value;
@@ -47,42 +52,73 @@ protected:
     }
 
     close(displayFd[1]);
-    pollfd ready{displayFd[0], POLLIN, 0};
-    if (poll(&ready, 1, 5000) != 1) {
-      close(displayFd[0]);
-      stopXvfb();
-      FAIL() << "Xvfb did not publish a display";
-      return;
+    // Xvfb writes its chosen display number once it has bound a socket. It logs
+    // socket-probe diagnostics to stderr first, which are not failures, so wait
+    // for a complete numeric token rather than trusting the first byte.
+    std::string published;
+    auto hasCompleteNumber = [](const std::string &text) {
+      std::size_t start = text.find_first_not_of(" \t\r\n");
+      if (start == std::string::npos) return false;
+      std::size_t end = text.find_last_not_of("0123456789");
+      return end == std::string::npos || end < start;
+    };
+    for (int attempt = 0; attempt < 400 && !hasCompleteNumber(published);
+         ++attempt) {
+      pollfd ready{displayFd[0], POLLIN, 0};
+      int polled = poll(&ready, 1, 100);
+      if (polled < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (polled == 0) continue;
+      char chunk[32];
+      ssize_t count = read(displayFd[0], chunk, sizeof(chunk));
+      if (count <= 0) break;
+      published.append(chunk, static_cast<std::size_t>(count));
     }
-    char buffer[32];
-    ssize_t count = read(displayFd[0], buffer, sizeof(buffer) - 1);
     close(displayFd[0]);
-    if (count <= 0) {
+    if (!hasCompleteNumber(published)) {
       stopXvfb();
-      FAIL() << "Xvfb displayfd was empty";
+      FAIL() << "Xvfb did not publish a display number (read '" << published
+             << "')";
       return;
     }
-    buffer[count] = '\0';
-    displayName_ = ":" + std::string(buffer);
-    displayName_.erase(displayName_.find_last_not_of("\r\n") + 1);
+    std::size_t start = published.find_first_not_of(" \t\r\n");
+    long number = std::strtol(published.c_str() + start, nullptr, 10);
+    if (number <= 0) {
+      stopXvfb();
+      FAIL() << "Xvfb published a non-positive display number: " << number;
+      return;
+    }
+    displayName_ = ":" + std::to_string(number);
     display_ = XOpenDisplay(displayName_.c_str());
     if (!display_) {
       stopXvfb();
-      FAIL() << "Cannot connect to private Xvfb";
+      FAIL() << "Cannot connect to private Xvfb on " << displayName_;
       return;
     }
     ASSERT_EQ(setenv("DISPLAY", displayName_.c_str(), 1), 0);
+    // Pin the display for the backend so it provably uses this fixture's
+    // server rather than whatever the ambient environment inherits.
+    ASSERT_EQ(setenv("HAVEL_NATIVE_DISPLAY", displayName_.c_str(), 1), 0);
   }
 
   void TearDown() override {
     if (display_) {
       XCloseDisplay(display_);
+      display_ = nullptr;
     }
     stopXvfb();
+    unsetenv("HAVEL_NATIVE_DISPLAY");
     if (hadDisplay_) {
       setenv("DISPLAY", oldDisplay_.c_str(), 1);
     } else {
       unsetenv("DISPLAY");
+    }
+    if (hadNativeDisplay_) {
+      setenv("HAVEL_NATIVE_DISPLAY", oldNativeDisplay_.c_str(), 1);
+    } else {
+      unsetenv("HAVEL_NATIVE_DISPLAY");
     }
     if (hadHeadless_) {
       setenv("HAVEL_HEADLESS", oldHeadless_.c_str(), 1);
@@ -93,8 +129,8 @@ protected:
 
   void stopXvfb() {
     if (xvfb_ > 0) {
-      int status = 0;
       kill(xvfb_, SIGTERM);
+      int status = 0;
       waitpid(xvfb_, &status, 0);
       xvfb_ = -1;
     }
@@ -104,8 +140,10 @@ protected:
   pid_t xvfb_ = -1;
   std::string displayName_;
   std::string oldDisplay_;
+  std::string oldNativeDisplay_;
   std::string oldHeadless_;
   bool hadDisplay_ = false;
+  bool hadNativeDisplay_ = false;
   bool hadHeadless_ = false;
 };
 

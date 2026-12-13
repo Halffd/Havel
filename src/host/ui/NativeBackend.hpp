@@ -8,6 +8,7 @@
 #pragma once
 
 #include "UIBackend.hpp"
+#include "WaylandClient.hpp"
 #include "x11.h"
 
 #include <chrono>
@@ -29,6 +30,7 @@ public:
 
   Api getApi() const override { return Api::NATIVE; }
   std::string getApiName() const override { return "native"; }
+  bool usingWayland() const { return useWayland_; }
   bool isAvailable() const override;
   bool initialize() override;
   void shutdown() override;
@@ -167,6 +169,9 @@ private:
     std::shared_ptr<ui::UIElement> root;
     x11::Window id = 0;
     x11::GC gc = nullptr;
+    std::shared_ptr<WaylandClient::Surface> waylandSurface;
+    unsigned long foreground = 0;
+    double opacity = 1.0;
     int width = 1;
     int height = 1;
     bool visible = false;
@@ -208,6 +213,9 @@ private:
   void handleEvent(const x11::XEvent &event);
   void handleButton(x11::Window id, int x, int y, unsigned int button, bool press);
   void handleKey(x11::Window id, const x11::XKeyEvent &event);
+  void handleInputKey(x11::Window id, uint32_t keysym,
+                      const std::string &utf8, bool pressed);
+  void initializeWaylandCallbacks();
   std::shared_ptr<ui::UIElement> hitTest(TopLevel &state, int x, int y) const;
   void activateElement(TopLevel &state, const std::shared_ptr<ui::UIElement> &element,
                        int x, int y, bool release);
@@ -222,6 +230,12 @@ private:
   unsigned long color(const std::string &name);
   int textWidth(const std::string &value) const;
   void setForeground(TopLevel &state, const std::string &name);
+  void fillRectangle(TopLevel &state, int x, int y, int w, int h);
+  void drawRectangle(TopLevel &state, int x, int y, int w, int h);
+  void drawLine(TopLevel &state, int x1, int y1, int x2, int y2);
+  void drawArc(TopLevel &state, int x, int y, int w, int h, int start, int span);
+  void fillArc(TopLevel &state, int x, int y, int w, int h, int start, int span);
+  void drawPoint(TopLevel &state, int x, int y);
   void drawText(TopLevel &state, const Rect &rect, const std::string &value,
                 const std::string &colorName, const std::string &align = "left",
                 bool bold = false);
@@ -235,6 +249,10 @@ private:
   bool setOpacity(x11::Window id, double opacity);
 
   x11::Display *display_ = nullptr;
+  std::unique_ptr<WaylandClient> wayland_;
+  bool useWayland_ = false;
+  void *ftLibrary_ = nullptr;
+  void *ftFace_ = nullptr;
   XFontStruct *font_ = nullptr;
   x11::Atom wmDelete_ = 0;
   x11::Atom wmProtocols_ = 0;

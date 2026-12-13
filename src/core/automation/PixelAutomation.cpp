@@ -333,11 +333,10 @@ ImageMatch PixelAutomation::findImage(const std::string &imagePath,
     cv::Mat templateImg = cv::imread(imagePath);
     if (templateImg.empty()) return ImageMatch();
 
-    cv::Mat screen;
+    cv::Mat screen = impl_->captureScreenInternal();
+    if (screen.empty()) return ImageMatch();
     if (region.w > 0 && region.h > 0) {
-        screen = impl_->captureScreenInternal()(impl_->toCvRect(region));
-    } else {
-        screen = impl_->captureScreenInternal();
+        screen = screen(impl_->toCvRect(region));
     }
 
     auto matches = impl_->matchTemplate(screen, templateImg, threshold);
@@ -382,11 +381,10 @@ int PixelAutomation::countImage(const std::string &imagePath,
     cv::Mat templateImg = cv::imread(imagePath);
     if (templateImg.empty()) return 0;
 
-    cv::Mat screen;
+    cv::Mat screen = impl_->captureScreenInternal();
+    if (screen.empty()) return 0;
     if (region.w > 0 && region.h > 0) {
-        screen = impl_->captureScreenInternal()(impl_->toCvRect(region));
-    } else {
-        screen = impl_->captureScreenInternal();
+        screen = screen(impl_->toCvRect(region));
     }
 
     auto matches = impl_->matchTemplate(screen, templateImg, threshold);
@@ -404,11 +402,10 @@ std::vector<ImageMatch> PixelAutomation::findAllImage(const std::string &imagePa
     cv::Mat templateImg = cv::imread(imagePath);
     if (templateImg.empty()) return {};
 
-    cv::Mat screen;
+    cv::Mat screen = impl_->captureScreenInternal();
+    if (screen.empty()) return {};
     if (region.w > 0 && region.h > 0) {
-        screen = impl_->captureScreenInternal()(impl_->toCvRect(region));
-    } else {
-        screen = impl_->captureScreenInternal();
+        screen = screen(impl_->toCvRect(region));
     }
 
     auto matches = impl_->matchTemplate(screen, templateImg, threshold);
@@ -435,11 +432,10 @@ std::string PixelAutomation::readText(const ScreenRegion &region,
                                       const std::string &language,
                                       const std::string &whitelist) {
 #ifdef HAVE_OPENCV
-    cv::Mat screen;
+    cv::Mat screen = impl_->captureScreenInternal();
+    if (screen.empty()) return "";
     if (region.w > 0 && region.h > 0) {
-        screen = impl_->captureScreenInternal()(impl_->toCvRect(region));
-    } else {
-        screen = impl_->captureScreenInternal();
+        screen = screen(impl_->toCvRect(region));
     }
 
     screen = OCR::preprocessForText(screen);

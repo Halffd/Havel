@@ -3679,6 +3679,33 @@ if(ENABLE_TESTS AND GTest_FOUND)
     )
     add_test(NAME io_key_parse_test COMMAND io_key_parse_test)
 
+    # evdev SYN_DROPPED resync - the hotkeys-stop-being-detected-under-
+    # load fix. The kernel drops a window of events when the per-device
+    # evdev buffer overflows (starved reader under high load) and marks
+    # it with EV_SYN/SYN_DROPPED; without a resync, tracked key state
+    # diverges from kernel truth and modifier-dependent hotkeys stop
+    # matching. Headless-safe: uses a private uinput keyboard, no X
+    # server, no real /dev/input grab.
+    add_executable(evdev_syndropped_resync_test
+        tests/evdev_syndropped_resync_ut.cpp
+    )
+    target_include_directories(evdev_syndropped_resync_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(evdev_syndropped_resync_test PRIVATE cxx_std_23)
+    target_link_libraries(evdev_syndropped_resync_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME evdev_syndropped_resync_test COMMAND evdev_syndropped_resync_test)
+
     # havel::ModifierMasks and IO::ParseModifiersAndFlags - ONE modifier bit
     # layout for every backend.
     #

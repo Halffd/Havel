@@ -148,7 +148,8 @@ public:
   bool setWindowTransparencyByTitle(const std::string &title,
                                     double opacity) override;
 
-private:
+  // Geometry of a laid-out element in window coordinates. Public because the
+  // gtest fixture aims synthetic pointer events at these rects.
   struct Rect {
     int x = 0;
     int y = 0;
@@ -159,6 +160,18 @@ private:
     }
   };
 
+  // Test-only: the laid-out rects of a window, so synthetic pointer events can
+  // be aimed at a real element instead of guessed coordinates.
+  std::vector<std::pair<ui::ElementId, Rect>>
+  debugRects(const std::shared_ptr<ui::UIElement> &window) {
+    std::vector<std::pair<ui::ElementId, Rect>> result;
+    auto *state = stateFor(window);
+    if (!state) return result;
+    for (const auto &[id, rect] : state->rects) result.emplace_back(id, rect);
+    return result;
+  }
+
+private:
   struct ImageData {
     int width = 0;
     int height = 0;
@@ -181,6 +194,7 @@ private:
     ui::ElementId pressed = 0;
     ui::ElementId focused = 0;
     ui::ElementId openDropdown = 0;
+    ui::ElementId hovered = 0;
     std::unordered_map<ui::ElementId, Rect> rects;
     std::unordered_map<ui::ElementId, std::size_t> cursors;
     std::vector<std::pair<Rect, std::size_t>> dropdownOptions;
@@ -213,6 +227,11 @@ private:
   void handleEvent(const x11::XEvent &event);
   void handleButton(x11::Window id, int x, int y, unsigned int button, bool press);
   void handleKey(x11::Window id, const x11::XKeyEvent &event);
+  // Transport-neutral input entry points. Both X11 and Wayland funnel into
+  // these so every event kind is emitted identically on either transport.
+  void handleMotion(x11::Window id, int x, int y);
+  void handleHover(x11::Window id, int x, int y);
+  void handleScroll(x11::Window id, int x, int y, int direction);
   void handleInputKey(x11::Window id, uint32_t keysym,
                       const std::string &utf8, bool pressed);
   void initializeWaylandCallbacks();

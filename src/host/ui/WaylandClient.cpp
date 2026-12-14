@@ -571,8 +571,23 @@ struct WaylandClient::Impl {
                           state == WL_POINTER_BUTTON_STATE_PRESSED);
   }
 
-  static void pointerAxis(void *, wl_pointer *, uint32_t, uint32_t,
-                          wl_fixed_t) {}
+  static void pointerAxis(void *userData, wl_pointer *, uint32_t, uint32_t axis,
+                          wl_fixed_t value) {
+    auto &self = *static_cast<Impl *>(userData);
+    auto *data = self.findSurface(self.pointerSurfaceId);
+    if (!data || !self.callbacks.scroll)
+      return;
+    if (value == 0)
+      return;
+    // Vertical scroll only: the UI layer speaks in step counts, so a discrete
+    // wire value of one 10px notch becomes direction -1 (up) or +1 (down).
+    int steps = wl_fixed_to_int(value) / 10;
+    if (steps == 0)
+      steps = value > 0 ? 1 : -1;
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
+      return;
+    self.callbacks.scroll(data->surface->id, self.pointerX, self.pointerY, steps);
+  }
 
   static void keyboardKeymap(void *userData, wl_keyboard *, uint32_t format,
                              int32_t fd, uint32_t size) {

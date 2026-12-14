@@ -54,6 +54,7 @@ echo "=== native UI backend: X11 transport ==="
 # supplies one here, so this is a genuine end-to-end run, not a stub.
 run_fixture "native_components" "${ROOT}/scripts/tests/ui/native_components.hv" "x11"
 run_fixture "native_backend" "${ROOT}/scripts/tests/ui/native_backend.hv" "x11"
+run_fixture "native_events" "${ROOT}/scripts/tests/ui/native_events.hv" "x11"
 
 # X11 first: it proves the backend, the display plumbing, and the transport
 # assertion all work before the Wayland transport is exercised.
@@ -153,6 +154,8 @@ if [[ -x "$WAYLAND_COMPOSITOR" ]]; then
     run_wayland_fixture "native_backend" "${ROOT}/scripts/tests/ui/native_backend.hv" \
       "$WL_RUNTIME_DIR" "$WL_NAME" "$WL_LOG"
     run_wayland_fixture "native_components" "${ROOT}/scripts/tests/ui/native_components.hv" \
+      "$WL_RUNTIME_DIR" "$WL_NAME" "$WL_LOG"
+    run_wayland_fixture "native_events" "${ROOT}/scripts/tests/ui/native_events.hv" \
       "$WL_RUNTIME_DIR" "$WL_NAME" "$WL_LOG"
     if grep -qE '\[XDG\] New toplevel' "$WL_LOG"; then
       echo "compositor created a real xdg toplevel: OK"

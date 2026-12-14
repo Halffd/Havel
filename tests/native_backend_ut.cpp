@@ -57,10 +57,18 @@ protected:
     // for a complete numeric token rather than trusting the first byte.
     std::string published;
     auto hasCompleteNumber = [](const std::string &text) {
+      // Xvfb writes "<digits>\n" - the terminator is not a failure. Accept a
+      // run of digits optionally followed by whitespace, and require at least
+      // one digit so an empty or purely-whitespace read never counts.
       std::size_t start = text.find_first_not_of(" \t\r\n");
       if (start == std::string::npos) return false;
-      std::size_t end = text.find_last_not_of("0123456789");
-      return end == std::string::npos || end < start;
+      const std::string trimmed = text.substr(start);
+      if (trimmed.empty()) return false;
+      for (char c : trimmed) {
+        if (c == '\n' || c == '\r' || c == ' ' || c == '\t') break;
+        if (c < '0' || c > '9') return false;
+      }
+      return std::strtol(trimmed.c_str(), nullptr, 10) > 0;
     };
     for (int attempt = 0; attempt < 400 && !hasCompleteNumber(published);
          ++attempt) {
@@ -134,6 +142,47 @@ protected:
       waitpid(xvfb_, &status, 0);
       xvfb_ = -1;
     }
+  }
+
+  // Synthetic pointer input, delivered exactly as the real event loop sees it.
+  void sendMotion(Window xid, int x, int y) {
+    XMotionEvent event{};
+    event.type = x11::XMotionNotify;
+    event.display = display_;
+    event.window = xid;
+    event.root = DefaultRootWindow(display_);
+    event.subwindow = x11::XNone;
+    event.time = x11::XCurrentTime;
+    event.x = x;
+    event.y = y;
+    event.x_root = x;
+    event.y_root = y;
+    event.state = 0;
+    event.same_screen = x11::XTrue;
+    ASSERT_NE(XSendEvent(display_, xid, x11::XTrue, x11::XPointerMotionMask,
+                         reinterpret_cast<XEvent *>(&event)), 0);
+    XFlush(display_);
+  }
+
+  void sendButton(Window xid, int x, int y, unsigned int button, bool press) {
+    XButtonEvent event{};
+    event.type = press ? x11::XButtonPress : x11::XButtonRelease;
+    event.display = display_;
+    event.window = xid;
+    event.root = DefaultRootWindow(display_);
+    event.subwindow = x11::XNone;
+    event.time = x11::XCurrentTime;
+    event.x = x;
+    event.y = y;
+    event.x_root = x;
+    event.y_root = y;
+    event.state = 0;
+    event.button = button;
+    event.same_screen = x11::XTrue;
+    ASSERT_NE(XSendEvent(display_, xid, x11::XTrue,
+                          press ? x11::XButtonPressMask : x11::XButtonReleaseMask,
+                          reinterpret_cast<XEvent *>(&event)), 0);
+    XFlush(display_);
   }
 
   Display *display_ = nullptr;
@@ -270,6 +319,140 @@ TEST_F(NativeBackendTest, CanvasLineDrawsPixels) {
   }
   XDestroyImage(image);
   EXPECT_TRUE(foundRed);
+  backend.close(window);
+  backend.shutdown();
+}
+
+// Motion must reach the element under the pointer, not only a pressed slider.
+TEST_F(NativeBackendTest, MotionDispatchesMousemoveToHoveredElement) {
+  havel::host::NativeBackend backend;
+  ASSERT_TRUE(backend.initialize());
+  auto window = backend.window("Motion");
+  auto canvas = backend.canvas(80, 80);
+  window->add(canvas);
+  int moves = 0;
+  canvas->on("mousemove", [&moves](int, int) { ++moves; });
+  backend.realize(window);
+  backend.show(window);
+  backend.pumpEvents(10);
+
+  auto xid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(window->nativeHandle));
+  const auto rects = backend.debugRects(window);
+  ASSERT_FALSE(rects.empty());
+  const auto &target = rects.front().second;
+  sendMotion(xid, target.x + 1, target.y + 1);
+  for (int attempt = 0; attempt < 20 && moves == 0; ++attempt)
+    backend.pumpEvents(5);
+  EXPECT_GT(moves, 0);
+  backend.close(window);
+  backend.shutdown();
+}
+
+// enter/leave come from the same hover tracking, so they must be one-shot per
+// boundary crossing rather than re-fired on every motion.
+TEST_F(NativeBackendTest, HoverDispatchesEnterAndLeaveOncePerBoundary) {
+  havel::host::NativeBackend backend;
+  ASSERT_TRUE(backend.initialize());
+  auto window = backend.window("Hover");
+  auto row = backend.row();
+  auto first = backend.btn("One");
+  auto second = backend.btn("Two");
+  window->add(row);
+  row->add(first);
+  row->add(second);
+  int enters = 0;
+  int leaves = 0;
+  first->on("enter", [&enters] { ++enters; });
+  first->on("leave", [&leaves] { ++leaves; });
+  backend.realize(window);
+  backend.show(window);
+  backend.pumpEvents(10);
+
+  auto xid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(window->nativeHandle));
+  // Aim at the first button's real laid-out rect: the rects include container
+  // (non-leaf) rects that hitTest never returns, so match the element by id.
+  const auto rects = backend.debugRects(window);
+  ASSERT_FALSE(rects.empty());
+  const havel::host::NativeBackend::Rect *target = nullptr;
+  for (const auto &[id, rect] : rects) {
+    if (id == first->id) target = &rect;
+  }
+  if (!target) target = &rects.back().second;
+  ASSERT_TRUE(target->w > 0 && target->h > 0);
+  // Onto the first button: enter once.
+  sendMotion(xid, target->x + 1, target->y + 1);
+  // Repeat motion inside it: no further enter/leave.
+  sendMotion(xid, target->x + 2, target->y + 2);
+  // Off both buttons: leave once.
+  sendMotion(xid, target->x + target->w + 60, target->y + target->h + 60);
+  for (int attempt = 0; attempt < 20 && (enters == 0 || leaves == 0); ++attempt)
+    backend.pumpEvents(5);
+  EXPECT_EQ(enters, 1);
+  EXPECT_EQ(leaves, 1);
+  backend.close(window);
+  backend.shutdown();
+}
+
+// Button4/Button5 are vertical scroll; they must not be treated as clicks.
+TEST_F(NativeBackendTest, ScrollButtonsDispatchScrollEvent) {
+  havel::host::NativeBackend backend;
+  ASSERT_TRUE(backend.initialize());
+  auto window = backend.window("Scroll");
+  auto canvas = backend.canvas(80, 80);
+  window->add(canvas);
+  int ups = 0;
+  int downs = 0;
+  canvas->on("scroll", [&ups, &downs](const std::string &direction) {
+    if (direction == "-1") ++ups;
+    else if (direction == "1") ++downs;
+  });
+  backend.realize(window);
+  backend.show(window);
+  backend.pumpEvents(10);
+
+  auto xid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(window->nativeHandle));
+  sendButton(xid, 10, 10, Button4, true);
+  sendButton(xid, 10, 10, Button4, false);
+  sendButton(xid, 10, 10, Button5, true);
+  sendButton(xid, 10, 10, Button5, false);
+  for (int attempt = 0; attempt < 20 && (ups == 0 || downs == 0); ++attempt)
+    backend.pumpEvents(5);
+  EXPECT_EQ(ups, 1);
+  EXPECT_EQ(downs, 1);
+  backend.close(window);
+  backend.shutdown();
+}
+
+// An element with no handler for an event must not break the others, and a
+// handler registered under a different name must not fire.
+TEST_F(NativeBackendTest, UnhandledEventsAreSilentlyDropped) {
+  havel::host::NativeBackend backend;
+  ASSERT_TRUE(backend.initialize());
+  auto window = backend.window("Unhandled");
+  auto column = backend.col();
+  auto button = backend.btn("Run");
+  auto bystander = backend.btn("Bystander");
+  window->add(column);
+  column->add(button);
+  column->add(bystander);
+  int bystanderClicks = 0;
+  bystander->on("click", [&bystanderClicks] { ++bystanderClicks; });
+  // button hears motion but NOT click; its rect is where the click lands.
+  button->on("mousemove", [](int, int) {});
+  backend.realize(window);
+  backend.show(window);
+  backend.pumpEvents(10);
+
+  auto xid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(window->nativeHandle));
+  // Click the button directly.
+  sendButton(xid, 16, 16, Button1, true);
+  sendButton(xid, 16, 16, Button1, false);
+  for (int attempt = 0; attempt < 20; ++attempt) backend.pumpEvents(5);
+  EXPECT_EQ(bystanderClicks, 0);
   backend.close(window);
   backend.shutdown();
 }

@@ -26,6 +26,7 @@ public:
                        bool pressed)>
         button;
     std::function<void(uint32_t id, int x, int y)> motion;
+    std::function<void(uint32_t id, int x, int y, int direction)> scroll;
     std::function<void(uint32_t id, uint32_t keysym, bool pressed,
                        const std::string &utf8)>
         key;

@@ -18,7 +18,6 @@
 #include "core/window/WindowManager.hpp"
 #include <chrono>
 #include <cstring>
-#include <stdexcept>
 #include <thread>
 
 #ifdef LINUX_USED
@@ -179,29 +178,6 @@ struct PixelAutomation::Impl {
     std::vector<TemplateMatch> matchTemplate(const cv::Mat &screen,
                                              const cv::Mat &templateImg,
                                              float threshold) {
-        return matchTemplateImpl(screen, templateImg, threshold, nullptr);
-    }
-
-    // The same match, but with a TRANSPARENCY MASK over the template.
-    //
-    // AHK's ImageSearch supports "*Trans<rgb>": template pixels of that
-    // colour are transparent and match whatever is under them on screen.
-    // OpenCV expresses that as a mask: a mask pixel of 0 means "ignore this
-    // template pixel", 255 means "compare it". The mask is built on the
-    // template's own pixel values, and TM_CCORR_NORMED is used because
-    // TM_CCOEFF_NORMED computes a mean over the mask area in a way that
-    // makes a fully-masked region degenerate.
-    std::vector<TemplateMatch> matchTemplateMasked(const cv::Mat &screen,
-                                                   const cv::Mat &templateImg,
-                                                   float threshold,
-                                                   const cv::Mat &mask) {
-        return matchTemplateImpl(screen, templateImg, threshold, &mask);
-    }
-
-    std::vector<TemplateMatch> matchTemplateImpl(const cv::Mat &screen,
-                                                 const cv::Mat &templateImg,
-                                                 float threshold,
-                                                 const cv::Mat *mask) {
         std::vector<TemplateMatch> matches;
         if (screen.empty() || templateImg.empty()) return matches;
 
@@ -218,12 +194,7 @@ struct PixelAutomation::Impl {
         }
 
         cv::Mat result;
-        if (mask) {
-            cv::matchTemplate(screenGray, templateGray, result,
-                              cv::TM_CCORR_NORMED, *mask);
-        } else {
-            cv::matchTemplate(screenGray, templateGray, result, cv::TM_CCOEFF_NORMED);
-        }
+        cv::matchTemplate(screenGray, templateGray, result, cv::TM_CCOEFF_NORMED);
 
         cv::Mat matchLocations;
         cv::findNonZero(result >= threshold, matchLocations);
@@ -380,75 +351,6 @@ ImageMatch PixelAutomation::findImage(const std::string &imagePath,
                 templateImg.cols, templateImg.rows, best.confidence);
 #else
     (void)imagePath; (void)region; (void)threshold;
-    return ImageMatch();
-#endif
-}
-
-ImageMatch PixelAutomation::imageSearch(const std::string &imagePath,
-                                        const ScreenRegion &region,
-                                        const ImageSearchOptions &options) {
-#ifdef HAVE_OPENCV
-    // A template that cannot be loaded or decoded is a fatal configuration
-    // error, not a "not on screen yet" state: the caller retries in a loop
-    // and a malformed file would spin forever. Throw.
-    cv::Mat templateImg = cv::imread(imagePath, cv::IMREAD_COLOR);
-    if (templateImg.empty()) {
-        throw std::runtime_error("imageSearch: cannot read template image: " + imagePath);
-    }
-
-    cv::Mat screen = impl_->captureScreenInternal();
-    if (screen.empty()) return ImageMatch();
-    if (region.w > 0 && region.h > 0) {
-        screen = screen(impl_->toCvRect(region));
-    }
-
-    float threshold = options.confidenceThreshold();
-
-    if (options.hasTransparency) {
-        // Build the mask: template pixels equal to the transparency colour
-        // are ignored (0), everything else is compared (255).
-        //
-        // The comparison is per channel with a small slack, because the
-        // template is a PNG written by a game and the colour the caller
-        // sampled off the screen can be off by a hair after any colour
-        // conversion. A slack of 2 per channel is far below the 100-scale
-        // AHK tolerance and still keeps visually distinct colours apart.
-        const int slack = 2;
-        cv::Mat mask(templateImg.size(), CV_8UC1, cv::Scalar(255));
-        for (int y = 0; y < templateImg.rows; y++) {
-            const cv::Vec3b *row = templateImg.ptr<cv::Vec3b>(y);
-            uchar *maskRow = mask.ptr<uchar>(y);
-            for (int x = 0; x < templateImg.cols; x++) {
-                const cv::Vec3b &px = row[x];
-                // OpenCV reads BGR; the Color struct is RGB.
-                int dr = std::abs(static_cast<int>(px[2]) - options.transparency.r);
-                int dg = std::abs(static_cast<int>(px[1]) - options.transparency.g);
-                int db = std::abs(static_cast<int>(px[0]) - options.transparency.b);
-                if (dr <= slack && dg <= slack && db <= slack) {
-                    maskRow[x] = 0;
-                }
-            }
-        }
-        auto matches = impl_->matchTemplateMasked(screen, templateImg, threshold, mask);
-        if (matches.empty()) return ImageMatch();
-        auto &best = matches[0];
-        int offsetX = (region.w > 0) ? region.x : 0;
-        int offsetY = (region.h > 0) ? region.y : 0;
-        return ImageMatch(true, best.x + offsetX, best.y + offsetY,
-                          templateImg.cols, templateImg.rows, best.confidence);
-    }
-
-    auto matches = impl_->matchTemplate(screen, templateImg, threshold);
-    if (matches.empty()) return ImageMatch();
-    auto &best = matches[0];
-    int offsetX = (region.w > 0) ? region.x : 0;
-    int offsetY = (region.h > 0) ? region.y : 0;
-    return ImageMatch(true, best.x + offsetX, best.y + offsetY,
-                      templateImg.cols, templateImg.rows, best.confidence);
-#else
-    (void)imagePath;
-    (void)region;
-    (void)options;
     return ImageMatch();
 #endif
 }

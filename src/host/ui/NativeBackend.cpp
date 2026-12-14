@@ -2,6 +2,8 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+// FreeType 2.11+ moved FT_Done_Library out of freetype.h into ftmodapi.h.
+#include <freetype/ftmodapi.h>
 #include <freetype/ftsynth.h>
 
 #include <algorithm>
@@ -174,12 +176,11 @@ void NativeBackend::initializeWaylandCallbacks() {
     handleButton(id, x, y, button, pressed);
   };
   callbacks.motion = [this](uint32_t id, int x, int y) {
-    auto *state = stateFor(id);
-    auto element = state ? resolve(state->pressed) : nullptr;
-    if (state && element && element->type == ui::ElementType::SLIDER)
-      updateSlider(*state, element, x);
-    else if (element)
-      emit(element, "mousemove", x, y);
+    handleHover(id, x, y);
+    handleMotion(id, x, y);
+  };
+  callbacks.scroll = [this](uint32_t id, int x, int y, int direction) {
+    handleScroll(id, x, y, direction);
   };
   callbacks.key = [this](uint32_t id, uint32_t keysym, bool pressed,
                          const std::string &utf8) {
@@ -1239,6 +1240,45 @@ void NativeBackend::handleButton(x11::Window id, int x, int y,
   }
 }
 
+// Transport-neutral motion: a slider drag keeps working, and every other
+// element now receives mousemove with coordinates relative to its own rect.
+void NativeBackend::handleMotion(x11::Window id, int x, int y) {
+  auto *state = stateFor(id);
+  if (!state) return;
+  if (auto element = resolve(state->pressed)) {
+    if (element->type == ui::ElementType::SLIDER) {
+      updateSlider(*state, element, x);
+      return;
+    }
+  }
+  auto element = resolve(state->hovered);
+  if (!element) return;
+  auto &rect = state->rects[element->id];
+  emit(element, "mousemove", x - rect.x, y - rect.y);
+}
+
+// enter/leave are tracked from the same hover state, so crossing an element
+// boundary emits leave on the old one and enter on the new one exactly once.
+void NativeBackend::handleHover(x11::Window id, int x, int y) {
+  auto *state = stateFor(id);
+  if (!state) return;
+  auto element = hitTest(*state, x, y);
+  auto previous = resolve(state->hovered);
+  auto current = element.get();
+  if (previous.get() == current) return;
+  if (previous) emit(previous, "leave");
+  state->hovered = current ? current->id : 0;
+  if (element) emit(element, "enter");
+}
+
+void NativeBackend::handleScroll(x11::Window id, int x, int y, int direction) {
+  auto *state = stateFor(id);
+  if (!state) return;
+  auto element = hitTest(*state, x, y);
+  if (!element) return;
+  emit(element, "scroll", std::to_string(direction));
+}
+
 void NativeBackend::handleKey(x11::Window id, const x11::XKeyEvent &event) {
   KeySym symbol = XLookupKeysym(const_cast<x11::XKeyEvent *>(&event), 0);
   char text[64];
@@ -1304,16 +1344,18 @@ void NativeBackend::handleEvent(const x11::XEvent &event) {
   case x11::XButtonPress:
     handleButton(event.xbutton.window, event.xbutton.x, event.xbutton.y,
                  event.xbutton.button, true);
+    if (event.xbutton.button == Button4) handleScroll(event.xbutton.window,
+                                                       event.xbutton.x, event.xbutton.y, -1);
+    else if (event.xbutton.button == Button5)
+      handleScroll(event.xbutton.window, event.xbutton.x, event.xbutton.y, 1);
     break;
   case x11::XButtonRelease:
     handleButton(event.xbutton.window, event.xbutton.x, event.xbutton.y,
                  event.xbutton.button, false);
     break;
   case x11::XMotionNotify: {
-    auto *state = stateFor(event.xmotion.window);
-    auto element = state ? resolve(state->pressed) : nullptr;
-    if (state && element && element->type == ui::ElementType::SLIDER)
-      updateSlider(*state, element, event.xmotion.x);
+    handleHover(event.xmotion.window, event.xmotion.x, event.xmotion.y);
+    handleMotion(event.xmotion.window, event.xmotion.x, event.xmotion.y);
     break;
   }
   case x11::XKeyPress:

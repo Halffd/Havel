@@ -1,10 +1,11 @@
 // Native UI backend event coverage - X11 and Wayland.
 //
-// Verifies every event kind the native backend can emit reaches a Havel
-// callback: click, change, input, submit, mousemove, enter, leave, scroll,
-// close, focus, and resize. Run under local://native-ui CI (scripts/ci/
-// native-ui-backend-test.sh), which owns a private Xvfb and a headless
-// Wayland compositor and pins the expected transport.
+// Registration surface: every event name the native backend emits must be
+// accepted by elem.on() and survive realise/layout. Native input itself is
+// injected from C++ (tests/native_backend_ut.cpp drives synthetic
+// XFocusIn/XFocusOut/XKeyPress/XKeyRelease/XButtonPress/XMotionNotify events
+// through the real event loop on both transports) because the Havel layer has
+// no input-injection API.
 
 use ui
 
@@ -40,6 +41,10 @@ i.on("focus", fn() { events.push("focus") })
 
 i.on("blur", fn() { events.push("blur") })
 
+i.on("keydown", fn(k) { events.push("keydown:${k}") })
+
+i.on("keyup", fn(k) { events.push("keyup:${k}") })
+
 // --- canvas pointer events (xy coordinates) --------------------------------
 cv = ui.canvas(80, 80)
 
@@ -55,6 +60,10 @@ w = ui.window("native events", {w: 400, h: 240})
 w.on("close", fn() { events.push("close") })
 
 w.on("resize", fn() { events.push("resize") })
+
+w.on("focus", fn() { events.push("window-focus") })
+
+w.on("blur", fn() { events.push("window-blur") })
 
 // The element's internal event table is not exposed to Havel, so the surface is
 // asserted through observable behaviour instead: on() must return the element

@@ -4,7 +4,7 @@
 // Expected: all tray calls return null, api strings are empty, availability
 //           is false, run/quit/pump return null, setApi reports failure.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()

@@ -5,7 +5,7 @@
 // Expected: confirm is false, pickers are empty strings, void helpers return
 //           null, and notify accepts its optional type argument.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()

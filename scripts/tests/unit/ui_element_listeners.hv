@@ -4,7 +4,7 @@
 // Expected: listen stores the handler under its event type and unlisten drops
 //           it; both methods return self.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()

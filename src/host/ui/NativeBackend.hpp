@@ -232,6 +232,12 @@ private:
   void handleMotion(x11::Window id, int x, int y);
   void handleHover(x11::Window id, int x, int y);
   void handleScroll(x11::Window id, int x, int y, int direction);
+  // Focus is a window-level transition on both transports, and the previous
+  // window must be told it lost focus, not just the new window told it gained.
+  void handleWindowFocus(x11::Window id);
+  void handleWindowUnfocus(x11::Window id);
+  // The pointer left the window outright: drop hover without a hit-test.
+  void handlePointerLeave(x11::Window id);
   void handleInputKey(x11::Window id, uint32_t keysym,
                       const std::string &utf8, bool pressed);
   void initializeWaylandCallbacks();

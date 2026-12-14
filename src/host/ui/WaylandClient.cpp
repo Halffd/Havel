@@ -526,8 +526,13 @@ struct WaylandClient::Impl {
                            wl_surface *surface) {
     auto &self = *static_cast<Impl *>(userData);
     auto data = self.findSurface(surface);
-    if (data && self.pointerSurfaceId == data->surface->id)
-      self.pointerSurfaceId = 0;
+    if (!data || self.pointerSurfaceId != data->surface->id)
+      return;
+    self.pointerSurfaceId = 0;
+    // The pointer is gone, so no further motion can fire. Deliver the leave
+    // here; waiting for a hit-test miss never happens once the pointer is out.
+    if (self.callbacks.leave)
+      self.callbacks.leave(data->surface->id);
   }
 
   static void pointerMotion(void *userData, wl_pointer *, uint32_t,
@@ -631,14 +636,19 @@ struct WaylandClient::Impl {
     auto &self = *static_cast<Impl *>(userData);
     auto data = self.findSurface(surface);
     self.keyboardSurfaceId = data ? data->surface->id : 0;
+    if (data && self.callbacks.enter)
+      self.callbacks.enter(data->surface->id);
   }
 
   static void keyboardLeave(void *userData, wl_keyboard *, uint32_t,
                             wl_surface *surface) {
     auto &self = *static_cast<Impl *>(userData);
     auto data = self.findSurface(surface);
-    if (!data || self.keyboardSurfaceId == data->surface->id)
-      self.keyboardSurfaceId = 0;
+    if (!data || self.keyboardSurfaceId != data->surface->id)
+      return;
+    self.keyboardSurfaceId = 0;
+    if (self.callbacks.leave)
+      self.callbacks.leave(data->surface->id);
   }
 
   static void keyboardKey(void *userData, wl_keyboard *, uint32_t, uint32_t,

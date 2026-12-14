@@ -22,6 +22,10 @@ public:
   struct Callbacks {
     std::function<void(uint32_t id, int width, int height)> configure;
     std::function<void(uint32_t id)> close;
+    // Window-level focus and pointer-exit. The compositor owns both, so the
+    // X11 XFocusIn/XFocusOut/XLeaveNotify equivalents arrive here.
+    std::function<void(uint32_t id)> enter;
+    std::function<void(uint32_t id)> leave;
     std::function<void(uint32_t id, int x, int y, unsigned button,
                        bool pressed)>
         button;

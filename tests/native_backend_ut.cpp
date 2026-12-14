@@ -145,6 +145,64 @@ protected:
   }
 
   // Synthetic pointer input, delivered exactly as the real event loop sees it.
+  void sendFocusChange(Window xid, Window other, bool gain) {
+    XFocusChangeEvent event{};
+    event.type = gain ? x11::XFocusIn : x11::XFocusOut;
+    event.display = display_;
+    event.window = xid;
+    // NotifyNormal=0, NotifyNone=7: stable protocol constants. include/x11.h
+    // withholds the notify macros (they collide with the toolkit headers), so
+    // the values are spelled directly rather than through the absent names.
+    event.mode = 0;
+    event.detail = 7;
+    (void)other;
+    ASSERT_NE(XSendEvent(display_, xid, x11::XTrue, FocusChangeMask,
+                         reinterpret_cast<XEvent *>(&event)), 0);
+    XFlush(display_);
+  }
+
+  void sendConfigure(Window xid, int width, int height) {
+    XConfigureEvent event{};
+    event.type = x11::XConfigureNotify;
+    event.display = display_;
+    event.event = xid;
+    event.window = xid;
+    event.above = x11::XNone;
+    event.x = 0;
+    event.y = 0;
+    event.width = width;
+    event.height = height;
+    event.border_width = 0;
+    event.override_redirect = x11::XFalse;
+    ASSERT_NE(XSendEvent(display_, xid, x11::XTrue,
+                         x11::XStructureNotifyMask,
+                         reinterpret_cast<XEvent *>(&event)), 0);
+    XFlush(display_);
+  }
+
+  // The keycode is looked up through the display so the backend's XLookupKeysym
+  // resolves the same symbol the server would report for that physical key.
+  void sendKey(Window xid, char key, bool press) {
+    XKeyEvent event{};
+    event.type = press ? x11::XKeyPress : x11::XKeyRelease;
+    event.display = display_;
+    event.window = xid;
+    event.root = DefaultRootWindow(display_);
+    event.subwindow = x11::XNone;
+    event.time = x11::XCurrentTime;
+    event.x = 1;
+    event.y = 1;
+    event.x_root = 1;
+    event.y_root = 1;
+    event.state = 0;
+    event.keycode = XKeysymToKeycode(display_, static_cast<KeySym>(key));
+    event.same_screen = x11::XTrue;
+    ASSERT_NE(XSendEvent(display_, xid, x11::XTrue,
+                         press ? x11::XKeyPressMask : x11::XKeyReleaseMask,
+                         reinterpret_cast<XEvent *>(&event)), 0);
+    XFlush(display_);
+  }
+
   void sendMotion(Window xid, int x, int y) {
     XMotionEvent event{};
     event.type = x11::XMotionNotify;
@@ -453,6 +511,113 @@ TEST_F(NativeBackendTest, UnhandledEventsAreSilentlyDropped) {
   sendButton(xid, 16, 16, Button1, false);
   for (int attempt = 0; attempt < 20; ++attempt) backend.pumpEvents(5);
   EXPECT_EQ(bystanderClicks, 0);
+  backend.close(window);
+  backend.shutdown();
+}
+
+// XFocusIn/XFocusOut are the window-level focus events. Both edges must fire:
+// gaining focus on one window and losing it on the other, or a script that
+// dims on blur never sees the un-dim.
+TEST_F(NativeBackendTest, WindowFocusAndBlurDispatchBothEdges) {
+  havel::host::NativeBackend backend;
+  ASSERT_TRUE(backend.initialize());
+  auto first = backend.window("First");
+  auto second = backend.window("Second");
+  int focusCount = 0;
+  int blurCount = 0;
+  first->on("focus", [&focusCount] { ++focusCount; });
+  first->on("blur", [&blurCount] { ++blurCount; });
+  backend.realize(first);
+  backend.realize(second);
+  backend.show(first);
+  backend.show(second);
+  backend.pumpEvents(10);
+
+  auto firstXid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(first->nativeHandle));
+  auto secondXid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(second->nativeHandle));
+  sendFocusChange(firstXid, secondXid, true);
+  for (int attempt = 0; attempt < 20 && focusCount == 0; ++attempt)
+    backend.pumpEvents(5);
+  sendFocusChange(firstXid, secondXid, false);
+  for (int attempt = 0; attempt < 20 && blurCount == 0; ++attempt)
+    backend.pumpEvents(5);
+  EXPECT_EQ(focusCount, 1);
+  EXPECT_EQ(blurCount, 1);
+  backend.close(first);
+  backend.close(second);
+  backend.shutdown();
+}
+
+// A release must be observable. The backend previously returned before emitting
+// anything for !pressed, so a keyup handler was dead code.
+TEST_F(NativeBackendTest, KeyReleaseIsNotSwallowed) {
+  havel::host::NativeBackend backend;
+  ASSERT_TRUE(backend.initialize());
+  auto window = backend.window("Keys");
+  auto input = backend.input("type");
+  window->add(input);
+  int downs = 0;
+  int ups = 0;
+  input->on("keydown", [&downs](const std::string &) { ++downs; });
+  input->on("keyup", [&ups](const std::string &) { ++ups; });
+  backend.realize(window);
+  backend.show(window);
+  backend.pumpEvents(10);
+
+  auto xid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(window->nativeHandle));
+  // A key only reaches a focused element; click into the field first, exactly
+  // as a user does, so the backend's focus bookkeeping has run.
+  const auto rects = backend.debugRects(window);
+  ASSERT_FALSE(rects.empty());
+  const auto &field = rects.front().second;
+  sendButton(xid, field.x + field.w / 2, field.y + field.h / 2, Button1, true);
+  sendButton(xid, field.x + field.w / 2, field.y + field.h / 2, Button1, false);
+  for (int attempt = 0; attempt < 20; ++attempt) backend.pumpEvents(5);
+  sendKey(xid, 'a', true);
+  sendKey(xid, 'a', false);
+  backend.pumpEvents(10);
+  for (int attempt = 0; attempt < 20 && (downs == 0 || ups == 0); ++attempt)
+    backend.pumpEvents(5);
+  EXPECT_EQ(downs, 1);
+  EXPECT_EQ(ups, 1);
+  // The press must still edit the text; the release must not.
+  EXPECT_EQ(backend.getValue(input), "a");
+  sendKey(xid, 'b', true);
+  sendKey(xid, 'b', false);
+  for (int attempt = 0; attempt < 20; ++attempt) backend.pumpEvents(5);
+  EXPECT_EQ(backend.getValue(input), "ab");
+  backend.close(window);
+  backend.shutdown();
+}
+
+// XConfigureNotify drives resize. A compositor-side resize must reach the
+// script, which is how a layout that recomputes on window size learns.
+TEST_F(NativeBackendTest, ConfigureResizeDispatchesResizeEvent) {
+  havel::host::NativeBackend backend;
+  ASSERT_TRUE(backend.initialize());
+  auto window = backend.window("Resize");
+  window->set("width", static_cast<int64_t>(200));
+  window->set("height", static_cast<int64_t>(150));
+  int resizes = 0;
+  window->on("resize", [&resizes] { ++resizes; });
+  backend.realize(window);
+  backend.show(window);
+  backend.pumpEvents(10);
+
+  auto xid = static_cast<Window>(
+      reinterpret_cast<uintptr_t>(window->nativeHandle));
+  sendConfigure(xid, 320, 260);
+  for (int attempt = 0; attempt < 20 && resizes == 0; ++attempt)
+    backend.pumpEvents(5);
+  EXPECT_EQ(resizes, 1);
+  // The new size must reach the native window too, not only the event.
+  XWindowAttributes attributes{};
+  ASSERT_NE(XGetWindowAttributes(display_, xid, &attributes), 0);
+  EXPECT_EQ(attributes.width, 320);
+  EXPECT_EQ(attributes.height, 260);
   backend.close(window);
   backend.shutdown();
 }

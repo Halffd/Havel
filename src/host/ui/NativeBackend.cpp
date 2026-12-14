@@ -164,12 +164,20 @@ void NativeBackend::initializeWaylandCallbacks() {
       state->height = height;
       state->root->set("width", static_cast<int64_t>(width))
           .set("height", static_cast<int64_t>(height));
+      // The compositor resized the window outside our control; the script must
+      // hear about it exactly as it does on X11's XConfigureNotify.
+      emit(state->root, "resize");
     }
     redraw(state->id);
   };
   callbacks.close = [this](uint32_t id) {
     if (auto *state = stateFor(id)) emit(state->root, "close");
     closeXWindow(id, true);
+  };
+  callbacks.enter = [this](uint32_t id) { handleWindowFocus(id); };
+  callbacks.leave = [this](uint32_t id) {
+    handlePointerLeave(id);
+    handleWindowUnfocus(id);
   };
   callbacks.button = [this](uint32_t id, int x, int y, unsigned button,
                             bool pressed) {
@@ -1279,6 +1287,41 @@ void NativeBackend::handleScroll(x11::Window id, int x, int y, int direction) {
   emit(element, "scroll", std::to_string(direction));
 }
 
+// The pointer can leave the window without a motion event arriving inside it,
+// so hover is dropped by an explicit leave rather than by a hit-test miss.
+void NativeBackend::handlePointerLeave(x11::Window id) {
+  auto *state = stateFor(id);
+  if (!state) return;
+  auto previous = resolve(state->hovered);
+  state->hovered = 0;
+  if (previous) emit(previous, "leave");
+}
+
+void NativeBackend::handleWindowFocus(x11::Window id) {
+  auto *state = stateFor(id);
+  if (!state || activeWindow_ == id) return;
+  if (activeWindow_) {
+    if (auto *previous = stateFor(activeWindow_)) {
+      if (previous != state) emit(previous->root, "blur");
+    }
+  }
+  activeWindow_ = id;
+  emit(state->root, "focus");
+}
+
+void NativeBackend::handleWindowUnfocus(x11::Window id) {
+  auto *state = stateFor(id);
+  if (!state) return;
+  if (state->focused) {
+    if (auto element = resolve(state->focused)) emit(element, "blur");
+    state->focused = 0;
+  }
+  if (activeWindow_ == id) {
+    emit(state->root, "blur");
+    activeWindow_ = 0;
+  }
+}
+
 void NativeBackend::handleKey(x11::Window id, const x11::XKeyEvent &event) {
   KeySym symbol = XLookupKeysym(const_cast<x11::XKeyEvent *>(&event), 0);
   char text[64];
@@ -1289,12 +1332,19 @@ void NativeBackend::handleKey(x11::Window id, const x11::XKeyEvent &event) {
 
 void NativeBackend::handleInputKey(x11::Window id, uint32_t keysym,
                                    const std::string &utf8, bool pressed) {
-  if (!pressed) return;
   auto *state = stateFor(id);
   if (!state) return;
   auto element = resolve(state->focused);
-  if (!element || (element->type != ui::ElementType::INPUT &&
-                   element->type != ui::ElementType::TEXTAREA)) return;
+  if (!element) return;
+  // Releases carry no text, but they are still observable: a script holding a
+  // key needs both edges. Emit before the element-type gate so a release on a
+  // non-text element is not silently swallowed.
+  emit(element, pressed ? "keydown" : "keyup",
+       std::to_string(static_cast<long>(keysym)));
+  if (!pressed) return;
+  if (element->type != ui::ElementType::INPUT &&
+      element->type != ui::ElementType::TEXTAREA)
+    return;
   std::string value = stringProp(element, "value");
   std::size_t &cursor = state->cursors[element->id];
   cursor = std::min(cursor, value.size());
@@ -1336,6 +1386,17 @@ void NativeBackend::handleEvent(const x11::XEvent &event) {
       state->height = event.xconfigure.height;
       state->root->set("width", static_cast<int64_t>(state->width))
           .set("height", static_cast<int64_t>(state->height));
+      // The config notification only tells us a size changed. Apply it, or the
+      // script sees "resize" while the native window keeps its old geometry.
+      if (!useWayland_) {
+        XResizeWindow(display_, state->id, static_cast<unsigned>(state->width),
+                      static_cast<unsigned>(state->height));
+      } else if (state->waylandSurface) {
+        state->waylandSurface->width =
+            static_cast<int>(state->width);
+        state->waylandSurface->height =
+            static_cast<int>(state->height);
+      }
       emit(state->root, "resize");
       redraw(state->id);
     }
@@ -1361,8 +1422,19 @@ void NativeBackend::handleEvent(const x11::XEvent &event) {
   case x11::XKeyPress:
     handleKey(event.xkey.window, event.xkey);
     break;
+  case x11::XKeyRelease: {
+    // XLookupString needs a writeable copy of the event; it synthesises the
+    // released key's own text rather than the currently-held modifiers'.
+    x11::XKeyEvent released = event.xkey;
+    handleInputKey(released.window,
+                   XLookupKeysym(&released, 0), std::string(), false);
+    break;
+  }
   case x11::XFocusIn:
-    activeWindow_ = event.xfocus.window;
+    handleWindowFocus(event.xfocus.window);
+    break;
+  case x11::XFocusOut:
+    handleWindowUnfocus(event.xfocus.window);
     break;
   case x11::XDestroyNotify:
     closeXWindow(event.xdestroywindow.window, false);

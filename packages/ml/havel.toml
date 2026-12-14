@@ -1,0 +1,8 @@
+[package]
+name = "ml"
+version = "1.0.0"
+description = "Machine learning in Havel: linear regression, k-means, PCA, train/test split and classification metrics over matrix.hv"
+license = "MIT"
+
+[dependencies]
+matrix = "^1.0.0"

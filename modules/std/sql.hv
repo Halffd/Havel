@@ -1,0 +1,332 @@
+// sql.hv — SQL query building in Havel, over the sqlite ffi module
+//
+// A query builder is a small object that accumulates the clauses of a SELECT
+// and renders them as text. The rendering is the testable part: every rule
+// about quoting, placeholders and clause order lives in this file, so a test
+// asserts on the string without needing a database.
+//
+// The deleted module wrapped sqlalchemy. That meant the interesting work -
+// parameter binding, clause composition, correct quoting of identifiers - was
+// done in Python, and nothing in Havel could be checked. Here the builder is
+// loops and string concatenation, and executing the result goes through the
+// sqlite module's existing ffi bindings.
+//
+// Naming note: `select`, `where`, `from`, `as` and `with` are reserved
+// keywords in the Havel lexer (Lexer.cpp:85-89), so the fluent methods are
+// spelled the SQL-ish way the language does allow: `pick` (the projection),
+// `tbl` (the source), `filter` (the predicate). The generated SQL text is
+// unaffected.
+
+use "sqlite"
+
+// ============================================================
+// helpers
+// ============================================================
+
+fn _quoteIdentifier(name) {
+  "\"" + str(name).replace("\"", "\"\"") + "\""
+}
+
+fn _join(arr, sep) {
+  out = ""
+  i = 0
+  while i < #arr {
+    out = out + arr[i]
+    if i + 1 < #arr { out = out + sep }
+    i = i + 1
+  }
+  out
+}
+
+fn _lower(s) { s.lower() }
+
+// _op(): normalise the comparison operator. Only these are accepted, because
+// an operator position in the rendered SQL is trusted by the database.
+fn _op(opName) {
+  if opName == null { return "=" }
+  allowed = ["=", "!=", "<>", ">", "<", ">=", "<=", "like", "in", "is", "is not"]
+  i = 0
+  while i < #allowed {
+    if _lower(opName) == allowed[i] { return allowed[i] }
+    i = i + 1
+  }
+  "="
+}
+
+fn _direction(d) {
+  if d == null { return "asc" }
+  if _lower(d) == "desc" { return "DESC" }
+  "ASC"
+}
+
+// ============================================================
+// Query
+// ============================================================
+
+// Query(): a mutable builder. Chained calls return the same object.
+//
+// Built the way sqlite.hv builds its Database object: a local `q` holds the
+// accumulated state, each method is a nested `fn`, and the object returned at
+// the end wires those fns to keys. A plain `fn` here cannot see `self`.
+fn Query() {
+  // sqlite.hv's Database pattern: `self` exists before the nested methods are
+  // defined, because their bodies reference it as an upvalue.
+  self = {}
+  q = {
+    cols: [],
+    tblName: null,
+    preds: [],
+    orderBy: [],
+    groupBy: [],
+    limit: null,
+    offset: null,
+    params: []
+  }
+
+  // pick(...): the columns to project. With no arguments it becomes the star
+  // form, so `Query().tbl(t)` renders `SELECT *`.
+  fn pick(...cols) {
+    if #cols == 1 && type(cols[0]) == "array" { cols = cols[0] }
+    q.cols = cols
+    self
+  }
+
+  fn tbl(table) {
+    q.tblName = table
+    self
+  }
+
+  // filter(column, op, value): one predicate. Repeated calls are ANDed.
+  fn filter(column, opName, value) {
+    q.preds.push({column: column, opName: opName, value: value})
+    q.params.push(value)
+    self
+  }
+
+  // filterRaw(predicateSql, values): a predicate written by the caller, with
+  // its own values bound in order. The builder does not parse it - it is the
+  // escape hatch for anything the chained form cannot express.
+  fn filterRaw(predicate, values) {
+    q.preds.push({raw: predicate})
+    if values != null {
+      i = 0
+      while i < #values {
+        q.params.push(values[i])
+        i = i + 1
+      }
+    }
+    self
+  }
+
+  fn sortBy(column, direction) {
+    if direction == null { direction = "asc" }
+    q.orderBy.push({column: column, direction: direction})
+    self
+  }
+
+  fn groupBy(column) {
+    if type(column) == "array" {
+      i = 0
+      while i < #column { q.groupBy.push(column[i]); i = i + 1 }
+    } else {
+      q.groupBy.push(column)
+    }
+    self
+  }
+
+  fn limit(n) {
+    q.limit = n
+    self
+  }
+
+  fn offset(n) {
+    q.offset = n
+    self
+  }
+
+  // _whereSql(): the predicate list alone, shared by build() and count() so
+  // the two forms cannot drift apart.
+  fn _whereSql() {
+    out = ""
+    i = 0
+    while i < #q.preds {
+      pred = q.preds[i]
+      if i > 0 { out = out + " AND " }
+      if pred.raw != null {
+        out = out + pred.raw
+      } else {
+        out = out + _quoteIdentifier(pred.column) + " " + _op(pred.opName) + " ?"
+      }
+      i = i + 1
+    }
+    out
+  }
+
+  // build(): render the SQL text. Values never appear in it: each predicate
+  // contributes a bind placeholder and its value to `params`, so a caller
+  // passes `params()` straight to the database module and the SQL stays out of
+  // a string-interpolation injection surface.
+  fn build() {
+    if #q.cols == 0 {
+      sql = "SELECT *"
+    } else {
+      cols = []
+      i = 0
+      while i < #q.cols { cols.push(_quoteIdentifier(q.cols[i])); i = i + 1 }
+      sql = "SELECT " + _join(cols, ", ")
+    }
+    if q.tblName != null {
+      sql = sql + " FROM " + _quoteIdentifier(q.tblName)
+    } else {
+      sql = sql + " FROM (SELECT NULL)"
+    }
+    if #q.preds > 0 {
+      sql = sql + " WHERE " + _whereSql()
+    }
+    if #q.groupBy > 0 {
+      cols = []
+      i = 0
+      while i < #q.groupBy { cols.push(_quoteIdentifier(q.groupBy[i])); i = i + 1 }
+      sql = sql + " GROUP BY " + _join(cols, ", ")
+    }
+    if #q.orderBy > 0 {
+      parts = []
+      i = 0
+      while i < #q.orderBy {
+        ord = q.orderBy[i]
+        parts.push(_quoteIdentifier(ord.column) + " " + _direction(ord.direction))
+        i = i + 1
+      }
+      sql = sql + " ORDER BY " + _join(parts, ", ")
+    }
+    if q.limit != null {
+      sql = sql + " LIMIT " + str(int(q.limit))
+    }
+    if q.offset != null {
+      sql = sql + " OFFSET " + str(int(q.offset))
+    }
+    sql
+  }
+
+  // params(): the values in bind order, matching the placeholders build()
+  // rendered. Returns a copy so the caller can hold it while continuing to
+  // chain on this object.
+  fn params() {
+    out = []
+    i = 0
+    while i < #q.params { out.push(q.params[i]); i = i + 1 }
+    out
+  }
+
+  // count(): the same statement wrapped in COUNT, for a paginated list view.
+  fn count() {
+    sql = "SELECT COUNT(*) AS n"
+    if q.tblName != null {
+      sql = sql + " FROM " + _quoteIdentifier(q.tblName)
+    }
+    if #q.preds > 0 {
+      sql = sql + " WHERE " + _whereSql()
+    }
+    sql
+  }
+
+  // run(db): execute build() on an open sqlite Database and return its rows.
+  // The builder does no I/O itself - this is the single place it hands the
+  // statement to the database module.
+  fn run(db) {
+    if db == null { return null }
+    db.query(build(), params())
+  }
+
+  self.pick = pick
+  self.tbl = tbl
+  self.filter = filter
+  self.filterRaw = filterRaw
+  self.sortBy = sortBy
+  self.groupBy = groupBy
+  self.limit = limit
+  self.offset = offset
+  self.build = build
+  self.params = params
+  self.count = count
+  self.run = run
+  self
+}
+
+// ============================================================
+// insert / update / delete
+// ============================================================
+
+// insert(table, rowObj): an INSERT with one placeholder per column, in the
+// object's own key order. Values come from the object, so a caller that passes
+// the row it already has gets bound values instead of interpolated text.
+fn insert(table, row) {
+  keys = row.keys()
+  cols = []
+  vals = []
+  params = []
+  i = 0
+  while i < #keys {
+    cols.push(_quoteIdentifier(keys[i]))
+    vals.push("?")
+    params.push(row[keys[i]])
+    i = i + 1
+  }
+  {
+    sql: "INSERT INTO " + _quoteIdentifier(table) + " (" + _join(cols, ", ") +
+         ") VALUES (" + _join(vals, ", ") + ")",
+    params: params
+  }
+}
+
+// update(table, whereObj, rowObj): an UPDATE ... SET ... WHERE. The where
+// object's keys become the predicates; its values are bound after the SET
+// values.
+fn update(table, preds, row) {
+  rowKeys = row.keys()
+  sets = []
+  params = []
+  i = 0
+  while i < #rowKeys {
+    sets.push(_quoteIdentifier(rowKeys[i]) + " = ?")
+    params.push(row[rowKeys[i]])
+    i = i + 1
+  }
+  sql = "UPDATE " + _quoteIdentifier(table) + " SET " + _join(sets, ", ")
+  if preds != null && #preds.keys() > 0 {
+    wkeys = preds.keys()
+    predList = []
+    i = 0
+    while i < #wkeys {
+      predList.push(_quoteIdentifier(wkeys[i]) + " = ?")
+      params.push(preds[wkeys[i]])
+      i = i + 1
+    }
+    sql = sql + " WHERE " + _join(predList, " AND ")
+  }
+  {
+    sql: sql,
+    params: params
+  }
+}
+
+// deleteWhere(table, whereObj): a DELETE with equality predicates, bound.
+fn deleteWhere(table, preds) {
+  sql = "DELETE FROM " + _quoteIdentifier(table)
+  params = []
+  if preds != null && #preds.keys() > 0 {
+    wkeys = preds.keys()
+    predList = []
+    i = 0
+    while i < #wkeys {
+      predList.push(_quoteIdentifier(wkeys[i]) + " = ?")
+      params.push(preds[wkeys[i]])
+      i = i + 1
+    }
+    sql = sql + " WHERE " + _join(predList, " AND ")
+  }
+  {
+    sql: sql,
+    params: params
+  }
+}

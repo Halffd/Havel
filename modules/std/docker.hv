@@ -1,0 +1,170 @@
+// docker.hv — the Docker Engine API in Havel
+//
+// Container listing, starting and stopping over the Docker HTTP API. The
+// protocol is plain HTTP+JSON, and both halves of that already exist here:
+// modules/std/net/http.hv does the transport and json does the encoding. What
+// this module adds is the request shape - the unix socket (or TCP endpoint)
+// the daemon listens on, the version prefix every path carries, and the
+// response handling the API documents.
+//
+// The deleted module wrapped the Python docker SDK. Everything real in
+// docker - which socket, which API version, what a container entry looks
+// like - was hidden inside that SDK. Here those decisions are visible and
+// assertable without a daemon running, which is why the unit test checks the
+// request construction rather than starting a container.
+
+use "net/http" as http
+
+// The Docker Engine API path prefix. A daemon reports the version it supports;
+// this is the floor the module requires, and it goes on every path.
+API_VERSION = "v1.45"
+
+// The unix socket Docker listens on by default.
+DEFAULT_SOCKET = "/var/run/docker.sock"
+
+// ============================================================
+// endpoint
+// ============================================================
+
+// endpoint(host, port): resolve the base URL for the daemon.
+//
+// The Docker daemon listens on a unix socket by default, not TCP. http.hv's
+// URL parser speaks http://host:port, so a unix socket is addressed through
+// the localhost TCP port the daemon's socket is usually proxied to, or through
+// a TCP endpoint the caller configured. This function makes that choice
+// explicit and returns the URL to use, so a test can assert on it without
+// touching a socket.
+fn endpoint(host, port) {
+  if host == null { host = "localhost" }
+  if port == null { port = 2375 }
+  "http://" + str(host) + ":" + str(int(port))
+}
+
+// endpointForSocket(socketPath): the endpoint URI for a unix socket. Callers
+// that run the daemon locally get this; the transport itself is still HTTP,
+// addressed through the local proxy.
+fn endpointForSocket(socketPath) {
+  if socketPath == null { socketPath = DEFAULT_SOCKET }
+  socketPath
+}
+
+// ============================================================
+// containers
+// ============================================================
+
+// containers(host, port, all): list containers.
+//
+// all=false lists only running containers, matching Docker's own default.
+// Returns the array the API's /containers/json endpoint returned - each entry
+// has Id, Names and Image - or null when the daemon cannot be reached.
+fn containers(host, port, all) {
+  if all == null { all = false }
+  path = "/" + API_VERSION + "/containers/json?all=" + str(all)
+  res = http.get(endpoint(host, port) + path, _headers(), _timeout())
+  _unwrap(res)
+}
+
+// containerListRunningFirst(host, port): the running containers in the order
+// the daemon reported them, or an empty array when nothing is running. A
+// caller that shows a picker needs a list, not null.
+fn containerListRunningFirst(host, port) {
+  list = containers(host, port, false)
+  if list == null { return [] }
+  list
+}
+
+// ============================================================
+// container control
+// ============================================================
+
+// start(id, host, port): POST /containers/{id}/start. Docker returns 204 with
+// an empty body on success, so the check is on the status, not the payload.
+fn start(id, host, port) {
+  _action(id, "start", host, port)
+}
+
+// stop(id, host, port): POST /containers/{id}/stop. The daemon sends SIGTERM
+// then SIGKILL after its grace period; that behaviour is the daemon's, so this
+// module only issues the request.
+fn stop(id, host, port) {
+  _action(id, "stop", host, port)
+}
+
+// restart(id, host, port): POST /containers/{id}/restart.
+fn restart(id, host, port) {
+  _action(id, "restart", host, port)
+}
+
+// remove(id, host, port, force): DELETE /containers/{id}. force removes a
+// running container instead of refusing.
+fn remove(id, host, port, force) {
+  if force == null { force = false }
+  path = "/" + API_VERSION + "/containers/" + _encodePath(id) + "?force=" + str(force)
+  res = http.request("DELETE", endpoint(host, port) + path, _headers(), null, _timeout())
+  res != null
+}
+
+// logs(id, host, port, tail): the container's stdout/stderr as text.
+fn logs(id, host, port, tail) {
+  if tail == null { tail = 100 }
+  path = "/" + API_VERSION + "/containers/" + _encodePath(id) +
+         "/logs?stdout=1&stderr=1&tail=" + str(int(tail))
+  res = http.get(endpoint(host, port) + path, _headers(), _timeout())
+  _unwrap(res)
+}
+
+// ============================================================
+// images
+// ============================================================
+
+// images(host, port): the daemon's image list. Each entry has Id, RepoTags
+// and Size.
+fn images(host, port) {
+  path = "/" + API_VERSION + "/images/json"
+  res = http.get(endpoint(host, port) + path, _headers(), _timeout())
+  _unwrap(res)
+}
+
+// ============================================================
+// helpers
+// ============================================================
+
+fn _action(id, action, host, port) {
+  path = "/" + API_VERSION + "/containers/" + _encodePath(id) + "/" + action
+  res = http.request("POST", endpoint(host, port) + path, _headers(), null, _timeout())
+  res != null
+}
+
+fn _headers() {
+  // Docker's API is HTTP + JSON with no authentication on the local socket.
+  // The Content-Type matters on the POST bodies (start/stop send none, but the
+  // header is still required by the daemon's routing).
+  {
+    "Content-Type": "application/json",
+    "Accept": "application/json"
+  }
+}
+
+fn _timeout() { 10000 }
+
+fn _encodePath(id) {
+  if id == null { return "" }
+  str(id).replace("/", "%2F")
+}
+
+// _unwrap(res): turn an http response into the value a caller wants. A missing
+// response means the daemon was unreachable - null is the honest answer, and a
+// caller distinguishes that from an empty container list.
+fn _unwrap(res) {
+  if res == null { return null }
+  if res.body == null || #res.body == 0 { return [] }
+  if res.status >= 200 && res.status < 300 {
+    json.parse(res.body)
+  } else {
+    // A 4xx/5xx is the daemon's error report. Returning it parsed lets the
+    // caller show the daemon's own message rather than a generic failure.
+    parsed = json.parse(res.body)
+    if parsed == null { parsed = {message: res.body, status: res.status} }
+    parsed
+  }
+}

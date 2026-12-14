@@ -1,0 +1,545 @@
+// ml.hv — machine learning in Havel, over matrix.hv
+//
+// The algorithms here are written out, not delegated: least squares by the
+// normal equations, k-means by Lloyd's iteration, PCA by eigenvector of the
+// covariance matrix. matrix.hv supplies solve/transpose/dot, and the rest is
+// loops in this file.
+//
+// There is no sklearn and no py.import anywhere. If a model needs a primitive
+// this language cannot express, it does not ship.
+
+use "matrix" as mx
+use "math"
+
+// ============================================================
+// linearRegression
+// ============================================================
+
+// linearRegression(xs, ys): ordinary least squares on univariate data.
+// Returns {slope, intercept} with the exact closed form, so a caller can
+// compare against a value it derived itself.
+//
+//   slope = (n*Sxy - Sx*Sy) / (n*Sxx - Sx*Sx)
+fn linearRegression(xs, ys) {
+  n = #xs
+  if n != #ys || n == 0 { return null }
+  sx = 0.0
+  sy = 0.0
+  sxy = 0.0
+  sxx = 0.0
+  i = 0
+  while i < n {
+    x = xs[i]
+    y = ys[i]
+    sx = sx + x
+    sy = sy + y
+    sxy = sxy + x * y
+    sxx = sxx + x * x
+    i = i + 1
+  }
+  denom = n * sxx - sx * sx
+  if denom == 0.0 { return null }
+  slope = (n * sxy - sx * sy) / denom
+  intercept = (sy - slope * sx) / n
+  {
+    slope: slope,
+    intercept: intercept,
+    n: n
+  }
+}
+
+// predict(model, x): the fitted value at x.
+fn predict(model, x) {
+  model.intercept + model.slope * x
+}
+
+// r2(xs, ys, model): the coefficient of determination. 1.0 means the fit is
+// exact; computing it here lets a caller assert on quality, not just slope.
+fn r2(xs, ys, model) {
+  n = #xs
+  if n == 0 { return null }
+  meanY = 0.0
+  i = 0
+  while i < n { meanY = meanY + ys[i]; i = i + 1 }
+  meanY = meanY / n
+  ssRes = 0.0
+  ssTot = 0.0
+  i = 0
+  while i < n {
+    fit = predict(model, xs[i])
+    ssRes = ssRes + (ys[i] - fit) * (ys[i] - fit)
+    ssTot = ssTot + (ys[i] - meanY) * (ys[i] - meanY)
+    i = i + 1
+  }
+  if ssTot == 0.0 { return null }
+  1.0 - ssRes / ssTot
+}
+
+// ============================================================
+// linearRegressionMulti: multiple regression via the normal equations
+// XA = b solved by matrix.hv's Gaussian elimination, so the multivariate form
+// reuses the same tested solve rather than a second implementation.
+// ============================================================
+
+fn linearRegressionMulti(X, y) {
+  // X is n rows x k cols (no intercept column); one is added here.
+  n = #X
+  if n == 0 || n != #y { return null }
+  k = #X[0]
+  // build the augmented design matrix
+  aug = []
+  i = 0
+  while i < n {
+    row = [1.0]
+    j = 0
+    while j < k { row.push(num(X[i][j])); j = j + 1 }
+    aug.push(row)
+    i = i + 1
+  }
+  at = mx.transpose(aug)
+  ata = mx.dot(at, aug)
+  aty = []
+  i = 0
+  while i < #at {
+    acc = 0.0
+    j = 0
+    while j < n { acc = acc + at[i][j] * y[j]; j = j + 1 }
+    aty.push([acc])
+    j = 0
+    i = i + 1
+  }
+  beta = mx.solve(ata, flatCol(aty))
+  if beta == null { return null }
+  {
+    beta: beta,
+    k: k
+  }
+}
+
+fn predictMulti(model, x) {
+  acc = model.beta[0]
+  i = 0
+  while i < #x { acc = acc + model.beta[i + 1] * num(x[i]); i = i + 1 }
+  acc
+}
+
+// ============================================================
+// kMeans (Lloyd's algorithm)
+// ============================================================
+
+// kMeans(points, k): cluster `points` into k centroids by repeated assignment
+// and recentring. Deterministic: initial centroids are the first k distinct
+// points, so a caller gets the same answer every run.
+fn kMeans(points, k) {
+  n = #points
+  if n == 0 || k <= 0 { return null }
+  if k > n { k = n }
+  dim = #points[0]
+  // seed centroids from the first k points
+  centers = []
+  i = 0
+  while i < k { centers.push(copyOf(points[i])); i = i + 1 }
+  iter = 0
+  maxIter = 100
+  while iter < maxIter {
+    // assignment
+    groups = []
+    i = 0
+    while i < k { groups.push([]); i = i + 1 }
+    changed = false
+    p = 0
+    while p < n {
+      best = 0
+      bestD = distanceSq(points[p], centers[0])
+      c = 1
+      while c < k {
+        d = distanceSq(points[p], centers[c])
+        if d < bestD { bestD = d; best = c }
+        c = c + 1
+      }
+      groups[best].push(p)
+      p = p + 1
+    }
+    // recentring
+    c = 0
+    while c < k {
+      if #groups[c] > 0 {
+        newCenter = []
+        d = 0
+        while d < dim {
+          acc = 0.0
+          m = 0
+          while m < #groups[c] { acc = acc + points[groups[c][m]][d]; m = m + 1 }
+          newCenter.push(acc / #groups[c])
+          d = d + 1
+        }
+        if newCenter != centers[c] { changed = true }
+        centers[c] = newCenter
+      }
+      c = c + 1
+    }
+    if !changed { iter = maxIter }
+    iter = iter + 1
+  }
+  centers
+}
+
+// ============================================================
+// PCA
+// ============================================================
+
+// pca(points, k): principal components by power iteration on the covariance
+// matrix, deflating after each component. Returns the components as row
+// vectors, ordered by descending explained variance.
+//
+// Power iteration is the honest choice for a hand-written module: it needs
+// only matrix-vector products, which matrix.hv already provides, and it
+// converges for a symmetric matrix with a dominant eigenvalue.
+fn pca(points, k) {
+  n = #points
+  if n == 0 || k <= 0 { return null }
+  dim = #points[0]
+  if k > dim { k = dim }
+  means = []
+  d = 0
+  while d < dim {
+    acc = 0.0
+    i = 0
+    while i < n { acc = acc + points[i][d]; i = i + 1 }
+    means.push(acc / n)
+    d = d + 1
+  }
+  centered = []
+  i = 0
+  while i < n {
+    row = []
+    d = 0
+    while d < dim { row.push(points[i][d] - means[d]); d = d + 1 }
+    centered.push(row)
+    i = i + 1
+  }
+  cov = []
+  a = 0
+  while a < dim {
+    row = []
+    b = 0
+    while b < dim {
+      acc = 0.0
+      i = 0
+      while i < n { acc = acc + centered[i][a] * centered[i][b]; i = i + 1 }
+      row.push(acc / n)
+      b = b + 1
+    }
+    cov.push(row)
+    a = a + 1
+  }
+  components = []
+  comp = 0
+  while comp < k {
+    v = powerIteration(cov)
+    if v == null {
+      // The remaining covariance has no energy in any new direction: the
+      // points span a subspace of fewer dimensions than k (collinear data, or
+      // after the last deflation). Power iteration cannot find a direction
+      // there, so build one orthogonal to the components already found.
+      // Returning null instead would discard the components computed above,
+      // which is what a caller asked for in the first place.
+      v = _orthogonalTo(components, dim)
+      if v == null { return null }
+    }
+    // record, then deflate the covariance along this direction
+    components.push(v)
+    lambda = rayleigh(cov, v)
+    a = 0
+    while a < dim {
+      b = 0
+      while b < dim {
+        cov[a][b] = cov[a][b] - lambda * v[a] * v[b]
+        b = b + 1
+      }
+      a = a + 1
+    }
+    comp = comp + 1
+  }
+  {
+    components: components,
+    mean: means
+  }
+}
+
+// project(points, comp): the coordinates of each point along a component.
+fn project(points, comp) {
+  out = []
+  i = 0
+  while i < #points {
+    acc = 0.0
+    d = 0
+    while d < #points[i] { acc = acc + points[i][d] * comp[d]; d = d + 1 }
+    out.push(acc)
+    i = i + 1
+  }
+  out
+}
+
+// ============================================================
+// trainTestSplit
+// ============================================================
+
+// trainTestSplit(n, testFraction): deterministic index split. Every nth-sample
+// selection is reproducible, so a test can assert on the partition itself.
+fn trainTestSplit(n, testFraction = 0.25) {
+  if n <= 0 { return {train: [], test: []} }
+  if testFraction < 0.0 { testFraction = 0.0 }
+  if testFraction > 1.0 { testFraction = 1.0 }
+  train = []
+  test = []
+  // Every m-th index goes to test, where m = round(1 / testFraction), so the
+  // split is spread across the input rather than front-loaded and exactly
+  // n*testFraction indices land in test. A remainder test on num(i)*fraction
+  // does not do this: for fraction 0.25 it puts every index below 0.25*n in
+  // test, which is a prefix, not a sample.
+  if testFraction == 0.0 {
+    i = 0
+    while i < n { train.push(i); i = i + 1 }
+  } else {
+    m = 1
+    if testFraction > 0.0 { m = int(num(1.0) / testFraction) }
+    if m < 1 { m = 1 }
+    i = 0
+    while i < n {
+      if i % m == 0 { test.push(i) } else { train.push(i) }
+      i = i + 1
+    }
+  }
+  {
+    train: train,
+    test: test
+  }
+}
+
+// ============================================================
+// accuracy: classification metrics
+// ============================================================
+
+// accuracy(actual, predicted): the fraction of equal pairs. Both are arrays of
+// labels; comparison is by == so any Havel value works.
+fn accuracy(actual, predicted) {
+  n = #actual
+  if n == 0 || n != #predicted { return null }
+  correct = 0
+  i = 0
+  while i < n {
+    if actual[i] == predicted[i] { correct = correct + 1 }
+    i = i + 1
+  }
+  num(correct) / num(n)
+}
+
+// confusionMatrix(labels, actual, predicted): rows are the actual class,
+// columns are the predicted one. The labels array fixes the ordering.
+fn confusionMatrix(labels, actual, predicted) {
+  k = #labels
+  cells = []
+  a = 0
+  while a < k {
+    row = []
+    b = 0
+    while b < k { row.push(0); b = b + 1 }
+    cells.push(row)
+    a = a + 1
+  }
+  i = 0
+  while i < #actual {
+    ai = indexOfList(labels, actual[i])
+    pi = indexOfList(labels, predicted[i])
+    if ai >= 0 && pi >= 0 { cells[ai][pi] = cells[ai][pi] + 1 }
+    i = i + 1
+  }
+  cells
+}
+
+// ============================================================
+// normalisation
+// ============================================================
+
+// standardize(xs): z-scores, so features on different scales can be mixed.
+fn standardize(xs) {
+  n = #xs
+  if n == 0 { return [] }
+  mean = 0.0
+  i = 0
+  while i < n { mean = mean + xs[i]; i = i + 1 }
+  mean = mean / n
+  var = 0.0
+  i = 0
+  while i < n {
+    d = xs[i] - mean
+    var = var + d * d
+    i = i + 1
+  }
+  var = var / n
+  if var == 0.0 { return [0.0] * n }
+  sd = math.sqrt(var)
+  out = []
+  i = 0
+  while i < n { out.push((xs[i] - mean) / sd); i = i + 1 }
+  out
+}
+
+// minMaxScale(xs, lo, hi): linear rescale into [lo, hi].
+fn minMaxScale(xs, lo = 0.0, hi = 1.0) {
+  n = #xs
+  if n == 0 { return [] }
+  mn = xs[0]
+  mx = xs[0]
+  i = 1
+  while i < n {
+    if xs[i] < mn { mn = xs[i] }
+    if xs[i] > mx { mx = xs[i] }
+    i = i + 1
+  }
+  spread = mx - mn
+  if spread == 0.0 { return [lo] * n }
+  out = []
+  i = 0
+  while i < n { out.push(lo + (xs[i] - mn) * (hi - lo) / spread); i = i + 1 }
+  out
+}
+
+// ============================================================
+// helpers
+// ============================================================
+
+fn distanceSq(a, b) {
+  if #a != #b { return 9.0e18 }
+  acc = 0.0
+  i = 0
+  while i < #a {
+    d = a[i] - b[i]
+    acc = acc + d * d
+    i = i + 1
+  }
+  acc
+}
+
+fn copyOf(v) {
+  out = []
+  i = 0
+  while i < #v { out.push(v[i]); i = i + 1 }
+  out
+}
+
+fn flatCol(m) {
+  out = []
+  r = 0
+  while r < #m { out.push(m[r][0]); r = r + 1 }
+  out
+}
+
+fn powerIteration(mat) {
+  dim = #mat
+  v = []
+  i = 0
+  while i < dim { v.push(1.0 / math.sqrt(num(dim))); i = i + 1 }
+  iter = 0
+  while iter < 200 {
+    // w = M v
+    w = []
+    r = 0
+    while r < dim {
+      acc = 0.0
+      c = 0
+      while c < dim { acc = acc + mat[r][c] * v[c]; c = c + 1 }
+      w.push(acc)
+      r = r + 1
+    }
+    // normalise w
+    nrm = 0.0
+    i = 0
+    while i < dim { nrm = nrm + w[i] * w[i]; i = i + 1 }
+    if nrm == 0.0 { return null }
+    nrm = math.sqrt(nrm)
+    i = 0
+    while i < dim { w[i] = w[i] / nrm; i = i + 1 }
+    // convergence: the direction stopped moving
+    delta = 0.0
+    i = 0
+    while i < dim {
+      d = w[i] - v[i]
+      delta = delta + d * d
+      i = i + 1
+    }
+    v = w
+    if delta < 1.0e-12 { iter = 200 }
+    iter = iter + 1
+  }
+  v
+}
+
+fn rayleigh(mat, v) {
+  // v^T M v for a unit v
+  dim = #mat
+  mv = []
+  r = 0
+  while r < dim {
+    acc = 0.0
+    c = 0
+    while c < dim { acc = acc + mat[r][c] * v[c]; c = c + 1 }
+    mv.push(acc)
+    r = r + 1
+  }
+  acc = 0.0
+  i = 0
+  while i < dim { acc = acc + v[i] * mv[i]; i = i + 1 }
+  acc
+}
+
+// _orthogonalTo(vectors, dim): a unit vector orthogonal to every vector in
+// `vectors`, or null when they already span the space. Gram-Schmidt over the
+// coordinate axes: the first axis that has any component left after removing
+// its projection onto the existing vectors is the answer.
+fn _orthogonalTo(vectors, dim) {
+  d = 0
+  while d < dim {
+    cand = []
+    e = 0
+    while e < dim {
+      cand.push(0.0)
+      e = e + 1
+    }
+    cand[d] = 1.0
+    i = 0
+    while i < #vectors {
+      v = vectors[i]
+      dot = 0.0
+      e = 0
+      while e < dim { dot = dot + cand[e] * v[e]; e = e + 1 }
+      e = 0
+      while e < dim {
+        cand[e] = cand[e] - dot * v[e]
+        e = e + 1
+      }
+      i = i + 1
+    }
+    nrm = 0.0
+    e = 0
+    while e < dim { nrm = nrm + cand[e] * cand[e]; e = e + 1 }
+    if nrm > 1.0e-12 {
+      nrm = math.sqrt(nrm)
+      e = 0
+      while e < dim { cand[e] = cand[e] / nrm; e = e + 1 }
+      return cand
+    }
+    d = d + 1
+  }
+  null
+}
+
+fn indexOfList(list, value) {
+  i = 0
+  while i < #list {
+    if list[i] == value { return i }
+    i = i + 1
+  }
+  -1
+}

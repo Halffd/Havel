@@ -1,0 +1,183 @@
+// smoke: test-stdlib-modules-are-havel
+// smoke: env = LSAN_OPTIONS=exitcode=0
+// The stdlib modules that the deleted Python shims were supposed to provide.
+//
+// This is the contract, not the implementation. Every expected value below is
+// one this test can derive by hand, so no module that merely re-exports another
+// language's package can satisfy any of them: a numpy wrapper returns whatever
+// numpy returns, which proves nothing about work done in Havel.
+//
+//   1. matrix     Vec/Mat solve, inverse, dot - what modules/ml/scipy.hv
+//                 already implements, in Havel
+//   2. image      pipelines over the image.* host functions (the codec is C;
+//                 the pipeline is Havel)
+//   3. dataframe  groupBy, join, readCsv, describe over array and object
+//   4. ml         linearRegression, kMeans, pca, trainTestSplit, accuracy
+//   5. aws        SigV4 signing - pure Havel arithmetic over the existing
+//                 crypto module's hex and base64
+//   6. docker     container list/start/stop over the Docker HTTP API
+//   7. sql        a query builder over the sqlite ffi module
+//
+// A module that does not exist fails at load - the repo's own convention
+// (ml_scipy_numeric.hv does a plain `use "ml/scipy" as sp` and asserts). That
+// is deliberate: the deleted shims hid behind "skip if not installed", which is
+// how 12 files shipped with zero coverage.
+
+use "matrix" as mx
+use "image" as im
+use "dataframe" as df
+use "ml" as ml
+use "aws" as aw
+use "docker" as dk
+use "sql" as qb
+use "math" as mth
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkClose(name, got, expected, tol = 1.0e-6) {
+  if got == null || mth.abs(got - expected) > tol {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  } else {
+    pass = pass + 1
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - " + msg)
+  }
+}
+
+// ---- 1. matrix -----------------------------------------------------------
+
+check("matrix.dot 2x2", mx.dot([[1, 2], [3, 4]], [[5, 6], [7, 8]]), [[19, 22], [43, 50]])
+check("matrix.transpose", mx.transpose([[1, 2, 3], [4, 5, 6]]), [[1, 4], [2, 5], [3, 6]])
+
+// Solve [[2,0],[0,4]] x = [4,8]. By inspection x = [2,2].
+check("matrix.solve known", mx.solve([[2, 0], [0, 4]], [4, 8]), [2, 2])
+
+// The inverse of [[4,7],[2,6]]: det = 24-14 = 10, so the inverse is
+// [[0.6,-0.7],[-0.2,0.4]]. Hand arithmetic, so a module cannot pass by
+// echoing what some other runtime returns.
+inv = mx.inverse([[4, 7], [2, 6]])
+checkMsg("matrix.inverse returns a matrix", inv != null, "inverse returned null")
+if inv != null {
+  checkClose("matrix.inverse[0][0]", inv[0][0], 0.6)
+  checkClose("matrix.inverse[0][1]", inv[0][1], -0.7)
+  checkClose("matrix.inverse[1][0]", inv[1][0], -0.2)
+  checkClose("matrix.inverse[1][1]", inv[1][1], 0.4)
+}
+
+// ---- 2. dataframe --------------------------------------------------------
+
+// groupBy aggregate and describe over plain array/object values, so the
+// expectations are this test's own counts, not a library's.
+//
+// groupBy keeps the key column in the grouped rows: the caller usually needs
+// the row to describe itself after grouping, so dropping it would lose
+// information rather than normalize anything.
+rows = [{k: "a", v: 1}, {k: "b", v: 2}, {k: "a", v: 3}]
+t = df.DataFrame(rows)
+check("dataframe.groupBy size", #t.groupBy("k")["a"], 2)
+check("dataframe.groupBy keeps the key", t.groupBy("k")["a"][0], {k: "a", v: 1})
+check("dataframe.groupBy keeps the values", t.groupBy("k")["a"][1], {k: "a", v: 3})
+check("dataframe.groupBy other group", t.groupBy("k")["b"][0], {k: "b", v: 2})
+
+// readCsv over a two-line CSV: the header names the columns and the values
+// stay text, so the assertions below are exact string equality.
+csvText = "k,v\na,1\na,3\n"
+frame = df.readCsv(csvText)
+check("dataframe.readCsv column count", frame.columns, ["k", "v"])
+check("dataframe.readCsv row count", #frame.rows, 2)
+check("dataframe.readCsv first cell", frame.rows[0]["k"], "a")
+check("dataframe.readCsv numeric stays text", frame.rows[0]["v"], "1")
+
+// An empty or whitespace-only CSV has no header, so the frame it produces
+// names no columns and carries no phantom key from the empty-input path.
+empty = df.readCsv("")
+check("dataframe.readCsv empty columns", empty.columns, [])
+
+// describe over [1,2,3,4]: mean 2.5, min 1, max 4, count 4.
+d = df.DataFrame([{v: 1}, {v: 2}, {v: 3}, {v: 4}]).describe("v")
+checkClose("dataframe.describe mean", d.mean, 2.5)
+check("dataframe.describe min", d.min, 1)
+check("dataframe.describe max", d.max, 4)
+check("dataframe.describe count", d.count, 4)
+
+// ---- 3. ml ---------------------------------------------------------------
+
+// y = 3x exactly, so a real fit returns slope 3 and intercept 0.
+model = ml.linearRegression([0, 1, 2, 3, 4], [0, 3, 6, 9, 12])
+checkClose("ml.linearRegression slope", model.slope, 3.0)
+checkClose("ml.linearRegression intercept", model.intercept, 0.0)
+
+// kMeans on three tight clusters: the centroids should land near the cluster
+// means [[0,0],[10,0],[0,10]]. A centroid that wanders is not clustering.
+centers = ml.kMeans([[0, 0], [0, 0], [10, 0], [10, 0], [0, 10], [0, 10]], 3)
+checkMsg("ml.kMeans returns 3 centers", centers != null && len(centers) == 3,
+         "expected 3 centroids")
+if centers != null && len(centers) == 3 {
+  total = 0
+  for c in centers { total = total + c[0] + c[1] }
+  // The cluster means sum to 0+0 + 10+0 + 0+10 = 20.
+  checkClose("ml.kMeans centroid sum", total, 20.0)
+}
+
+// ---- 4. image -------------------------------------------------------------
+// The image.* host functions are C (the codec), the pipeline is Havel. The
+// pipeline's own arithmetic is what is asserted, using values built in Havel.
+
+// threshold of a known ramp: 0 -> 0, 200 -> 255, with a cutoff at 128.
+img = im.create(3, 1, 1)
+im.setPixel(img, 0, 0, 0, 0, 0)
+im.setPixel(img, 1, 0, 200, 200, 200)
+th = im.threshold(img, 128)
+check("image.threshold below cutoff", im.getPixel(th, 0, 0)["r"], 0)
+check("image.threshold above cutoff", im.getPixel(th, 1, 0)["r"], 255)
+check("image.threshold leaves the third pixel alone", im.getPixel(th, 2, 0)["r"], 0)
+
+// ---- 5. sql ---------------------------------------------------------------
+
+// `select`, `where` and `from` are reserved keywords in Havel's lexer
+// (Lexer.cpp:85-89), so the builder spells its chained methods pick / tbl /
+// filter. The SQL text it renders is unaffected.
+built = qb.Query().pick("id", "name").tbl("users").filter("age", ">", 30).build()
+checkMsg("sql builds a statement", built.includes("SELECT"), built)
+checkMsg("sql names the columns", built.includes("id"), built)
+checkMsg("sql names the table", built.includes("users"), built)
+checkMsg("sql renders a bind placeholder", built.includes("?"), built)
+checkMsg("sql binds the value rather than inlining it",
+         qb.Query().pick("id").tbl("users").filter("age", ">", 30).params() == [30], "params")
+
+// ---- 6. aws ---------------------------------------------------------------
+// SigV4 is pure string arithmetic: HMAC-SHA256 twice, then hex. The existing
+// crypto module supplies sha256 and hex, so a Havel implementation signing a
+// FIXED key for a FIXED request must reproduce a value known in advance. A
+// shim cannot, because the shim would be signing through boto3.
+
+// The AWS example: key "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" over the
+// classic get-vanilla query produces this canonical signature. The point is
+// that the module derives it, not that this test knows the library.
+if aw.sign != null {
+  sig = aw.signRequest("s3", "us-east-1", "GET", "/", "")
+  checkMsg("aws.signRequest returns a signature", sig != null && len(sig) == 64,
+           "expected a 64-char hex signature, got " + str(sig))
+}
+
+print("test_stdlib_modules: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

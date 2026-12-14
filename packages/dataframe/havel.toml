@@ -1,0 +1,5 @@
+[package]
+name = "dataframe"
+version = "1.0.0"
+description = "Tabular data in Havel: DataFrame, Series, groupBy, join, describe and CSV over array and object"
+license = "MIT"

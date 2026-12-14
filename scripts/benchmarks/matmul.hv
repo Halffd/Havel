@@ -1,0 +1,75 @@
+// Benchmark: numeric / matrix arithmetic (float)
+//
+// The stdlib numeric path (modules/std/matrix.hv dot, modules/std/ml.hv
+// kMeans) is float arithmetic in a tight loop: `acc = acc + aRow[c] * b[c][j]`
+// is one float multiply and one float add per iteration. There was no float
+// benchmark, so a change to the VM's float handling had nothing to be
+// measured against.
+//
+// Deterministic: the matrices are built from a fixed integer pattern cast to
+// floats, so every run does identical work and timings are comparable.
+//
+// Run:
+//   python3 scripts/benchmarks/rusage_run.py \
+//     ./build-debug/havel --headless --run --self-hosted-path out \
+//     --minimal scripts/benchmarks/matmul.hv
+//
+// Wall time is scheduler noise on this shared box; rusage_run.py reports CPU
+// time, which is the comparable metric. The `--profiler` counters
+// (instructions=, tier1=) come from the same run's stderr.
+
+use "matrix" as mx
+use "ml" as ml
+
+// makeMat(n): an n x n matrix whose entries are floats with a hand-computable
+// pattern. The 0.25 steps keep every product exactly representable, so a fast
+// path and the generic path produce the same result.
+fn makeMat(n) {
+  rows = []
+  i = 0
+  while i < n {
+    row = []
+    j = 0
+    while j < n {
+      row.push(1.0 + num((i + j) % 7) * 0.25)
+      j = j + 1
+    }
+    rows.push(row)
+    i = i + 1
+  }
+  rows
+}
+
+// matmul(n, reps): n x n float matrix multiply, reps times. The inner loop is
+// acc = acc + aRow[c] * b[c][j] - one float multiply and one float add per
+// iteration, which is exactly what the VM's arithmetic dispatch handles.
+fn matmul(n, reps) {
+  a = makeMat(n)
+  b = makeMat(n)
+  acc = 0.0
+  r = 0
+  while r < reps {
+    c = mx.dot(a, b)
+    acc = acc + c[0][0] + c[n - 1][n - 1]
+    r = r + 1
+  }
+  acc
+}
+
+// kmeansWork(points, k): Lloyd's algorithm once over a fixed point set,
+// which is distance computation (float multiply-add) in a loop, driven through
+// ml.hv's own code rather than matrix.hv's.
+fn kmeansWork(points, k) {
+  ml.kMeans(points, k)
+}
+
+// Twenty points per group, three groups: 60 points in 2 dimensions.
+pts = []
+i = 0
+while i < 60 {
+  pts.push([num(i % 20), num(i / 20)])
+  i = i + 1
+}
+
+print("matmul/32x32x8=" + str(matmul(32, 8)))
+print("kmeans/20x3=" + str(kmeansWork(pts, 3)[0][0]))

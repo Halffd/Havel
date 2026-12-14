@@ -46,7 +46,13 @@ cmd="${1:-run}"; shift || true
 # make this a sandbox rather than a chroot.
 run_args=(
   --user "$AGENT_UID:$AGENT_GID"
-  -v /host:/host:rw
+
+  # /host is READ-ONLY. Only the worktree chosen at run time is writable, via
+  # the more specific mount below (a later, more specific destination wins in
+  # Docker). Mounting /host:rw would hand the agent every sibling worktree -
+  # /host/havel, /host/havel-2 - which belong to other live sessions, and
+  # overwriting those is exactly the cross-session loss this contains.
+  -v /host:/host:ro
 
   -v /usr:/usr:ro
   -v /lib:/lib:ro
@@ -89,11 +95,20 @@ run_args=(
   -e COLUMNS=200
 )
 
+# Write scope: exactly one worktree. Docker applies the MOST SPECIFIC mount
+# destination last, so this :rw entry overrides the /host:ro above for that
+# single subtree. Everything else under /host stays read-only, including every
+# sibling worktree belonging to another live session.
+mount_worktree() {
+  printf '%s\n' "-v" "$1:$1:rw"
+}
+
 case "$cmd" in
   run)
     WORKTREE="${1:-/host/havel-3}"
     [ -d "$WORKTREE" ] || { echo "no such worktree: $WORKTREE" >&2; exit 1; }
     exec docker run -it --rm "${run_args[@]}" \
+      $(mount_worktree "$WORKTREE") \
       -w "$WORKTREE" "$IMAGE" /bin/bash -l
     ;;
 
@@ -103,37 +118,71 @@ case "$cmd" in
     shift
     [ -d "$WORKTREE" ] || { echo "no such worktree: $WORKTREE" >&2; exit 1; }
     exec docker run -i --rm "${run_args[@]}" \
+      $(mount_worktree "$WORKTREE") \
       -w "$WORKTREE" "$IMAGE" "$@"
     ;;
 
   shell|sh)
     WORKTREE="${1:-/host/havel-3}"
+    [ -d "$WORKTREE" ] || { echo "no such worktree: $WORKTREE" >&2; exit 1; }
     exec docker run -i --rm "${run_args[@]}" \
+      $(mount_worktree "$WORKTREE") \
       -w "$WORKTREE" "$IMAGE" /bin/sh
     ;;
 
   probe)
     # Print the containment facts. Used to verify the sandbox still holds.
-    exec docker run -i --rm "${run_args[@]}" -w /host \
-      "$IMAGE" /bin/sh -c '
-        printf "uid=%s gid=%s home=%s\n" "$(id -u)" "$(id -g)" "$HOME"
-        probe=/host/havel-3/.sandbox_probe
+    # A probe is only meaningful if it reports FAILURES loudly, so every check
+    # prints ok or LEAK and the script exits non-zero on any LEAK.
+    PROBE_WORKTREE="${1:-/host/havel-3}"
+    [ -d "$PROBE_WORKTREE" ] || { echo "no such worktree: $PROBE_WORKTREE" >&2; exit 1; }
+    exec docker run -i --rm "${run_args[@]}" \
+      $(mount_worktree "$PROBE_WORKTREE") \
+      -w "$PROBE_WORKTREE" "$IMAGE" /bin/sh -c '
+        leaks=0
+        note() { printf "%-28s %s\n" "$1" "$2"; }
+        note "identity" "uid=$(id -u) gid=$(id -g) home=$HOME"
+
+        probe="$PWD/.sandbox_probe"
         if touch "$probe" 2>/dev/null; then
-          echo "worktree: WRITABLE (only writable host path)"
+          note "$PWD" "WRITABLE (selected worktree)"
           rm -f "$probe"
         else
-          echo "worktree: NOT writable"
+          note "$PWD" "NOT writable - LEAK (selected)"; leaks=$((leaks+1))
         fi
-        for p in /usr /etc /opt /var /bin /sbin; do
-          printf "%-5s " "$p"
-          [ -w "$p" ] && echo "WRITABLE - sandbox LEAK" || echo "read-only ok"
+
+        # The whole point: sibling worktrees belong to other sessions.
+        for sib in /host/*; do
+          [ -d "$sib" ] || continue
+          [ "$sib" = "$PWD" ] && continue
+          p="$sib/.sandbox_probe"
+          if touch "$p" 2>/dev/null; then
+            rm -f "$p"; note "$sib" "WRITABLE - LEAK"; leaks=$((leaks+1))
+          else
+            note "$sib" "read-only ok"
+          fi
         done
-        printf "%-22s " "~/.cache"
-        stat -f -c %T "$HOME/.cache" 2>/dev/null || echo nottmpfs
-        printf "%-22s " "/tmp"
-        stat -f -c %T /tmp 2>/dev/null || echo nottmpfs
+
+        for p in /usr /etc /opt /var /bin /sbin; do
+          if [ -w "$p" ]; then note "$p" "WRITABLE - LEAK"; leaks=$((leaks+1))
+          else note "$p" "read-only ok"; fi
+        done
+        for t in "$HOME/.cache" /tmp; do
+          note "$t" "$(stat -f -c %T "$t" 2>/dev/null || echo nottmpfs)"
+        done
+        # gitw must still be armed, or destructive git is unguarded.
+        st=$(/usr/bin/git stat 2>&1 | head -1)
+        case "$st" in
+          *PROTECTED*) note "gitw" "$st" ;;
+          *) note "gitw" "$st - LEAK"; leaks=$((leaks+1)) ;;
+        esac
+
+        echo
+        [ "$leaks" -eq 0 ] && echo "SANDBOX OK: no leaks" \
+          || echo "SANDBOX LEAKS: $leaks"
+        exit "$leaks"
       '
     ;;
 
-  *) echo "usage: $(basename "$0") run [worktree] | exec <worktree> <cmd...> | sh [worktree] | probe" >&2; exit 2 ;;
+  *) echo "usage: $(basename "$0") run [worktree] | exec <worktree> <cmd...> | sh [worktree] | probe [worktree]" >&2; exit 2 ;;
 esac

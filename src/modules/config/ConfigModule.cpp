@@ -7,8 +7,10 @@
 #include "core/config/ConfigManager.hpp"
 #include "havel-lang/compiler/vm/VMApi.hpp"
 #include "utils/Logger.hpp"
+#include "havel-lang/stdlib/FormatModule.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -47,6 +49,59 @@ static Value stringToValue(const VMApi &api, const std::string &s) {
 }
 
 static void setNestedField(const VMApi &api, Value obj, const std::string &key, Value value);
+
+// The live config as a nested Havel object, which is what every format
+// serializer consumes. Section keys ("Compiler.DebugJIT") become the object
+// path the state module stores, so a snapshot has the same shape the live
+// object has.
+static Value configSnapshot(const VMApi &api) {
+  Value o = api.makeObject();
+  for (const auto &key : Configs::Get().GetAllKeys())
+    setNestedField(api, o, key, stringToValue(api, Configs::Get().Get<std::string>(key, "")));
+  return o;
+}
+
+// Flatten an imported object into Section.Key config entries and set each one
+// through configSet, so the C store and the live object stay in sync.
+static void importNested(const VMApi &api, const Value &node, const std::string &prefix) {
+  if (!node.isObjectId()) return;
+  for (const auto &key : api.getObjectKeys(node)) {
+    Value child = api.getField(node, key);
+    std::string full = prefix.empty() ? key : prefix + "." + key;
+    if (child.isObjectId()) {
+      importNested(api, child, full);
+    } else {
+      std::vector<Value> args;
+      args.push_back(api.makeString(full));
+      args.push_back(api.makeString(api.toString(child)));
+      configSet(api, args);
+    }
+  }
+}
+
+// The state store's file and format for `store`, resolved the same way the
+// state module resolves it (state.use), so the two modules never disagree
+// about where a snapshot lands.
+static Value stateStoreFor(const VMApi &api, const std::string &store,
+                          const std::string &format, std::string &path,
+                          std::string &storeFormat) {
+  Value stateNs;
+  if (!api.findGlobalValue("state", &stateNs) || !stateNs.isObjectId())
+    throw std::runtime_error("config/state bridge: the state module is not available");
+  std::vector<Value> args;
+  args.push_back(api.makeString(store));
+  if (!format.empty()) args.push_back(api.makeString(format));
+  Value handle = api.invoke(api.getField(stateNs, "use"), args);
+  if (!handle.isObjectId())
+    throw std::runtime_error("config/state bridge: state.use did not return a handle");
+  Value pathVal = api.getField(handle, "path");
+  Value fmtVal = api.getField(handle, "format");
+  if (!pathVal.isStringId() && !pathVal.isStringValId())
+    throw std::runtime_error("config/state bridge: store handle has no path");
+  path = api.resolveString(pathVal);
+  storeFormat = fmtVal.isNull() ? havel::stdlib::formatDefault() : api.resolveString(fmtVal);
+  return handle;
+}
 
 static std::vector<Value> getActualArgs(const VMApi &api, const std::vector<Value> &args) {
   if (args.empty())
@@ -415,6 +470,127 @@ void registerConfigModule(const VMApi &api) {
   // Keep cfg host function for backward compatibility with cfg("load", ...) syntax
   api.registerFunction("cfg",
                        [api](const std::vector<Value> &args) { return configDispatch(api, args); });
+
+  // ---------------------------------------------------------------------
+  // Format conversion and the state bridge.
+  //
+  // config keeps its INI view (havel.cfg, the live typed store the whole app
+  // reads), so these functions do NOT change where config lives. They make it
+  // interoperate with the state module: export to any format the build
+  // supports, import one back, and copy the live config in and out of a state
+  // store. That is the config<->state bridge the two modules need to work
+  // together: a WM config edits INI through config.* and snapshots to TOML
+  // through state.* without the two implementations diverging.
+  // ---------------------------------------------------------------------
+
+  // config.toText(format?) -> the whole config serialized. Default format is
+  // the state module's default (TOML), so a snapshot is human-editable.
+  api.registerFunction("config.toText", [api](const std::vector<Value> &args) {
+    std::string format;
+    if (!args.empty() && !args[0].isNull()) format = api.resolveString(args[0]);
+    return api.makeString(
+        havel::stdlib::formatSerialize(api, configSnapshot(api), format));
+  });
+
+  // config.toFile(path) -> write the whole config to an arbitrary format
+  // (extension chosen), leaving havel.cfg untouched.
+  api.registerFunction("config.toFile", [api](const std::vector<Value> &args) {
+    if (args.empty())
+      throw std::runtime_error("config.toFile(path) requires a path");
+    std::string path = api.resolveString(args[0]);
+    std::string format = args.size() >= 2 && !args[1].isNull() ? api.resolveString(args[1])
+                                                              : havel::stdlib::formatFromPath(path);
+    std::string text = havel::stdlib::formatSerialize(api, configSnapshot(api), format);
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    std::ofstream f(path, std::ios::trunc | std::ios::binary);
+    if (!f.is_open())
+      throw std::runtime_error("config.toFile: cannot write " + path);
+    f << text << std::flush;
+    if (!f.good())
+      throw std::runtime_error("config.toFile: write failed for " + path);
+    return api.makeString(path);
+  });
+
+  // config.fromFile(path) -> replace the live config with the contents of a
+  // file in any supported format. havel.cfg on disk is not rewritten until
+  // config.save(), so a failed import leaves the running config intact.
+  api.registerFunction("config.fromFile", [api, configObjAtCall, repopulate](
+                                                const std::vector<Value> &args) {
+    if (args.empty())
+      throw std::runtime_error("config.fromFile(path) requires a path");
+    std::string path = api.resolveString(args[0]);
+    std::string format = args.size() >= 2 && !args[1].isNull() ? api.resolveString(args[1])
+                                                              : havel::stdlib::formatFromPath(path);
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec))
+      throw std::runtime_error("config.fromFile: no such file " + path);
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open())
+      throw std::runtime_error("config.fromFile: cannot read " + path);
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    Value imported = havel::stdlib::formatParse(api, text, format);
+
+    // Flatten the imported tree into Section.Key entries and SET each one,
+    // which is the only path that keeps the C store and the live object in
+    // sync (repopulate runs after the batch).
+    importNested(api, imported, std::string());
+    repopulate(configObjAtCall());
+    return Value::makeNull();
+  });
+
+  // config.toState(storeName?, format?) -> snapshot the live config into a
+  // state store. The state module owns the file, the format and the
+  // persistence; config owns the values.
+  api.registerFunction("config.toState",
+      [api](const std::vector<Value> &args) {
+        std::string store;
+        std::string format;
+        if (!args.empty() && !args[0].isNull()) store = api.resolveString(args[0]);
+        if (args.size() >= 2 && !args[1].isNull()) format = api.resolveString(args[1]);
+        std::string path, storeFormat;
+        stateStoreFor(api, store.empty() ? "config" : store, format, path, storeFormat);
+        // Serialize in the STORE's format: the state module decides the file,
+        // so a snapshot and a state.save() into the same store agree.
+        std::string text = havel::stdlib::formatSerialize(api, configSnapshot(api),
+                                                          storeFormat);
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+        std::ofstream f(path, std::ios::trunc | std::ios::binary);
+        if (!f.is_open())
+          throw std::runtime_error("config.toState: cannot write " + path);
+        f << text << std::flush;
+        if (!f.good())
+          throw std::runtime_error("config.toState: write failed for " + path);
+        return api.makeString(path);
+      });
+
+  // config.fromState(storeName) -> load a snapshot back into the live config.
+  api.registerFunction("config.fromState",
+      [api, configObjAtCall, repopulate](const std::vector<Value> &args) {
+        if (args.empty())
+          throw std::runtime_error("config.fromState(store) requires a store name");
+        std::string store = api.resolveString(args[0]);
+        std::string path, storeFormat;
+        stateStoreFor(api, store, std::string(), path, storeFormat);
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec))
+          throw std::runtime_error("config.fromState: no snapshot at " + path);
+        std::ifstream f(path, std::ios::binary);
+        if (!f.is_open())
+          throw std::runtime_error("config.fromState: cannot read " + path);
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        importNested(api, havel::stdlib::formatParse(api, text, storeFormat), std::string());
+        repopulate(configObjAtCall());
+        return api.makeString(path);
+      });
+
+  api.setField(configObj, "toText", api.makeFunctionRef("config.toText"));
+  api.setField(configObj, "toFile", api.makeFunctionRef("config.toFile"));
+  api.setField(configObj, "fromFile", api.makeFunctionRef("config.fromFile"));
+  api.setField(configObj, "toState", api.makeFunctionRef("config.toState"));
+  api.setField(configObj, "fromState", api.makeFunctionRef("config.fromState"));
+  api.setField(configObj, "format", api.makeString("ini"));
 }
 
 static void setNestedField(const VMApi &api, Value obj, const std::string &key, Value value) {

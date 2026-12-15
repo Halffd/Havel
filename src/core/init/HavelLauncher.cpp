@@ -2027,6 +2027,7 @@ int HavelLauncher::run(int argc, char *argv[]) {
     Configs::Get().Set("Compiler.JITTargetOS", cfg.targetOS);
 #endif
 
+    syncDebugFlag("Debug.DebugVarChanged", "HAVEL_DEBUG_VAR_CHANGED", cfg.debugVarChanged);
     if (cfg.buildOnly)
       return runBuild(cfg);
 

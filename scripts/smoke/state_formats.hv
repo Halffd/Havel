@@ -1,0 +1,123 @@
+// Tests the state module's four supported formats (TOML, INI, YAML, JSON),
+// the TOML default, format selection by extension and by explicit argument,
+// and round-tripping of values through each format.
+//
+// what: state.use(name, format?) binds a store to a format; a store file's
+//   extension selects its format; values round-trip with types preserved in
+//   every format; state.path tells you the file each format lands in.
+// why: state used to be JSON-only, so a human-editable config had to be
+//   hand-edited as JSON, and a TOML/YAML/INI file could not be read at all.
+// expected: every assertion passes, nothing printed on success.
+// Side-effect free: builds its own fixture under a per-test state root and
+//   never touches the user's ~/.local/state/havel.
+
+FIXTURE_DIR = "${sys.tmpdir()}/havel_statefmt_${sys.pid()}"
+shell.env("HAVEL_STATE_PATH", FIXTURE_DIR)
+
+// Every format is present in this build; a missing one is a build defect.
+fmts = state.formats()
+for want in ["toml", "ini", "yaml", "json"] {
+    assert(fmts.has(want), "build is missing the ${want} format: ${fmts}")
+}
+
+// --- default is TOML ------------------------------------------------------
+
+// state.use("name") with no format writes TOML, and the default path carries
+// the .toml extension.
+def = state.use("default_fmt")
+assert(def.path == "${FIXTURE_DIR}/default_fmt.toml", "default format file: ${def.path}")
+assert(def.format == "toml", "default format: ${def.format}")
+def.save("window.width", 1280)
+def.save("window.height", 720)
+assert(def.load("window.width") == 1280, "toml nested read")
+assert(fs.read("${FIXTURE_DIR}/default_fmt.toml").includes("[window]"),
+       "toml emitted a table, not flat keys: ${fs.read('${FIXTURE_DIR}/default_fmt.toml')}")
+
+// --- extension selection --------------------------------------------------
+
+// A store name that already carries a known extension uses that extension's
+// format, whatever the default is.
+ini = state.use("by_ext.ini")
+assert(ini.format == "ini", "ini extension selects ini: ${ini.format}")
+ini.save("tiling.gap", 8)
+assert(fs.read("${FIXTURE_DIR}/by_ext.ini").includes("[tiling]"),
+       "ini emitted a section: ${fs.read('${FIXTURE_DIR}/by_ext.ini')}")
+assert(ini.load("tiling.gap") == 8, "ini round-trip")
+
+yamlS = state.use("by_ext.yaml")
+assert(yamlS.format == "yaml", "yaml extension selects yaml: ${yamlS.format}")
+yamlS.save("tiling.gap", 8)
+assert(fs.read("${FIXTURE_DIR}/by_ext.yaml").includes("gap"), "yaml emitted the key")
+assert(yamlS.load("tiling.gap") == 8, "yaml round-trip")
+
+jsonS = state.use("by_ext.json")
+assert(jsonS.format == "json", "json extension selects json: ${jsonS.format}")
+jsonS.save("tiling.gap", 8)
+assert(jsonS.load("tiling.gap") == 8, "json round-trip")
+
+// --- explicit format argument ---------------------------------------------
+
+// The second argument overrides the extension, so a script can put a JSON
+// document in a file named for something else.
+ov = state.use("override", "json")
+assert(ov.format == "json", "explicit format wins: ${ov.format}")
+ov.save("a.b", 1)
+assert(ov.load("a.b") == 1, "explicit-json round-trip")
+
+// --- values round-trip in every format -----------------------------------
+
+// For each format, the same document must come back the same, including the
+// types a config file cares about.
+for fmt in ["toml", "ini", "yaml", "json"] {
+    s = state.use("types_" + fmt, fmt)
+    s.save("n", 7)
+    s.save("f", 3.5)
+    s.save("b", true)
+    s.save("t", "text")
+    s.save("arr", [1, 2, 3])
+    s.save("obj.nested.deep", "x")
+
+    assert(s.load("n") == 7, "${fmt} int: ${s.load('n')}")
+    assert(s.load("f") == 3.5, "${fmt} float: ${s.load('f')}")
+    assert(s.load("b") == true, "${fmt} bool: ${s.load('b')}")
+    assert(s.load("t") == "text", "${fmt} string: ${s.load('t')}")
+    assert(s.load("arr").len == 3, "${fmt} array len: ${s.load('arr')}")
+    assert(s.load("obj.nested.deep") == "x", "${fmt} nested object")
+
+    // has/remove report per key in every format.
+    assert(s.has("obj.nested.deep"), "${fmt} has nested leaf")
+    assert(!s.has("obj.nope"), "${fmt} has absent leaf")
+    assert(s.remove("arr"), "${fmt} remove returns true")
+    assert(!s.load("arr", null), "${fmt} removed key is gone")
+    assert(s.load("n") == 7, "${fmt} sibling survives remove")
+}
+
+// --- merge is format-independent ------------------------------------------
+
+m = state.use("merge_fmt", "yaml")
+m.save("theme", {"bg": "black"})
+m.merge("theme", {"fg": "white"})
+theme = m.load("theme")
+assert(theme.bg == "black" && theme.fg == "white", "yaml merge kept both keys: ${theme}")
+
+// --- path/exists ----------------------------------------------------------
+
+assert(state.path("by_ext") == "${FIXTURE_DIR}/by_ext.toml", "path default format")
+assert(state.path("by_ext", "ini") == "${FIXTURE_DIR}/by_ext.ini", "path explicit format")
+assert(state.exists("types_toml"), "exists true for written store")
+assert(!state.exists("never_written"), "exists false for untouched store")
+
+// The file a store wrote is the file its path names, in the format its
+// extension names.
+assert(fs.read("${FIXTURE_DIR}/types_yaml.yaml").includes("nested"), "yaml on-disk content")
+
+// --- flush persists every format -----------------------------------------
+
+state.flush()
+assert(fs.read("${FIXTURE_DIR}/types_json.json").includes("\"deep\""),
+       "json on-disk content after flush")
+
+// Clean up the fixture. Real filesystem writes are contained to this tree,
+// which is unique per test run.
+fs.remove_all(FIXTURE_DIR)
+print("state_formats passed")

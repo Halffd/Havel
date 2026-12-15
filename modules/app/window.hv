@@ -250,10 +250,8 @@ class Window {
 	fn geometry(id = 0) {
 		_id = id != 0 ? id : @id
 		_d = _dpy()
-		print("[dbg.geometry] _id=${_id} _d=${_d}")
 		if _d == 0 || _id == 0 { return null }
 		_r = x11.getGeometry(_d, _id)
-		print("[dbg.geometry] rcode=${_r.rcode}")
 		if _r.rcode == 0 { null }
 		else { {x: _r.x, y: _r.y, width: _r.width, height: _r.height, border: _r.border, depth: _r.depth} }
 	}

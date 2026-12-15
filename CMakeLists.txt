@@ -986,6 +986,7 @@ file(GLOB_RECURSE _STDLIB_MODULE_SOURCES "src/havel-lang/stdlib/*Module.cpp")
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StringModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FsModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StateModule.cpp"
+      "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FormatModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/MathModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BytecodeBuilderModule.cpp"
   )
@@ -1259,6 +1260,46 @@ else()
     message(STATUS "Leptonica:       ✗ NOT FOUND")
 endif()
 
+# ============================================================================
+# Serialization formats for the state/config modules (optional)
+#
+# TOML is the default format for persisted state, so toml++ is the preferred
+# dependency. Both are OPTIONAL: without them the state/config modules still
+# work in JSON and INI (INI is parsed natively), and a script that asks for a
+# format that is not compiled in gets an explicit error naming the format -
+# never a silent fallback to a different file format.
+# ============================================================================
+find_path(TOMLPLUSPLUS_INCLUDE_DIR NAMES toml++/toml.hpp)
+if(TOMLPLUSPLUS_INCLUDE_DIR)
+    set(HAVEL_WITH_TOML ON)
+    message(STATUS "toml++:          ✓ FOUND (${TOMLPLUSPLUS_INCLUDE_DIR})")
+else()
+    set(HAVEL_WITH_TOML OFF)
+    message(STATUS "toml++:          ✗ NOT FOUND (TOML states will error)")
+endif()
+
+find_package(yaml-cpp QUIET)
+if(yaml-cpp_FOUND)
+    set(HAVEL_WITH_YAML ON)
+    message(STATUS "yaml-cpp:        ✓ FOUND")
+else()
+    set(HAVEL_WITH_YAML OFF)
+    message(STATUS "yaml-cpp:        ✗ NOT FOUND (YAML states will error)")
+endif()
+
+# The state/format modules are compiled both into the core library and into
+# their .so plugin (ENABLE_MODULE_PLUGINS), so the format macros and toml++'s
+# include dir are global: a plugin that lacks HAVEL_WITH_TOML would offer only
+# JSON/INI while the core offers all four, and a script could not tell which
+# binary it ran in.
+if(HAVEL_WITH_TOML)
+    add_compile_definitions(HAVEL_WITH_TOML)
+    include_directories(SYSTEM ${TOMLPLUSPLUS_INCLUDE_DIR})
+endif()
+if(HAVEL_WITH_YAML)
+    add_compile_definitions(HAVEL_WITH_YAML)
+endif()
+
 # ==============================================================================
 # UI BACKEND LIBRARIES (DYNAMIC - Qt linked to main for core, extensions for additional UI)
 # ==============================================================================
@@ -1472,6 +1513,13 @@ endif()
 
 # Append backend libs to common libs
 list(APPEND COMMON_LIBS ${BACKEND_LIBS})
+
+# Serialization formats for the state/config modules (optional).
+# toml++ is header-only (TOML_HEADER_ONLY is not needed for the v3 API),
+# yaml-cpp needs linking.
+if(HAVEL_WITH_YAML)
+    list(APPEND COMMON_LIBS yaml-cpp)
+endif()
 
 # Qt-free view of COMMON_LIBS. The executable, havel_core's link interface and
 # the language archives (havel_runtime, havel_compiler, havel_lang_core) must
@@ -3095,7 +3143,6 @@ add_havel_module_plugin(array        ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/A
 add_havel_module_plugin(bit          ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BitModule.cpp)
 add_havel_module_plugin(browser      ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BrowserModule.cpp)
 # add_havel_module_plugin(bytecodebuilder ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BytecodeBuilderModule.cpp)
-add_havel_module_plugin(fmt          ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FormatModule.cpp)
 add_havel_module_plugin(fs           ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FsModule.cpp)
 add_havel_module_plugin(http ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/HttpModule.cpp)
 # The http plugin is the only compilation unit that calls curl. The main

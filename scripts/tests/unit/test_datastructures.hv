@@ -1,0 +1,232 @@
+// test_datastructures.hv — LRU cache, binary heap, ring buffer
+//
+// Hand-derived expected values. Each container's invariants are asserted:
+// the LRU evicts the least-recently-USED (not least-recently-inserted), the
+// heap pops in the order its compare defines, and the ring buffer overwrites
+// its oldest slot exactly once it is full.
+//
+// Run: hvtest --unit test_datastructures
+
+use "datastructures" as ds
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+// checkMsg(name, cond, msg): a separate optional-free form. This module's
+// optional parameters arrive as null when omitted, so a defaulted `msg`
+// would print "null" for every failure - the message is spelled out.
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - " + str(msg))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// LRU
+// ---------------------------------------------------------------------------
+
+// A capacity-2 cache with two entries, then a get that re-orders them.
+c = ds.LRU(2)
+c.put("a", 1)
+c.put("b", 2)
+// After both puts, the order is a (least recent) then b (most recent).
+check("LRU holds the first entry", c.get("a"), 1)
+// 'a' is now the most recent, so 'b' should be the eviction victim.
+c.put("c", 3)
+checkMsg("LRU evicts the least-recently-used, not the oldest",
+         c.get("b") == null, "b was not evicted")
+check("LRU keeps the entry that was just touched", c.get("a"), 1)
+check("LRU holds the newly inserted entry", c.get("c"), 3)
+check("LRU size is the capacity", c.size(), 2)
+// keys() walks most-recent first (the head of the list).
+  check("LRU keys are most-recent first", c.keys(), ["c", "a"])
+
+// `has` reports presence WITHOUT touching recency: after put(x,1) then
+// put(y,2), x is the least recent, so the next put evicts x - even though
+// has() was called on it in between.
+d = ds.LRU(2)
+d.put("x", 1)
+d.put("y", 2)
+checkMsg("has() answers for a present key", d.has("x"), "not found")
+checkMsg("has() answers false for an absent key", !d.has("nope"), "found")
+d.put("z", 3)
+checkMsg("has() did not refresh recency, so x was evicted",
+         d.get("x") == null, "x survived when has() must not refresh it")
+check("y was refreshed by its put, so it survives", d.get("y"), 2)
+
+// Overwriting an existing key must refresh it, not grow the cache.
+e = ds.LRU(2)
+e.put("k1", 1)
+e.put("k2", 2)
+e.put("k1", 10)
+check("LRU overwrites the value", e.get("k1"), 10)
+check("LRU overwrite does not change the size", e.size(), 2)
+// NOTE: the two gets below REORDER the cache (k2 last touched), so the
+// eviction victim is computed from that order, not from the overwrite's.
+check("LRU overwrite keeps the other entry", e.get("k2"), 2)
+check("the overwritten entry returns its new value", e.get("k1"), 10)
+// k1 was touched last by the get above, so k2 is now least recent.
+e.put("k3", 3)
+checkMsg("the entry touched least recently is evicted", e.get("k2") == null,
+         "k2 survived when the preceding get made k2 the least recent")
+check("the most recently touched entry survived", e.get("k1"), 10)
+
+// A capacity-0 cache stores nothing.
+z = ds.LRU(0)
+z.put("q", 1)
+check("a zero-capacity LRU stores nothing", z.get("q"), null)
+check("a zero-capacity LRU has size 0", z.size(), 0)
+
+// remove and clear.
+f = ds.LRU(3)
+f.put("p", 1)
+f.put("r", 2)
+checkMsg("remove returns true for a present key", f.remove("p"), "returned false")
+checkMsg("remove returns false for an absent key", !f.remove("p"), "returned true")
+checkMsg("a removed key is gone", f.get("p") == null, "still present")
+check("remove decrements the size", f.size(), 1)
+f.put("s", 3)
+f.clear()
+check("clear empties the cache", f.size(), 0)
+check("clear drops the keys", f.keys(), [])
+checkMsg("a cleared cache misses", f.get("s") == null, "stale hit")
+
+// A large cache keeps its invariants without falling over.
+g = ds.LRU(100)
+i = 0
+while i < 100 {
+  g.put(i, i * 10)
+  i = i + 1
+}
+check("a 100-entry cache reports its size", g.size(), 100)
+check("a 100-entry cache returns a stored value", g.get(42), 420)
+// Touch an early key, then insert one more: the SECOND key (inserted after
+// the touched one and never touched since) is the eviction victim.
+g.get(0)
+g.put(100, 1000)
+checkMsg("the touched key survives the eviction", g.get(0) == 0, "evicted")
+checkMsg("the untouched early key is the victim", g.get(1) == null,
+         "survived when it should have been evicted")
+
+// ---------------------------------------------------------------------------
+// Heap (max-heap by the caller's compare)
+// ---------------------------------------------------------------------------
+
+h = ds.Heap(ds.defaultCompare)
+checkMsg("a new heap is empty", h.isEmpty(), "not empty")
+check("a new heap peeks null", h.peek(), null)
+check("pop on an empty heap is null", h.pop(), null)
+
+// Push in an order that is neither sorted nor reverse-sorted, so the sift
+// paths both run.
+vals = [5, 1, 9, 3, 7, 0, 12, 4]
+i = 0
+while i < #vals {
+  h.push(vals[i])
+  i = i + 1
+}
+check("the heap holds every pushed value", h.size(), #vals)
+check("the heap peeks its maximum", h.peek(), 12)
+checkMsg("a non-empty heap is not empty", !h.isEmpty(), "empty")
+
+// Pop order must be descending for a max-heap.
+got = []
+while !h.isEmpty() {
+  got.push(h.pop())
+}
+check("a max-heap pops descending", got, [12, 9, 7, 5, 4, 3, 1, 0])
+check("the heap is empty after draining", h.size(), 0)
+
+// The compare defines the order, so a reversed compare gives a min-heap.
+m = ds.Heap(fn(a, b) { b - a })
+i = 0
+while i < #vals {
+  m.push(vals[i])
+  i = i + 1
+}
+check("a reversed compare peeks the minimum", m.peek(), 0)
+got2 = []
+while !m.isEmpty() {
+  got2.push(m.pop())
+}
+check("a min-heap pops ascending", got2, [0, 1, 3, 4, 5, 7, 9, 12])
+
+// A single element, and elements pushed in already-sorted order (the
+// degenerate sift-up path).
+one = ds.Heap(ds.defaultCompare)
+one.push(42)
+check("a single-element heap peeks its value", one.peek(), 42)
+check("a single-element heap pops its value", one.pop(), 42)
+check("an emptied single-element heap is empty", one.isEmpty(), true)
+
+sorted = ds.Heap(ds.defaultCompare)
+i = 1
+while i <= 10 {
+  sorted.push(i)
+  i = i + 1
+}
+check("insertion in ascending order still pops descending",
+     sorted.pop(), 10)
+check("the next pop is 9", sorted.pop(), 9)
+
+// ---------------------------------------------------------------------------
+// Ring buffer
+// ---------------------------------------------------------------------------
+
+r = ds.Ring(3)
+check("a new ring buffer is empty", r.size(), 0)
+checkMsg("a new ring buffer is not full", !r.isFull(), "full")
+check("an index into an empty ring is null", r.get(0), null)
+
+r.push(1)
+r.push(2)
+r.push(3)
+check("a full ring reports its size", r.size(), 3)
+checkMsg("a full ring is full", r.isFull(), "not full")
+check("the oldest slot is still readable", r.get(0), 1)
+check("the newest slot is readable", r.get(2), 3)
+checkMsg("an out-of-range index is null", r.get(3) == null, "out of range")
+checkMsg("a negative index is null", r.get(-1) == null, "negative")
+check("toArray of a full ring", r.toArray(), [1, 2, 3])
+
+// Once full, a push overwrites the oldest and the window slides.
+r.push(4)
+check("an overwrite keeps the size at the capacity", r.size(), 3)
+check("the overwrote slot drops the oldest value", r.get(0), 2)
+check("the newest value is at the end", r.get(2), 4)
+check("toArray slides the window", r.toArray(), [2, 3, 4])
+checkMsg("still full after an overwrite", r.isFull(), "not full")
+r.push(5)
+r.push(6)
+check("the window wraps around the buffer", r.toArray(), [4, 5, 6])
+
+// A capacity-1 ring overwrites every time.
+r1 = ds.Ring(1)
+r1.push("first")
+r1.push("second")
+check("a capacity-1 ring holds one element", r1.size(), 1)
+check("a capacity-1 ring holds the newest element", r1.get(0), "second")
+
+r.clear()
+check("clear empties the ring", r.size(), 0)
+checkMsg("clear unfills the ring", !r.isFull(), "still full")
+r.push(9)
+check("a push after clear fills from the start", r.get(0), 9)
+
+// ---------------------------------------------------------------------------
+
+print("test_datastructures: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

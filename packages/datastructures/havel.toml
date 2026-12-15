@@ -1,0 +1,7 @@
+[package]
+name = "datastructures"
+version = "1.0.0"
+description = "LRU cache, binary max-heap and ring buffer over a caller-supplied compare"
+license = "MIT"
+
+[dependencies]

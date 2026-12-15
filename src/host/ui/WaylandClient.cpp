@@ -505,55 +505,44 @@ struct WaylandClient::Impl {
     }
   }
 
-  static void seatName(void *, wl_seat *, const char *) {}
-
-  static void pointerEnter(void *userData, wl_pointer *, uint32_t,
-                           wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
-    auto &self = *static_cast<Impl *>(userData);
-    auto data = self.findSurface(surface);
-    if (!data)
+  // Dispatch cores. The protocol listeners below are thin shims that translate
+  // wire arguments into these, so synthetic input exercises exactly the same
+  // path - including the client-side pointer/keyboard surface guards - rather
+  // than a parallel code path that could drift from it.
+  void dispatchPointerEnter(uint32_t surfaceId, int x, int y) {
+    if (findSurface(surfaceId) == nullptr)
       return;
-
-    self.pointerSurfaceId = data->surface->id;
-    self.pointerX = wl_fixed_to_int(x);
-    self.pointerY = wl_fixed_to_int(y);
-    if (self.callbacks.motion) {
-      self.callbacks.motion(data->surface->id, self.pointerX, self.pointerY);
-    }
+    pointerSurfaceId = surfaceId;
+    pointerX = x;
+    pointerY = y;
+    if (callbacks.motion)
+      callbacks.motion(surfaceId, x, y);
   }
 
-  static void pointerLeave(void *userData, wl_pointer *, uint32_t,
-                           wl_surface *surface) {
-    auto &self = *static_cast<Impl *>(userData);
-    auto data = self.findSurface(surface);
-    if (!data || self.pointerSurfaceId != data->surface->id)
+  void dispatchPointerLeave(uint32_t surfaceId) {
+    if (findSurface(surfaceId) == nullptr || pointerSurfaceId != surfaceId)
       return;
-    self.pointerSurfaceId = 0;
+    pointerSurfaceId = 0;
     // The pointer is gone, so no further motion can fire. Deliver the leave
     // here; waiting for a hit-test miss never happens once the pointer is out.
-    if (self.callbacks.leave)
-      self.callbacks.leave(data->surface->id);
+    if (callbacks.leave)
+      callbacks.leave(surfaceId);
   }
 
-  static void pointerMotion(void *userData, wl_pointer *, uint32_t,
-                            wl_fixed_t x, wl_fixed_t y) {
-    auto &self = *static_cast<Impl *>(userData);
-    auto *data = self.findSurface(self.pointerSurfaceId);
-    if (!data)
+  void dispatchPointerMotion(uint32_t surfaceId, int x, int y) {
+    auto *data = findSurface(surfaceId);
+    if (data == nullptr)
       return;
-
-    self.pointerX = wl_fixed_to_int(x);
-    self.pointerY = wl_fixed_to_int(y);
-    if (self.callbacks.motion) {
-      self.callbacks.motion(data->surface->id, self.pointerX, self.pointerY);
-    }
+    pointerX = x;
+    pointerY = y;
+    if (callbacks.motion)
+      callbacks.motion(data->surface->id, x, y);
   }
 
-  static void pointerButton(void *userData, wl_pointer *, uint32_t, uint32_t,
-                            uint32_t button, uint32_t state) {
-    auto &self = *static_cast<Impl *>(userData);
-    auto *data = self.findSurface(self.pointerSurfaceId);
-    if (!data || !self.callbacks.button)
+  void dispatchPointerButton(uint32_t surfaceId, int x, int y, uint32_t button,
+                             uint32_t state) {
+    auto *data = findSurface(surfaceId);
+    if (data == nullptr || !callbacks.button)
       return;
 
     unsigned mappedButton = 0;
@@ -571,16 +560,14 @@ struct WaylandClient::Impl {
       return;
     }
 
-    self.callbacks.button(data->surface->id, self.pointerX, self.pointerY,
-                          mappedButton,
-                          state == WL_POINTER_BUTTON_STATE_PRESSED);
+    callbacks.button(data->surface->id, x, y, mappedButton,
+                     state == WL_POINTER_BUTTON_STATE_PRESSED);
   }
 
-  static void pointerAxis(void *userData, wl_pointer *, uint32_t, uint32_t axis,
-                          wl_fixed_t value) {
-    auto &self = *static_cast<Impl *>(userData);
-    auto *data = self.findSurface(self.pointerSurfaceId);
-    if (!data || !self.callbacks.scroll)
+  void dispatchPointerScroll(uint32_t surfaceId, int x, int y, uint32_t axis,
+                             wl_fixed_t value) {
+    auto *data = findSurface(surfaceId);
+    if (data == nullptr || !callbacks.scroll)
       return;
     if (value == 0)
       return;
@@ -591,7 +578,98 @@ struct WaylandClient::Impl {
       steps = value > 0 ? 1 : -1;
     if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
       return;
-    self.callbacks.scroll(data->surface->id, self.pointerX, self.pointerY, steps);
+    callbacks.scroll(data->surface->id, x, y, steps);
+  }
+
+  void dispatchKeyboardEnter(uint32_t surfaceId) {
+    if (findSurface(surfaceId) == nullptr)
+      return;
+    keyboardSurfaceId = surfaceId;
+    if (callbacks.enter)
+      callbacks.enter(surfaceId);
+  }
+
+  void dispatchKeyboardLeave(uint32_t surfaceId) {
+    if (findSurface(surfaceId) == nullptr || keyboardSurfaceId != surfaceId)
+      return;
+    keyboardSurfaceId = 0;
+    if (callbacks.leave)
+      callbacks.leave(surfaceId);
+  }
+
+  void dispatchKey(uint32_t surfaceId, uint32_t key, uint32_t state) {
+    auto *data = findSurface(surfaceId);
+    if (data == nullptr || !callbacks.key)
+      return;
+
+    const bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    uint32_t keysym = 0;
+    std::string utf8;
+    if (xkbState) {
+      const xkb_keycode_t keycode = key + 8;
+      keysym = xkb_state_key_get_one_sym(xkbState, keycode);
+      if (pressed) {
+        const int size =
+            xkb_state_key_get_utf8(xkbState, keycode, nullptr, 0);
+        if (size > 0) {
+          std::vector<char> buffer(static_cast<size_t>(size) + 1);
+          if (xkb_state_key_get_utf8(xkbState, keycode, buffer.data(),
+                                     buffer.size()) == size) {
+            utf8.assign(buffer.data(), static_cast<size_t>(size));
+          }
+        }
+      }
+    }
+
+    callbacks.key(data->surface->id, keysym, pressed, utf8);
+  }
+
+  static void seatName(void *, wl_seat *, const char *) {}
+
+  static void pointerEnter(void *userData, wl_pointer *, uint32_t,
+                           wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
+    auto &self = *static_cast<Impl *>(userData);
+    auto data = self.findSurface(surface);
+    if (!data)
+      return;
+    self.dispatchPointerEnter(data->surface->id, wl_fixed_to_int(x),
+                              wl_fixed_to_int(y));
+  }
+
+  static void pointerLeave(void *userData, wl_pointer *, uint32_t,
+                           wl_surface *surface) {
+    auto &self = *static_cast<Impl *>(userData);
+    auto data = self.findSurface(surface);
+    if (!data)
+      return;
+    self.dispatchPointerLeave(data->surface->id);
+  }
+
+  static void pointerMotion(void *userData, wl_pointer *, uint32_t,
+                            wl_fixed_t x, wl_fixed_t y) {
+    auto &self = *static_cast<Impl *>(userData);
+    if (self.pointerSurfaceId == 0)
+      return;
+    self.dispatchPointerMotion(self.pointerSurfaceId, wl_fixed_to_int(x),
+                               wl_fixed_to_int(y));
+  }
+
+  static void pointerButton(void *userData, wl_pointer *, uint32_t, uint32_t,
+                            uint32_t button, uint32_t state) {
+    auto &self = *static_cast<Impl *>(userData);
+    if (self.pointerSurfaceId == 0)
+      return;
+    self.dispatchPointerButton(self.pointerSurfaceId, self.pointerX,
+                               self.pointerY, button, state);
+  }
+
+  static void pointerAxis(void *userData, wl_pointer *, uint32_t, uint32_t axis,
+                          wl_fixed_t value) {
+    auto &self = *static_cast<Impl *>(userData);
+    if (self.pointerSurfaceId == 0)
+      return;
+    self.dispatchPointerScroll(self.pointerSurfaceId, self.pointerX,
+                               self.pointerY, axis, value);
   }
 
   static void keyboardKeymap(void *userData, wl_keyboard *, uint32_t format,
@@ -632,51 +710,29 @@ struct WaylandClient::Impl {
   }
 
   static void keyboardEnter(void *userData, wl_keyboard *, uint32_t,
-                            wl_surface *surface, wl_array *) {
+                           wl_surface *surface, wl_array *) {
     auto &self = *static_cast<Impl *>(userData);
     auto data = self.findSurface(surface);
-    self.keyboardSurfaceId = data ? data->surface->id : 0;
-    if (data && self.callbacks.enter)
-      self.callbacks.enter(data->surface->id);
+    if (!data)
+      return;
+    self.dispatchKeyboardEnter(data->surface->id);
   }
 
   static void keyboardLeave(void *userData, wl_keyboard *, uint32_t,
-                            wl_surface *surface) {
+                           wl_surface *surface) {
     auto &self = *static_cast<Impl *>(userData);
     auto data = self.findSurface(surface);
-    if (!data || self.keyboardSurfaceId != data->surface->id)
+    if (!data)
       return;
-    self.keyboardSurfaceId = 0;
-    if (self.callbacks.leave)
-      self.callbacks.leave(data->surface->id);
+    self.dispatchKeyboardLeave(data->surface->id);
   }
 
   static void keyboardKey(void *userData, wl_keyboard *, uint32_t, uint32_t,
                           uint32_t key, uint32_t state) {
     auto &self = *static_cast<Impl *>(userData);
-    auto *data = self.findSurface(self.keyboardSurfaceId);
-    if (!data || !self.callbacks.key)
+    if (self.keyboardSurfaceId == 0)
       return;
-
-    const bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
-    uint32_t keysym = 0;
-    std::string utf8;
-    if (self.xkbState) {
-      const xkb_keycode_t keycode = key + 8;
-      keysym = xkb_state_key_get_one_sym(self.xkbState, keycode);
-      if (pressed) {
-        const int size = xkb_state_key_get_utf8(self.xkbState, keycode, nullptr, 0);
-        if (size > 0) {
-          std::vector<char> buffer(static_cast<size_t>(size) + 1);
-          if (xkb_state_key_get_utf8(self.xkbState, keycode, buffer.data(),
-                                     buffer.size()) == size) {
-            utf8.assign(buffer.data(), static_cast<size_t>(size));
-          }
-        }
-      }
-    }
-
-    self.callbacks.key(data->surface->id, keysym, pressed, utf8);
+    self.dispatchKey(self.keyboardSurfaceId, key, state);
   }
 
   static void keyboardModifiers(void *userData, wl_keyboard *, uint32_t,
@@ -907,6 +963,58 @@ void WaylandClient::pumpEvents(int timeoutMs) { impl_->pumpEvents(timeoutMs); }
 
 int WaylandClient::fd() const {
   return impl_->display ? wl_display_get_fd(impl_->display) : -1;
+}
+
+void WaylandClient::injectPointerEnter(uint32_t id, int x, int y) {
+  impl_->dispatchPointerEnter(id, x, y);
+}
+
+void WaylandClient::injectPointerLeave(uint32_t id) {
+  impl_->dispatchPointerLeave(id);
+}
+
+void WaylandClient::injectPointerMotion(uint32_t id, int x, int y) {
+  impl_->dispatchPointerMotion(id, x, y);
+}
+
+void WaylandClient::injectPointerButton(uint32_t id, uint32_t button,
+                                        bool pressed) {
+  impl_->dispatchPointerButton(
+      id, impl_->pointerX, impl_->pointerY, button,
+      pressed ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
+}
+
+void WaylandClient::injectPointerScroll(uint32_t id, int direction) {
+  // Direction steps are the UI-language form; a step maps back to the wire's
+  // 10px notch so the translation in the dispatch core is exercised too.
+  impl_->dispatchPointerScroll(id, impl_->pointerX, impl_->pointerY,
+                               WL_POINTER_AXIS_VERTICAL_SCROLL,
+                               wl_fixed_from_int(direction * 10));
+}
+
+void WaylandClient::injectKeyboardEnter(uint32_t id) {
+  impl_->dispatchKeyboardEnter(id);
+}
+
+void WaylandClient::injectKeyboardLeave(uint32_t id) {
+  impl_->dispatchKeyboardLeave(id);
+}
+
+void WaylandClient::injectKey(uint32_t id, uint32_t key, bool pressed) {
+  impl_->dispatchKey(
+      id, key,
+      pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+}
+
+void WaylandClient::injectConfigure(uint32_t id, int width, int height) {
+  auto *data = impl_->findSurface(id);
+  if (data == nullptr)
+    return;
+  data->pendingWidth = width > 0 ? width : data->pendingWidth;
+  data->pendingHeight = height > 0 ? height : data->pendingHeight;
+  data->needsPresent = true;
+  if (impl_->callbacks.configure)
+    impl_->callbacks.configure(id, data->pendingWidth, data->pendingHeight);
 }
 
 } // namespace havel::host

@@ -53,6 +53,24 @@ public:
   void pumpEvents(int timeoutMs);
   int fd() const;
 
+  // Synthetic input, driven through the same dispatch cores the protocol
+  // listeners call. A headless compositor cannot inject input: it binds no
+  // virtual-pointer/virtual-keyboard global and its wlroots seat exposes no
+  // notify entry point, so there is nothing to synthesize wire events against.
+  // Routing a harness through these keeps it on the production code path -
+  // surface guards, button mapping, xkb translation - instead of letting it
+  // fork into a second implementation that can drift.
+  void injectPointerEnter(uint32_t id, int x, int y);
+  void injectPointerLeave(uint32_t id);
+  void injectPointerMotion(uint32_t id, int x, int y);
+  void injectPointerButton(uint32_t id, uint32_t button, bool pressed);
+  void injectPointerScroll(uint32_t id, int direction);
+  void injectKeyboardEnter(uint32_t id);
+  void injectKeyboardLeave(uint32_t id);
+  void injectKey(uint32_t id, uint32_t key, bool pressed);
+  // A compositor-side resize, i.e. the opposite end of configure.
+  void injectConfigure(uint32_t id, int width, int height);
+
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

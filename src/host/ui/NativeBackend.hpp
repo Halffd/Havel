@@ -80,6 +80,21 @@ public:
   void notify(const std::string &message, const std::string &type) override;
 
   void pumpEvents(int timeoutMs) override;
+  // Synthetic input for the Wayland transport. X11 is covered by injecting
+  // protocol events with XSendEvent; Wayland has no equivalent because the
+  // headless compositor binds no virtual-input global and exposes no seat
+  // notify hook, so a harness needs an explicit entry point. These forward to
+  // WaylandClient's dispatch cores, which are what the real protocol listeners
+  // call, so injected input does not bypass the production path. On X11 they
+  // are no-ops, which keeps a transport-neutral test from silently asserting
+  // on nothing.
+  bool injectInput(const std::string &kind, uint32_t windowId, int x, int y,
+                   uint32_t arg1, int arg2);
+  bool injectConfigure(uint32_t windowId, int width, int height);
+  // True when the Wayland transport was selected. A test needs this to tell
+  // "the injector no-opped" apart from "we are not on Wayland", otherwise a
+  // transport-neutral test could silently assert on nothing.
+  bool isWaylandTransport() const { return useWayland_; }
   int runEventLoop() override;
   void quitEventLoop(int exitCode = 0) override;
   void setIdleCallback(std::function<void()> cb) override;

@@ -106,6 +106,28 @@ run_wayland_fixture() {
   rm -f "$pinned" "$fixlog"
 }
 
+run_wayland_synthetic_input() {
+  local gtest="${WM_GTEST:-/tmp/hvl-cev/native_backend_test}"
+  if [[ ! -x "$gtest" ]]; then
+    echo "SKIP wayland synthetic input: ${gtest} not built"
+    return 0
+  fi
+  echo "--- wayland synthetic input (gtest) ---"
+  XDG_RUNTIME_DIR="$WL_RUNTIME_DIR" WAYLAND_DISPLAY="$WL_NAME" DISPLAY= \
+    HAVEL_TEST_WAYLAND_SOCKET="$WL_NAME" \
+    ASAN_OPTIONS=detect_leaks=0 \
+    timeout 300 "$gtest" --gtest_color=no --gtest_filter='WaylandClientTest.*' \
+    >/tmp/hvl-wl-gtest.log 2>&1
+  rc=$?
+  tail -20 /tmp/hvl-wl-gtest.log
+  if [[ $rc -eq 0 ]]; then
+    echo "PASS wayland synthetic input"
+  else
+    echo "FAIL wayland synthetic input (exit ${rc})"
+    failures=$((failures + 1))
+  fi
+}
+
 start_wayland_compositor() {
   local runtime_dir wmlog wm_pid
   runtime_dir="$(mktemp -d /tmp/havel-native-wl-XXXXXX)"
@@ -163,6 +185,7 @@ if [[ -x "$WAYLAND_COMPOSITOR" ]]; then
       echo "FAIL: compositor saw no xdg toplevel (the client created no window)"
       failures=$((failures + 1))
     fi
+    run_wayland_synthetic_input
   fi
   stop_wayland_compositor
 else

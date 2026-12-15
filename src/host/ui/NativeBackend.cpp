@@ -1451,6 +1451,50 @@ void NativeBackend::handleEvent(const x11::XEvent &event) {
   }
 }
 
+bool NativeBackend::injectInput(const std::string &kind, uint32_t windowId,
+                                int x, int y, uint32_t arg1, int arg2) {
+  if (!useWayland_ || !wayland_) return false;
+  if (kind == "enter") {
+    wayland_->injectPointerEnter(windowId, x, y);
+    return true;
+  }
+  if (kind == "leave") {
+    wayland_->injectPointerLeave(windowId);
+    return true;
+  }
+  if (kind == "motion") {
+    wayland_->injectPointerMotion(windowId, x, y);
+    return true;
+  }
+  if (kind == "button") {
+    wayland_->injectPointerButton(windowId, arg1, arg2 != 0);
+    return true;
+  }
+  if (kind == "scroll") {
+    wayland_->injectPointerScroll(windowId, arg2);
+    return true;
+  }
+  if (kind == "keyfocus") {
+    wayland_->injectKeyboardEnter(windowId);
+    return true;
+  }
+  if (kind == "keyblur") {
+    wayland_->injectKeyboardLeave(windowId);
+    return true;
+  }
+  if (kind == "key") {
+    wayland_->injectKey(windowId, arg1, arg2 != 0);
+    return true;
+  }
+  return false;
+}
+
+bool NativeBackend::injectConfigure(uint32_t windowId, int width, int height) {
+  if (!useWayland_ || !wayland_) return false;
+  wayland_->injectConfigure(windowId, width, height);
+  return true;
+}
+
 void NativeBackend::pumpEvents(int timeoutMs) {
   if (useWayland_) {
     wayland_->pumpEvents(timeoutMs);

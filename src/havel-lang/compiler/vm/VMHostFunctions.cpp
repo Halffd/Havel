@@ -4160,6 +4160,13 @@ void VM::registerDefaultHostGlobals() {
 
   for (const auto &[name, value] : host_function_globals_) {
     setHostObjectField(g_obj, name, value);
+    // Do not clobber a value a script already defined at global scope: user
+    // functions/variables must survive the per-execute host-global re-install
+    // (otherwise a script's `fn update` is overwritten by a builtin of the
+    // same name and becomes uncallable from the engine).
+    if (globals.find(name) != globals.end()) {
+      continue;
+    }
     setGlobal(name, value);
   }
 

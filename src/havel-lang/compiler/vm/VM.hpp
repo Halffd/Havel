@@ -1990,6 +1990,9 @@ bool isLazyModuleLoaded(const std::string &name) const;
  const std::shared_ptr<BytecodeChunk>& getMainChunk() const { return main_chunk_; }
   std::unordered_map<std::string, Value>& getGlobals() { return globals; }
   const std::unordered_map<std::string, Value>& getGlobals() const { return globals; }
+  // Heap accessor for embedders building host-call args/returns
+  // (e.g. allocating a Value to return from a registered host function).
+  GCHeap& heap() { return heap_; }
   auto& hostFunctionGlobals() { return host_function_globals_; }
   const auto& hostFunctionGlobals() const { return host_function_globals_; }
   bool hasGlobalPublic(const std::string &name) const { return globals.find(name) != globals.end(); }

@@ -2172,6 +2172,7 @@ std::unique_ptr<ast::Expression> Parser::led(const Token &token,
   // Function call
   case TokenType::OpenParen: {
     std::vector<std::unique_ptr<ast::Expression>> args;
+    std::vector<bool> argsRef; // parallel to args: `f(ref x)` markers
     std::vector<ast::KeywordArg> kwargs;
 
     // Parse arguments
@@ -2198,10 +2199,23 @@ std::unique_ptr<ast::Expression> Parser::led(const Token &token,
         break;
       }
 
+      // Check for a by-reference argument marker: `f(ref x)` (C#-style).
+      // Must precede the keyword-arg check and the positional parse: `ref`
+      // is a normal identifier elsewhere, so only `ref <name>` in argument
+      // position marks; a variable named ref passed alone (`f(ref)`) is a
+      // plain positional argument.
+      bool argIsRef = false;
+      if (at().type == TokenType::Identifier && at().value == "ref" &&
+          at(1).type != TokenType::OpenParen && at(1).type != TokenType::Comma &&
+          at(1).type != TokenType::CloseParen && at(1).type != TokenType::Assign) {
+        advance(); // consume 'ref'
+        argIsRef = true;
+      }
+
       // Check for keyword argument: name=value
       // Must check BEFORE calling parsePrattExpression to avoid treating
       // '=' as an assignment operator
-      if (at().type == TokenType::Identifier && at(1).type == TokenType::Assign) {
+      if (!argIsRef && at().type == TokenType::Identifier && at(1).type == TokenType::Assign) {
         std::string name = advance().value; // consume identifier
         advance();                          // consume '='
         auto value = parsePrattExpression(0);
@@ -2217,6 +2231,7 @@ std::unique_ptr<ast::Expression> Parser::led(const Token &token,
           arg = parsePrattExpression(0);
         }
         args.push_back(std::move(arg));
+        argsRef.push_back(argIsRef);
       }
 
       // Skip newlines after argument
@@ -2295,7 +2310,7 @@ std::unique_ptr<ast::Expression> Parser::led(const Token &token,
     }
 
     return makeNodeAt<ast::CallExpression>(token, std::move(left), std::move(args),
-                                           std::move(kwargs));
+                                           std::move(kwargs), std::move(argsRef));
   }
 
   // Array/Object index or slice
@@ -4565,6 +4580,15 @@ std::unique_ptr<havel::ast::Statement> Parser::parseFunctionDeclaration() {
 
     // Check for variadic parameter: ...args
     bool isVariadic = false;
+    // Check for C#-style by-reference parameter: `ref x`. Contextual: the
+    // marker is only consumed when directly followed by a parameter name,
+    // so a parameter literally named `ref` still parses.
+    bool isRef = false;
+    if (at().type == havel::TokenType::Identifier && at().value == "ref" &&
+        at(1).type == havel::TokenType::Identifier) {
+      advance(); // consume 'ref'
+      isRef = true;
+    }
     std::unique_ptr<havel::ast::Expression> pattern;
 
     if (at().type == havel::TokenType::Spread) {
@@ -4599,7 +4623,7 @@ std::unique_ptr<havel::ast::Statement> Parser::parseFunctionDeclaration() {
     }
 
     params.push_back(makeNode<havel::ast::FunctionParameter>(
-        std::move(pattern), std::move(defaultValue), std::move(typeAnnotation), isVariadic));
+        std::move(pattern), std::move(defaultValue), std::move(typeAnnotation), isVariadic, isRef));
 
     while (at().type == havel::TokenType::NewLine) {
       advance();
@@ -7123,7 +7147,7 @@ std::unique_ptr<havel::ast::Statement> Parser::parseDelStatement() {
   return makeNodeAt<havel::ast::DelStatement>(keyword, std::move(target));
 }
 
-// Parse UI declarative block: ui { window "Title" { ... } }
+// Parse UI declarative block: ui { window("Title", ...) { ... } }
 // Desugars to imperative API calls
 std::unique_ptr<havel::ast::Statement> Parser::parseUIDeclaration() {
   auto keyword = at();
@@ -7178,38 +7202,87 @@ void Parser::parseUIElementDeclaration(const std::string &parentVar, bool addToP
     return;
   }
 
-  std::string elemType = advance().value; // e.g., "window", "button", "column"
+  std::string elemType = advance().value;
+  if (elemType == "button") {
+    elemType = "btn";
+  } else if (elemType == "column") {
+    elemType = "col";
+  }
 
   // Generate a unique variable name for this element
   static int elemCounter = 0;
   std::string varName = "__ui_" + elemType + "_" + std::to_string(elemCounter++);
 
-  // Parse element arguments (title, label, etc.)
   std::vector<std::unique_ptr<havel::ast::Expression>> args;
-
-  // First argument is usually a string (title, label, placeholder)
-  if (at().type == havel::TokenType::String || at().type == havel::TokenType::MultilineString) {
-    args.push_back(makeNode<havel::ast::StringLiteral>(advance().value));
+  std::vector<havel::ast::KeywordArg> kwargs;
+  if (at().type == havel::TokenType::OpenParen) {
+    auto elementCall =
+        parseCallExpression(makeNode<havel::ast::Identifier>(elemType));
+    auto *call = static_cast<havel::ast::CallExpression *>(elementCall.get());
+    args = std::move(call->args);
+    kwargs = std::move(call->kwargs);
+  } else if (at().type != havel::TokenType::OpenBrace &&
+             canStartImplicitCallArgument(at().type)) {
+    bool prevAllow = context.allowBraceSugar;
+    context.allowBraceSugar = false;
+    args.push_back(parseExpression());
+    context.allowBraceSugar = prevAllow;
   }
 
-  // Create the constructor call: ui.window("Title")
+  std::vector<havel::ast::KeywordArg> constructorKwargs;
+  std::vector<havel::ast::KeywordArg> eventArgs;
+  std::vector<havel::ast::ObjectLiteral::PairEntry> windowOptions;
+  for (auto &kwarg : kwargs) {
+    const bool isEvent = kwarg.name.size() > 2 && kwarg.name.rfind("on", 0) == 0 &&
+                         kwarg.name[2] >= 'A' && kwarg.name[2] <= 'Z';
+    if (isEvent) {
+      eventArgs.push_back(std::move(kwarg));
+    } else if (elemType == "window") {
+      havel::ast::ObjectLiteral::PairEntry option;
+      option.key = std::move(kwarg.name);
+      option.value = std::move(kwarg.value);
+      windowOptions.push_back(std::move(option));
+    } else {
+      constructorKwargs.push_back(std::move(kwarg));
+    }
+  }
+  if (!windowOptions.empty()) {
+    args.push_back(makeNode<havel::ast::ObjectLiteral>(std::move(windowOptions)));
+  }
+
   auto uiMember = makeNode<havel::ast::MemberExpression>(
       makeNode<havel::ast::Identifier>("ui"), makeNode<havel::ast::Identifier>(elemType));
-  auto constructorCall = makeNode<havel::ast::CallExpression>(std::move(uiMember), std::move(args));
+  auto constructorCall = makeNode<havel::ast::CallExpression>(
+      std::move(uiMember), std::move(args), std::move(constructorKwargs));
 
-  // Create the let declaration: let varName = ui.elemType(...)
   auto letDecl = makeNode<havel::ast::LetDeclaration>(
       makeNode<havel::ast::Identifier>(varName), std::move(constructorCall), std::nullopt, false);
   statements.push_back(std::move(letDecl));
 
-  // Parse children if there's a block
+  auto appendEvent = [&](const std::string &eventName,
+                         std::unique_ptr<havel::ast::Expression> handler) {
+    std::string eventType = eventName.substr(2);
+    if (!eventType.empty() && eventType[0] >= 'A' && eventType[0] <= 'Z') {
+      eventType[0] = static_cast<char>(eventType[0] + ('a' - 'A'));
+    }
+    std::vector<std::unique_ptr<havel::ast::Expression>> onArgs;
+    onArgs.push_back(makeNode<havel::ast::StringLiteral>(eventType));
+    onArgs.push_back(std::move(handler));
+    auto onMember = makeNode<havel::ast::MemberExpression>(
+        makeNode<havel::ast::Identifier>(varName), makeNode<havel::ast::Identifier>("on"));
+    auto onCall = makeNode<havel::ast::CallExpression>(std::move(onMember), std::move(onArgs));
+    statements.push_back(makeNode<havel::ast::ExpressionStatement>(std::move(onCall)));
+  };
+  for (auto &event : eventArgs) {
+    appendEvent(event.name, std::move(event.value));
+  }
+
   if (at().type == havel::TokenType::OpenBrace) {
     advance(); // consume '{'
 
-    // Parse child elements and add them
     while (notEOF() && at().type != havel::TokenType::CloseBrace) {
-      // Skip newlines
-      while (at().type == havel::TokenType::NewLine) {
+      while (at().type == havel::TokenType::NewLine ||
+             at().type == havel::TokenType::Semicolon) {
         advance();
       }
 
@@ -7224,63 +7297,27 @@ void Parser::parseUIElementDeclaration(const std::string &parentVar, bool addToP
         std::string eventName = advance().value; // e.g., "onClick"
         advance();                               // consume '=>'
 
-        // Parse the handler (lambda or expression)
         std::unique_ptr<havel::ast::Expression> handler;
         if (at().type == havel::TokenType::OpenBrace) {
-          // Block handler: create lambda
           auto body = parseBlockStatement();
           auto lambda = makeNode<havel::ast::LambdaExpression>();
           lambda->body = std::move(body);
           ast::setLambdaContainsYield(*lambda);
           handler = std::move(lambda);
         } else {
-          // Expression handler
           handler = parseExpression();
         }
 
-        // Create: varName.onClick(handler)
-        std::vector<std::unique_ptr<havel::ast::Expression>> handlerArgs;
-        handlerArgs.push_back(std::move(handler));
-        auto eventMember = makeNode<havel::ast::MemberExpression>(
-            makeNode<havel::ast::Identifier>(varName), makeNode<havel::ast::Identifier>(eventName));
-        auto eventCall =
-            makeNode<havel::ast::CallExpression>(std::move(eventMember), std::move(handlerArgs));
-
-        statements.push_back(makeNode<havel::ast::ExpressionStatement>(std::move(eventCall)));
-      }
-      // Check for style method calls: pad(10), bg("#000"), etc.
-      else if (at().type == havel::TokenType::Identifier &&
-               at(1).type == havel::TokenType::OpenParen) {
-        std::string methodName = advance().value;
-        advance(); // consume '('
-
-        std::vector<std::unique_ptr<havel::ast::Expression>> methodArgs;
-        while (notEOF() && at().type != havel::TokenType::CloseParen) {
-          methodArgs.push_back(parseExpression());
-          if (at().type == havel::TokenType::Comma) {
-            advance();
-          }
-        }
-        advance(); // consume ')'
-
-        // Create: varName.methodName(args)
-        auto methodMember =
-            makeNode<havel::ast::MemberExpression>(makeNode<havel::ast::Identifier>(varName),
-                                                   makeNode<havel::ast::Identifier>(methodName));
-        auto methodCall =
-            makeNode<havel::ast::CallExpression>(std::move(methodMember), std::move(methodArgs));
-
-        statements.push_back(makeNode<havel::ast::ExpressionStatement>(std::move(methodCall)));
-      }
-      // Regular child element
-      else if (at().type == havel::TokenType::Identifier) {
+        appendEvent(eventName, std::move(handler));
+      } else if (at().type == havel::TokenType::Identifier) {
         parseUIElementDeclaration(varName, true, statements);
       } else {
-        advance(); // skip unexpected token
+        failAt(at(), "Expected UI element or event handler");
+        advance();
       }
 
-      // Skip newlines
-      while (at().type == havel::TokenType::NewLine) {
+      while (at().type == havel::TokenType::NewLine ||
+             at().type == havel::TokenType::Semicolon) {
         advance();
       }
     }
@@ -7291,7 +7328,6 @@ void Parser::parseUIElementDeclaration(const std::string &parentVar, bool addToP
     advance(); // consume '}'
   }
 
-  // If we have a parent, add the .add() call
   if (addToParent && !parentVar.empty()) {
     std::vector<std::unique_ptr<havel::ast::Expression>> addArgs;
     addArgs.push_back(makeNode<havel::ast::Identifier>(varName));
@@ -11044,11 +11080,11 @@ Parser::parseCallExpression(std::unique_ptr<havel::ast::Expression> callee) {
       break;
     }
 
-    // Check for keyword argument: name=value
-    if (at().type == havel::TokenType::Identifier && at(1).type == havel::TokenType::Assign) {
-      // This is a keyword argument
+    // Check for keyword argument: name=value or name:value
+    if (at().type == havel::TokenType::Identifier &&
+        (at(1).type == havel::TokenType::Assign || at(1).type == havel::TokenType::Colon)) {
       std::string name = advance().value; // consume identifier
-      advance();                          // consume '='
+      advance();                          // consume '=' or ':'
       auto value = parseExpression();
       call->kwargs.push_back(havel::ast::KeywordArg(name, std::move(value)));
     } else {

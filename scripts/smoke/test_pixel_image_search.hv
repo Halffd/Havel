@@ -1,0 +1,111 @@
+// pixel.image_search() - the AHK ImageSearch shape.
+//
+// Background: the AHK->Havel bot port needs
+//
+//   pixel.image_search(x1, y1, x2, y2, template, {tolerance: N, transparency: color})
+//
+// returning {success, x, y}. AHK's ImageSearch takes the region corners
+// INCLUSIVE, a "*N" tolerance on a 0..100 scale (100 = loosest), and a
+// "*Trans<rgb>" colour that is transparent in the TEMPLATE.
+//
+// The contract this test pins:
+//
+//   (1) the function exists on the pixel namespace and returns an object
+//   (2) a region whose corners are inverted is a caller error and THROWS
+//   (3) a template that cannot be read or decoded THROWS - it is a fatal
+//       configuration error, and the port's retry loop would otherwise
+//       spin on it forever. This is the split the port spec asks for:
+//       "not on screen" is a value ({success: false}), "malformed" is an
+//       exception.
+//   (4) a well-formed template that is not on screen reports
+//       {success: false} rather than throwing
+//   (5) the options object is accepted in both its documented forms
+//
+// The screen-dependent half (a template actually PRESENT on screen is
+// found at the right coordinates) needs a display and a real capture; that
+// is exercised by the manual-run hardware tests. Everything asserted here
+// is screen-independent, so this file is safe in the auto-collected smoke
+// suite.
+//
+// A tiny valid image is written by the test itself so the "valid template"
+// path needs no fixture file in the repo.
+
+use pixel
+
+fails = 0
+check = fn(name, cond) {
+    if cond {
+        print("PASS: " + name)
+    } else {
+        print("FAIL: " + name)
+        fails = fails + 1
+    }
+}
+
+// A 1x1 red PPM is a valid text-encoded image, so fs.write cannot turn the
+// fixture into a JSON array as it does with the previous PNG byte array.
+validImage = "/tmp/havel_image_search_valid.ppm"
+malformedPng = "/tmp/havel_image_search_malformed.png"
+
+fs.write(validImage, "P3\n1 1\n255\n255 0 0\n")
+fs.write(malformedPng, "this is not an image")
+
+// (1) the function exists
+check("pixel.image_search exists", pixel.image_search != nil)
+
+// (2) an inverted region is a caller error and throws
+threw = false
+try {
+    pixel.image_search(100, 100, 50, 50, validImage, {})
+} catch e {
+    threw = true
+}
+check("an inverted region throws", threw)
+
+// (3) a template that cannot be decoded throws - it is a fatal
+//     configuration error, not a "not on screen yet" state
+threw = false
+try {
+    pixel.image_search(0, 0, 100, 100, malformedPng, {})
+} catch e {
+    threw = true
+}
+check("a malformed template throws", threw)
+
+threw = false
+try {
+    pixel.image_search(0, 0, 100, 100, "/tmp/havel_image_search_does_not_exist.png", {})
+} catch e {
+    threw = true
+}
+check("a missing template throws", threw)
+
+// (4) a well-formed template that is not on screen reports success=false
+//     rather than throwing. In a headless run there is no screen at all,
+//     so nothing can match - that is exactly the "not found" path.
+res = pixel.image_search(0, 0, 100, 100, validImage, {})
+check("a valid template returns an object", type(res) == "object")
+check("a valid template off-screen reports success=false", res.success == false)
+check("a not-found result carries x and y", res.x != null && res.y != null)
+
+// (5) the options object is accepted in both documented forms, and an
+//     omitted options argument is allowed
+res2 = pixel.image_search(0, 0, 100, 100, validImage, {tolerance: 100, transparency: {r: 255, g: 0, b: 0}})
+check("the tolerance and transparency options are accepted", type(res2) == "object")
+res3 = pixel.image_search(0, 0, 100, 100, validImage)
+check("the options argument is optional", type(res3) == "object")
+res4 = pixel.image_search(0, 0, 100, 100, validImage, {transparency: "#FF0000"})
+check("a hex transparency colour is accepted", type(res4) == "object")
+
+// cleanup
+if fs.exists(validImage) {
+    fs.delete(validImage)
+}
+if fs.exists(malformedPng) {
+    fs.delete(malformedPng)
+}
+
+print(fails == 0 ? "ALL PASS" : "FAILURES: " + str(fails))
+if fails > 0 {
+    exit(1)
+}

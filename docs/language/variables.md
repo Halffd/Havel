@@ -21,6 +21,7 @@ VAL = 5            // immutable (uppercase convention)
 | `val x = 5` | Immutable | Immutable binding (preferred) |
 | `const x = 5` | Immutable | Alias for `val` |
 | `VAL = 5` | Immutable | Constants (uppercase convention) |
+| `ref x` | by-reference parameter | C#-style: only inside `fn f(ref x)` parameter lists — see [Functions](functions.md#by-reference-parameters-ref) |
 
 ## Naming Conventions
 

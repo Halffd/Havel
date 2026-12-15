@@ -1,0 +1,70 @@
+// Tests eval() in an AOT-compiled binary.
+//
+// Why this exists: the AOT executable embeds a full VM (so runtime source
+// compilation is possible), but the generated stub's main() did NOT install
+// the parse+compile pipeline behind the VM's module compiler hook. Without
+// it, eval() aborted the process with
+//   "terminate called after throwing an instance of 'std::runtime_error'
+//    what(): eval(): no compiler available in this runtime"
+//
+// This script is NOT collected by hvtest (it lives under scripts/tests/,
+// which the runner does not auto-collect). It is built and run by hand:
+//
+//   havel --full-aot --target aot scripts/tests/aot/test_eval_aot.hv -o /tmp/eval_aot
+//   /tmp/eval_aot
+//
+// The expected output is exactly the PASS line below. A failure to install
+// the compiler hook aborts before any output.
+
+// A caller function with a loop, so the caller itself gets hot.
+fn hotCaller(n) {
+  total = 0
+  for i in 0 .. n {
+    total += i
+  }
+  return total
+}
+
+// The evaluated source has its own loop too.
+val evalResult = eval("fn evalHot(n) { s = 0; for i in 0 .. n { s += i * 2 } ; s } ; evalHot(50)")
+
+// The range 0 .. n is INCLUSIVE, so 2 * (0+1+...+50) = 2550.
+if evalResult != 2550 {
+  print("FAIL eval-aot: evalHot(50) expected 2550, got " + str(evalResult))
+  process.exit(255)
+}
+
+// The caller's own function must still work after eval ran (the eval path
+// restores the caller's globals).
+val callerResult = hotCaller(50)
+if callerResult != 1275 {
+  print("FAIL eval-aot: hotCaller(50) expected 1275, got " + str(callerResult))
+  process.exit(255)
+}
+
+// Call eval from inside a hot loop: every iteration re-enters eval with a
+// fresh chunk.
+evalSum = 0
+for i in 0 .. 20 {
+  evalSum += eval("fn evalHot(n) { s = 0; for i in 0 .. n { s += i * 2 } ; s } ; evalHot(10)")
+}
+// The loop 0 .. 20 runs 21 times (the range is inclusive), and each
+// evalHot(10) returns 2 * (0+1+...+10) = 110, so 21 * 110 = 2310.
+if evalSum != 2310 {
+  print("FAIL eval-aot: repeated eval expected 2310, got " + str(evalSum))
+  process.exit(255)
+}
+
+// A caller function called BY the evaluated code. This is the exact shape
+// that used to fail with "Argument count mismatch for tail call to function
+// index 0": the caller's globals hold bare function-table indices with no
+// chunk attached, so the eval chunk resolved the index against its own
+// function table and landed on the wrong function.
+val crossResult = eval("hotCaller(30)")
+if crossResult != 465 {
+  print("FAIL eval-aot: eval calling hotCaller(30) expected 465, got " + str(crossResult))
+  process.exit(255)
+}
+
+print("PASS eval-aot")
+return 2550

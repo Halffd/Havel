@@ -58,10 +58,15 @@ VM_CORE_BUILTINS = frozenset(
     }
 )
 
-# setGlobal("name" is the only recognized literal form. Dynamic name
-# construction (setGlobal(name, ...) with a runtime string) is not a
-# script-visible global declaration and is intentionally out of scope here.
-SETGLOBAL_RE = re.compile(r'setGlobal\(\s*"([A-Za-z_][A-Za-z0-9_.]*)"')
+# setGlobal("name" and setModuleNamespace("name", ...) are the two
+# recognized literal forms. setModuleNamespace publishes a module
+# namespace and is an equivalent declaration of a script-visible global.
+# Dynamic name construction (setGlobal(name, ...) with a runtime string)
+# is not a script-visible global declaration and is intentionally out of
+# scope here.
+SETGLOBAL_RE = re.compile(
+    r'(?:setGlobal|setModuleNamespace)\(\s*"([A-Za-z_][A-Za-z0-9_.]*)"'
+)
 
 # Files that are scaffolding/outputs of this generator (or otherwise contain
 # the setGlobal("...") pattern only in prose/comments, not as real runtime

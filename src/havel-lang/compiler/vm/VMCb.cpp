@@ -790,6 +790,29 @@ void VM::executePendingTimerCallbacks() {
       }
     }
     try {
+      // Per-callback work bound. When no total budget is configured
+      // (max_instructions_ == 0, the production-daemon default), a timer
+      // body could loop forever and wedge the whole pump — proven
+      // 2026-12-03: an interval body with an infinite loop hung the
+      // process (RC=124, no further output). Arm a default of 50M
+      // instructions for the callback scope (matching hvtest's default),
+      // restore the previous state after. When a limit IS configured
+      // (hvtest), leave it alone — it already bounds the body.
+      const uint64_t saved_max = max_instructions_;
+      const bool budget_owner = (saved_max == 0);
+      if (budget_owner) {
+        setMaxInstructions(50000000ULL);
+      }
+      struct BudgetRestore {
+        VM *vm;
+        uint64_t mx;
+        bool own;
+        ~BudgetRestore() {
+          if (own) {
+            vm->setMaxInstructions(mx);
+          }
+        }
+      } budget_restore{this, saved_max, budget_owner};
       Value result =
           cb.has_callback_id ? invokeCallback(cb.callback_id, {}) : callFunction(cb.closure, {});
       if (cb.is_timeout) {

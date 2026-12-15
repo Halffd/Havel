@@ -228,14 +228,17 @@ static void registry_handle_global(void *data, struct wl_registry *registry,
     }
   } else if (strcmp(interface, zwlr_gamma_control_manager_v1_interface.name) ==
              0) {
+    // One registry global name maps to exactly one interface. Binding this
+    // same `name` again as zxdg_output_manager_v1 (as this branch used to do)
+    // makes the compositor reject it with
+    // "invalid interface for global 17: expected zwlr_gamma_control_manager_v1,
+    // got zxdg_output_manager_v1" - a fatal protocol error that aborts the
+    // whole connection. The xdg-output global has its own name and its own
+    // branch below; bind only gamma here.
     gamma_control_manager =
         static_cast<zwlr_gamma_control_manager_v1 *>(wl_registry_bind(
             registry, name, &zwlr_gamma_control_manager_v1_interface,
             std::min(version, 1u)));
-
-    xdg_output_manager = static_cast<zxdg_output_manager_v1 *>(
-        wl_registry_bind(registry, name, &zxdg_output_manager_v1_interface,
-                         std::min(version, 2u)));
   } else if (strcmp(interface, zxdg_output_manager_v1_interface.name) == 0) {
     xdg_output_manager = static_cast<zxdg_output_manager_v1 *>(
         wl_registry_bind(registry, name, &zxdg_output_manager_v1_interface,
@@ -286,14 +289,35 @@ static void xdg_output_handle_name(void *data,
   output->name = name;
 }
 
+static void xdg_output_handle_description(void *data,
+                                          struct zxdg_output_v1 *xdg_output,
+                                          const char *description) {}
+
 static const struct zxdg_output_v1_listener xdg_output_listener = {
     .logical_position = xdg_output_handle_logical_position,
     .logical_size = xdg_output_handle_logical_size,
     .done = xdg_output_handle_done,
     .name = xdg_output_handle_name,
-    .description = nullptr};
+    // libwayland aborts the process with "listener function for opcode N of
+    // zxdg_output_v1 is NULL" when a slot is missing, so every event the
+    // protocol defines must have a handler even if it discards the value.
+    .description = xdg_output_handle_description};
 
 void BrightnessManager::initializeWayland() {
+  // The connection state is file-static and shared by every BrightnessManager
+  // instance in the process (each HavelEngine builds its own). A second
+  // instance would otherwise re-bind the same registry globals.
+  //
+  // The mutex must NOT be held across the roundtrips below: dispatching a
+  // registry event re-enters registry_handle_global, which takes the same
+  // non-recursive mutex, so holding it here self-deadlocks the process inside
+  // wl_display_roundtrip (observed: wedged in pthread_mutex_lock under
+  // BrightnessManager.cpp initializeWayland -> registry_handle_global).
+  if (wl_display) {
+    debug("Wayland already connected, reusing existing connection");
+    return;
+  }
+
   debug("Initializing Wayland backend...");
 
   // Connect to the Wayland display
@@ -341,18 +365,25 @@ void BrightnessManager::initializeWayland() {
 
   debug("Found required Wayland protocols");
 
-  // Set up XDG output for each output if available
+  // Set up XDG output for each output if available. Scoped locks only: this
+  // block runs while no registry event is being dispatched, but the roundtrip
+  // at the end re-enters registry_handle_global, so never hold wayland_mutex
+  // across it.
   if (!wayland_outputs.empty()) {
     debug("Setting up XDG outputs...");
     for (auto &output : wayland_outputs) {
-      if (xdg_output_manager && output.wl_output) {
-        output.xdg_output = zxdg_output_manager_v1_get_xdg_output(
-            xdg_output_manager, output.wl_output);
-        if (output.xdg_output) {
-          zxdg_output_v1_add_listener(output.xdg_output, &xdg_output_listener,
-                                      &output);
-          debug("Added XDG output listener");
+      if (output.xdg_output) continue; // one listener per output entry
+      {
+        std::scoped_lock lock(wayland_mutex);
+        if (xdg_output_manager && output.wl_output) {
+          output.xdg_output = zxdg_output_manager_v1_get_xdg_output(
+              xdg_output_manager, output.wl_output);
         }
+      }
+      if (output.xdg_output) {
+        zxdg_output_v1_add_listener(output.xdg_output, &xdg_output_listener,
+                                    &output);
+        debug("Added XDG output listener");
       }
     }
 

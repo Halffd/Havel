@@ -20,6 +20,7 @@
 #include "host/audio/AudioService.hpp"
 #include "core/automation/PixelAutomation.hpp"
 #include "havel-lang/tools/ShellTranslate.hpp"
+#include "host/automation/IPixelAutomation.hpp"
 
 #include <string>
 #include <unordered_set>
@@ -52,6 +53,10 @@ namespace havel::plugin_anchors {
     const std::string &, const std::unordered_set<std::string> *, havel::repl::TranslateMode) = {
     &havel::repl::translateShellLine,
     &havel::repl::translateShellBlock,
+// IPixelAutomation.cpp.o: PixelModule's host-facing wrapper is a distinct
+// type from the core havel::Color anchored above.
+[[gnu::used]] host::Color (*const kHostColorAnchors[])(const std::string &) = {
+    &host::Color::fromHex,
 };
 
 } // namespace havel::plugin_anchors

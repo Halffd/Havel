@@ -300,6 +300,7 @@ comparisons instead, e.g. `type(x) == "int"`.
 | `fs.stat` | `(path: str) -> object` | File stat info |
 | `fs.delete` | `(path: str) -> bool` | Delete file |
 | `fs.rm` | `(path: str) -> bool` | Remove file |
+| `fs.remove` | `(path: str) -> bool` | Remove file (alias of `fs.rm`) |
 | `fs.rename` | `(old: str, new: str) -> bool` | Rename file |
 | `fs.copy` | `(src: str, dst: str) -> bool` | Copy file |
 | `fs.copyDir` | `(src: str, dst: str) -> bool` | Copy directory |
@@ -307,6 +308,7 @@ comparisons instead, e.g. `type(x) == "int"`.
 | `fs.mkdir` | `(path: str) -> bool` | Create directory |
 | `fs.mkdirAll` | `(path: str) -> bool` | Create directory tree |
 | `fs.rmdir` | `(path: str) -> bool` | Remove directory |
+| `fs.remove_all` | `(path: str) -> bool` | Remove directory tree recursively |
 | `fs.readDir` | `(path: str) -> array` | List directory |
 | `fs.isDir` | `(path: str) -> bool` | Is directory |
 | `fs.isFile` | `(path: str) -> bool` | Is regular file |

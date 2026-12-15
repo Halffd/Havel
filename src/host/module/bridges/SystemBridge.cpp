@@ -34,12 +34,16 @@ void SystemBridge::install(PipelineOptions &options) {
       if (hardware.isHostFuncId() || hardware.isNull()) {
         vm->setHostObjectField(sysRef, "hardware", Value::makeHostFuncId(sysHwIdx));
       }
+      // The object was published before the bridge ran; mark the existing
+      // global so an unknown member on it raises instead of resolving to
+      // null.
+      vm->markModuleNamespace(sysIt->second);
     } else {
       auto systemObj = vm->createHostObject();
       auto systemObjGuard = vm->makeRoot(Value::makeObjectId(systemObj.id));
       vm->setHostObjectField(systemObj, "detect", Value::makeHostFuncId(sysDetectIdx));
       vm->setHostObjectField(systemObj, "hardware", Value::makeHostFuncId(sysHwIdx));
-      vm->setGlobal("system", Value::makeObjectId(systemObj.id));
+      vm->setModuleNamespace("system", Value::makeObjectId(systemObj.id));
     }
 
     // Process object - merge into an existing global when present. The
@@ -114,7 +118,12 @@ void SystemBridge::install(PipelineOptions &options) {
     setProcField("SIGCONT", Value::makeInt(18));
 #endif
     if (!hasExistingProc) {
-      vm->setGlobal("process", Value::makeObjectId(procObj.id));
+      vm->setModuleNamespace("process", Value::makeObjectId(procObj.id));
+    } else {
+      // The sys stdlib plugin published this object first; the bridge only
+      // fills in missing fields. Mark the existing global as a namespace so
+      // an unknown member on it raises instead of resolving to null.
+      vm->markModuleNamespace(procIt->second);
     }
 
     // Extension object
@@ -129,7 +138,7 @@ void SystemBridge::install(PipelineOptions &options) {
     vm->setHostObjectField(
         extensionObj, "addSearchPath",
         Value::makeHostFuncId(vm->getHostFunctionIndex("extension.addSearchPath")));
-    vm->setGlobal("extension", Value::makeObjectId(extensionObj.id));
+    vm->setModuleNamespace("extension", Value::makeObjectId(extensionObj.id));
 
     // Mouse object
     auto mouseObj = vm->createHostObject();
@@ -167,7 +176,7 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("mouse.scroll")));
     vm->setHostObjectField(mouseObj, "reset",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("mouse.releaseAll")));
-    vm->setGlobal("mouse", Value::makeObjectId(mouseObj.id));
+    vm->setModuleNamespace("mouse", Value::makeObjectId(mouseObj.id));
 
     // IO object - pure send/receive verbs plus clipboard and executor control.
     // Keyboard state queries live on the `keyboard` object, input-device
@@ -193,7 +202,7 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("io.getExecutorMode")));
     vm->setHostObjectField(ioObj, "setExecutorMode",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("io.setExecutorMode")));
-    vm->setGlobal("io", Value::makeObjectId(ioObj.id));
+    vm->setModuleNamespace("io", Value::makeObjectId(ioObj.id));
 
     // Keyboard object: key state queries and lock-key control.
     auto keyboardObj = vm->createHostObject();
@@ -225,7 +234,9 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.setLock")));
     vm->setHostObjectField(keyboardObj, "reset",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.reset")));
-    vm->setGlobal("keyboard", Value::makeObjectId(keyboardObj.id));
+    vm->setHostObjectField(keyboardObj, "block_input",
+                           Value::makeHostFuncId(vm->getHostFunctionIndex("keyboard.block_input")));
+    vm->setModuleNamespace("keyboard", Value::makeObjectId(keyboardObj.id));
 
     // Devices object: input device enumeration and routing.
     auto devicesObj = vm->createHostObject();
@@ -236,7 +247,7 @@ void SystemBridge::install(PipelineOptions &options) {
                            Value::makeHostFuncId(vm->getHostFunctionIndex("devices.list")));
     vm->setHostObjectField(devicesObj, "lastDevice",
                            Value::makeHostFuncId(vm->getHostFunctionIndex("devices.lastDevice")));
-    vm->setGlobal("devices", Value::makeObjectId(devicesObj.id));
+    vm->setModuleNamespace("devices", Value::makeObjectId(devicesObj.id));
 
     // altTab object
     auto altTabObj = vm->createHostObject();
@@ -281,7 +292,7 @@ void SystemBridge::install(PipelineOptions &options) {
     vm->setHostObjectField(
         altTabObj, "isAnimationsEnabled",
         Value::makeHostFuncId(vm->getHostFunctionIndex("altTab._isAnimationsEnabled")));
-    vm->setGlobal("altTab", Value::makeObjectId(altTabObj.id));
+    vm->setModuleNamespace("altTab", Value::makeObjectId(altTabObj.id));
 
     // automation object
     auto automationObj = vm->createHostObject();
@@ -305,8 +316,8 @@ void SystemBridge::install(PipelineOptions &options) {
     vm->setHostObjectField(
         automationObj, "getTaskNames",
         Value::makeHostFuncId(vm->getHostFunctionIndex("automation.getTaskNames")));
-    vm->setGlobal("automation", Value::makeObjectId(automationObj.id));
-    vm->setGlobal("automation", Value::makeObjectId(automationObj.id));
+    vm->setModuleNamespace("automation", Value::makeObjectId(automationObj.id));
+    vm->setModuleNamespace("automation", Value::makeObjectId(automationObj.id));
     vm->setGlobal("scroll", Value::makeHostFuncId(vm->getHostFunctionIndex("mouse.scroll")));
   };
 
@@ -614,6 +625,16 @@ Value SystemBridge::handleProcessKill(const std::vector<Value> &args, const Host
   } else {
     throw std::runtime_error("process.kill() requires a number PID");
   }
+  // PID 0 is not "no process": kill(0, sig) signals the caller's entire
+  // process group, havel included. window.pid() returns 0 when no window
+  // is focused, so `process.sendSignal(window.pid(), process.SIGKILL)`
+  // killed havel outright (exit status 137) the moment nothing was
+  // focused. Reject it by name instead of forwarding it to kill(2).
+  if (pid <= 0) {
+    throw std::runtime_error(
+        "process.kill(): refusing to signal PID " + std::to_string(pid) +
+        " (0 and negative PIDs target process groups, including havel)");
+  }
   int signal_num = -1;
   if (args[1].isInt()) {
     // Raw signum: process.SIGSTOP (19) etc. passed straight through.
@@ -666,6 +687,13 @@ Value SystemBridge::handleProcessRun(const std::vector<Value> &args, const HostC
   }
   std::string cmd;
   auto *vm = static_cast<compiler::VM *>(ctx->vm);
+  // A string is a shell command line ("cmd arg | other"), an array is an
+  // argv vector that is exec'd directly: no word splitting and no globbing,
+  // so an argument containing spaces stays one argument. Same contract as
+  // process.pipe and as the __proc.run host function.
+  bool useShell = true;
+  std::string executable;
+  std::vector<std::string> execArgs;
   if (args[0].isStringValId() || args[0].isStringId()) {
     cmd = vm ? vm->resolveStringKey(args[0]) : strVal(args[0], ctx ? ctx->vm : nullptr);
   } else if (args[0].isArrayId()) {
@@ -674,9 +702,10 @@ Value SystemBridge::handleProcessRun(const std::vector<Value> &args, const HostC
     if (len == 0) {
       throw std::runtime_error("process.run() requires a non-empty array");
     }
-    cmd = vm->resolveStringKey(vm->getHostArrayValue(arr, 0));
+    useShell = false;
+    executable = vm->resolveStringKey(vm->getHostArrayValue(arr, 0));
     for (size_t i = 1; i < len; ++i) {
-      cmd += " " + vm->resolveStringKey(vm->getHostArrayValue(arr, i));
+      execArgs.push_back(vm->resolveStringKey(vm->getHostArrayValue(arr, i)));
     }
   } else {
     throw std::runtime_error("process.run() requires a string or array command");
@@ -686,8 +715,15 @@ Value SystemBridge::handleProcessRun(const std::vector<Value> &args, const HostC
   auto *vm_ = vm;
   compiler::VMApi api(*vm);
   return api.runBlocking(
-      [cmd]() -> compiler::AsyncCxxResult {
-        auto result = ::havel::Launcher::run(cmd, ::havel::LaunchParams{});
+      [cmd, useShell, executable, execArgs]() -> compiler::AsyncCxxResult {
+        ::havel::ProcessResult result;
+        if (useShell) {
+          result = ::havel::Launcher::runSync(cmd);
+        } else {
+          ::havel::LaunchParams params;
+          params.method = ::havel::Method::Sync;
+          result = ::havel::Launcher::run(executable, execArgs, params);
+        }
         return std::static_pointer_cast<void>(
             std::make_shared<::havel::ProcessResult>(std::move(result)));
       },
@@ -697,7 +733,11 @@ Value SystemBridge::handleProcessRun(const std::vector<Value> &args, const HostC
         auto guard = vm_->makeRoot(Value::makeObjectId(obj.id));
         vm_->setHostObjectField(obj, "pid", Value::makeInt(result->pid));
         vm_->setHostObjectField(obj, "exitCode", Value::makeInt(result->exitCode));
-        vm_->setHostObjectField(obj, "success", Value::makeBool(result->success));
+        // success follows the EXIT STATUS, not the spawn: a command that ran
+        // and exited non-zero is not a success (modules/std/process.hv's ok(),
+        // capture() and runOrThrow() all depend on it).
+        const bool ok = result->error.empty() && result->exitCode == 0;
+        vm_->setHostObjectField(obj, "success", Value::makeBool(ok));
         if (result->error.empty()) {
           vm_->setHostObjectField(obj, "error", Value::makeNull());
         } else {
@@ -834,6 +874,9 @@ Value SystemBridge::handleProcessRunDetached(const std::vector<Value> &args,
     throw std::runtime_error("process.runDetached() requires a command");
   }
   std::string cmd;
+  bool useShell = true;
+  std::string executable;
+  std::vector<std::string> execArgs;
   auto *vm = static_cast<compiler::VM *>(ctx->vm);
   if (args[0].isStringValId() || args[0].isStringId()) {
     cmd = vm ? vm->resolveStringKey(args[0]) : strVal(args[0], ctx ? ctx->vm : nullptr);
@@ -843,14 +886,18 @@ Value SystemBridge::handleProcessRunDetached(const std::vector<Value> &args,
     if (len == 0) {
       throw std::runtime_error("process.runDetached() requires a non-empty array");
     }
-    cmd = vm->resolveStringKey(vm->getHostArrayValue(arr, 0));
+    // A string is a shell command line, an array is an argv vector that is
+    // exec'd directly (same contract as process.run).
+    useShell = false;
+    executable = vm->resolveStringKey(vm->getHostArrayValue(arr, 0));
     for (size_t i = 1; i < len; ++i) {
-      cmd += " " + vm->resolveStringKey(vm->getHostArrayValue(arr, i));
+      execArgs.push_back(vm->resolveStringKey(vm->getHostArrayValue(arr, i)));
     }
   } else {
     throw std::runtime_error("process.runDetached() requires a string or array command");
   }
-  auto result = ::havel::Launcher::runDetached(cmd);
+  auto result = useShell ? ::havel::Launcher::runDetached(cmd)
+                          : ::havel::Launcher::runDetached(executable, execArgs);
   return Value::makeInt(result.pid);
 }
 

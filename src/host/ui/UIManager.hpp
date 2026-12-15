@@ -33,7 +33,7 @@ public:
     UIBackend::Api detectBestBackend() const;
 
     // Force backend choice for the next backend() creation ("qt", "gtk",
-    // "imgui", "auto"). Applied lazily: nothing loads until something asks
+    // "imgui", "native", "auto"). Applied lazily: nothing loads until something asks
     // for a backend. An unavailable request falls back to auto detection,
     // so `--ui gtk` on a machine without the GTK toolkit/plugin degrades
     // instead of dying.
@@ -50,7 +50,7 @@ public:
     // most once per process. Returns the loaded ABI, or nullptr when it is
     // unavailable - the Qt version-skew case, which degrades to a logged
     // message instead of an unbootable binary.
-    const HavelToolkitABI *ensureQtToolkit();
+    const HavelToolkitABI *ensureToolkit();
 
     void registerToolkitExtensions(const ToolkitPlugin &toolkit) const;
 

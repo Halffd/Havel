@@ -75,6 +75,41 @@ struct HAVEL_EXPORT ImageMatch {
 };
 
 /**
+ * Image search options - the AHK ImageSearch shape.
+ *
+ * The existing findImage takes a raw OpenCV confidence threshold (0..1).
+ * The AHK-shaped entry point takes the two knobs AHK's ImageSearch exposes:
+ *
+ *   tolerance    0..100, AHK's "*N" parameter. 100 is the loosest: every
+ *                pixel difference up to 100 counts as a match. Mapped to a
+ *                confidence threshold of 1 - tolerance/100, so tolerance 0
+ *                demands a pixel-exact match and tolerance 100 accepts the
+ *                weakest match the matcher can produce.
+ *
+ *   transparency a colour that is treated as transparent IN THE TEMPLATE.
+ *                AHK spells this "*Trans<rgb>". Template pixels of that
+ *                colour match whatever is under them on screen.
+ */
+struct ImageSearchOptions {
+    int tolerance = 0;
+    Color transparency;
+    bool hasTransparency = false;
+
+    ImageSearchOptions() = default;
+    ImageSearchOptions(int tol, const Color &trans, bool hasTrans)
+        : tolerance(tol), transparency(trans), hasTransparency(hasTrans) {}
+
+    // The OpenCV confidence threshold this tolerance maps to.
+    float confidenceThreshold() const {
+        if (tolerance <= 0)
+            return 1.0f;
+        if (tolerance >= 100)
+            return 0.0f;
+        return 1.0f - static_cast<float>(tolerance) / 100.0f;
+    }
+};
+
+/**
  * IPixelAutomation - the operations the pixel module needs.
  *
  * Implemented by PixelAutomationService in havel_gui. A host with no Qt
@@ -94,6 +129,12 @@ public:
 
     // Image search
     virtual ImageMatch findImage(const std::string& imagePath, const Region& region, float threshold) = 0;
+    // The AHK-shaped search: region + tolerance + transparency. Throws when
+    // the template cannot be loaded or decoded (a malformed template is a
+    // fatal configuration error), and reports found=false when the template
+    // is valid but simply not on screen.
+    virtual ImageMatch imageSearch(const std::string& imagePath, const Region& region,
+                                   const ImageSearchOptions& options) = 0;
     virtual std::vector<ImageMatch> findAllImages(const std::string& imagePath, const Region& region, float threshold) = 0;
     virtual bool existsImage(const std::string& imagePath, const Region& region, float threshold) = 0;
     virtual int countImage(const std::string& imagePath, const Region& region, float threshold) = 0;

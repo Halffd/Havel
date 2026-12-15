@@ -1,0 +1,1412 @@
+// teyvat_translator.hv - Havel port of kaseyho/TeyvatTranslator
+//
+// Pipeline: UI capture target -> screenshot -> image preprocessing ->
+// Tesseract OCR -> curated Genshin vocabulary / pinyin -> translation
+// -> live overlay. The original Windows/PaddleOCR/PyQt implementation is
+// the behavioural reference; this file implements the same application on
+// Havel's ui/ocr/image modules and X11 screen/window modules.
+//
+// Run: /host/havel-3/build-debug/havel run modules/app/teyvat_translator.hv
+
+use "ui" as ui
+use "app/image" as image
+use "std/ocr" as ocr
+use "app/screenshot" as screenshot
+use "app/window" as window
+use "net/http" as http
+use json
+use "fs"
+use "time"
+
+use { VOCABULARY } from "app/teyvat_vocabulary"
+
+VERSION = "1.5.1"
+OVERLAY_TITLE = "Teyvat Translator"
+
+// Source-language configuration. Original app supports Simplified and
+// Traditional Chinese; Tesseract model names are used for the Havel port.
+SOURCE_LANGUAGES = [
+  {code: "chi_sim", label: "Chinese (Simplified)", tesseract: "chi_sim", translateLocale: "zh-CN", normalizeLookup: false},
+  {code: "chi_tra", label: "Chinese (Traditional)", tesseract: "chi_tra", translateLocale: "zh-TW", normalizeLookup: true}
+]
+
+// Dialogue region constants from src/engine/window_capture.py
+DIALOGUE_X_MARGIN_RATIO = 0.08
+DIALOGUE_Y_RATIO = 0.73
+DIALOGUE_HEIGHT_RATIO = 0.22
+
+// OCRWorker settings from src/engine/ocr.py
+OCR_BUFFER_SIZE = 3
+OCR_CONSENSUS_THRESHOLD = 2
+TEXT_STABILITY_DELAY_MS = 800
+CHOICE_STABILITY_DELAY_MS = 350
+HIGH_CONFIDENCE = 0.85
+MIN_CONFIDENCE = 0.35
+LOW_RESOLUTION_MAX_SIDE = 1280
+LOW_RESOLUTION_MIN_SIDE = 900
+TRANSLATION_RETRY_DELAY_MS = 1000
+TRANSLATION_CACHE_MAX = 500
+CONTEXT_MATCH_LIMIT = 5
+FUZZY_MATCH_THRESHOLD = 0.7
+
+TRANSLATION_UNAVAILABLE = "[Translation unavailable]"
+
+// NPC descriptor classification from src/engine/ocr.py.
+NPC_ROLE_SUFFIXES = [
+  "主管", "店长", "店主", "老板", "掌柜", "会长", "团长", "长老", "队长", "组长",
+  "首领", "领袖", "领主", "门主", "总管", "管家", "守卫", "卫兵", "士兵", "骑士",
+  "武士", "侍卫", "巡逻", "警卫", "将军", "统领", "千户", "百户", "旗官", "军官",
+  "商人", "学者", "研究員", "研究员", "医生", "醫生", "护士", "護士", "厨师",
+  "廚師", "铁匠", "鐵匠", "工匠", "猎人", "獵人", "渔夫", "漁夫", "农夫", "農夫",
+  "船长", "船長", "水手", "向导", "向導", "记者", "記者", "画家", "畫家", "诗人",
+  "詩人", "歌手", "舞者", "乐师", "樂師", "演员", "演員", "制片人", "製片人",
+  "摄影师", "攝影師", "灯光师", "燈光師", "剪辑师", "剪輯師", "冒险家",
+  "冒險家", "旅行者", "助手", "侍者", "服务员", "接待", "大厅", "前台", "职员",
+  "伙计", "祭司", "巫女", "神官", "住持", "修士", "信徒", "使节", "大使",
+  "官员", "执事", "奉行", "评议", "议员", "成员", "人员", "负责人", "代表",
+  "居民", "市民", "村民"
+]
+
+NPC_ORGANIZATION_KEYWORDS = [
+  "骑士团", "西风骑士团", "冒险家协会", "天使分享", "歌德大酒店", "晨曦酒庄",
+  "猫尾酒馆", "璃月港", "北国银行", "往生堂", "群玉阁", "和裕茶馆", "万民堂",
+  "千岩军", "层岩巨渊", "琉璃亭", "稻妻城", "天领奉行", "社奉行", "勘定奉行",
+  "海祇岛", "的鬼岛", "八重堂", "木漏茶室", "神里家", "九条家", "柊家", "须弥城",
+  "教令院", "妙论派", "知论派", "大巴扎", "化城郭", "枫丹", "歌剧院",
+  "梅洛彼得堡", "审判庭", "玛梅尔", "伊黎耶", "研究所", "特许", "工坊", "总部",
+  "分部", "支部", "本部", "总店", "分店"
+]
+
+// Per-character Traditional to Simplified data used only for vocabulary
+// lookup; display text keeps the captured script unchanged.
+TRADITIONAL_TO_SIMPLIFIED = {}
+fn _initTraditionalLookup() {
+  if #TRADITIONAL_TO_SIMPLIFIED != 0 { return }
+  TRADITIONAL_TO_SIMPLIFIED = {
+    "鐘": "钟", "離": "离", "樓": "楼", "貓": "猫", "貓尾": "猫尾", "風": "风",
+    "騎士": "骑士", "獵": "猎", "漁": "渔", "農": "农", "廚": "厨", "醫": "医",
+    "學": "学", "記": "记", "畫": "画", "詩": "诗", "樂": "乐", "演員": "演员",
+    "攝": "摄", "燈": "灯", "剪": "剪", "輯": "辑", "險": "险", "議": "议",
+    "員": "员", "責": "责", "權": "权", "團": "团", "長": "长", "館": "馆",
+    "銀": "银", "層": "层", "淵": "渊", "璃": "璃", "月": "月", "港": "港",
+    "灵": "灵", "島": "岛", "屬": "属", "將": "将", "閃": "闪", "電": "电",
+    "霧": "雾", "雲": "云", "龍": "龙", "戰": "战", "擊": "击", "術": "术",
+    "結": "结", "冰": "冰", "凍": "冻", "擴": "扩", "散": "散", "來": "来",
+    "從": "从", "個": "个", "這": "这", "們": "们", "對": "对", "時": "时",
+    "間": "间", "說": "说", "語": "语", "話": "话", "寫": "写", "讀": "读",
+    "見": "见", "夢": "梦", "覺": "觉", "聽": "听", "問": "问", "應": "应",
+    "該": "该", "讓": "让", "過": "过", "還": "还", "沒": "没", "點": "点",
+    "鐘離": "钟离", "留": "留", "雲堇": "云堇", "申": "申", "鶴": "鹤",
+    "夜": "夜", "蘭": "兰", "楓": "枫", "丹": "丹", "廷": "廷", "納": "纳",
+    "西": "西", "風": "西风", "鷹": "鹰", "皇": "皇", "女": "女", "騎": "骑",
+    "士": "士", "軍": "军", "隊": "队", "統": "统", "領": "领", "艦": "舰",
+    "轟": "轰", "鳴": "鸣", "劍": "剑", "刀": "刀", "槍": "枪", "弓": "弓",
+    "法器": "法器", "禦": "御", "擋": "挡", "避": "避", "擋拆": "挡拆", "護": "护"
+  }
+}
+
+fn normalizeForLookup(text, sourceLang) {
+  _initTraditionalLookup()
+  if text == "" || text == null { return "" }
+  language = getSourceLanguage(sourceLang)
+  if language == null || !language.normalizeLookup { return text }
+  out = ""
+  for ch in text {
+    replacement = TRADITIONAL_TO_SIMPLIFIED[ch]
+    if replacement != null && replacement != "" { out = out + replacement } else { out = out + ch }
+  }
+  out
+}
+
+fn makeCacheKey(sourceLang, purpose, text) {
+  sourceLang + ":" + purpose + ":" + (text == null ? "" : text)
+}
+
+fn isChineseChar(ch) {
+  if ch == "" || #ch != 1 { return false }
+  code = ord(ch)
+  code >= 0x4E00 && code <= 0x9FFF
+}
+
+fn isChineseText(text) {
+  if text == null || text == "" { return false }
+  chinese = 0
+  total = 0
+  for ch in text {
+    total = total + 1
+    if isChineseChar(ch) { chinese = chinese + 1 }
+  }
+  chinese > 0 && chinese >= total * 0.3
+}
+
+fn chineseCharCount(text) {
+  count = 0
+  if text == null || text == "" { return 0 }
+  for ch in text {
+    if isChineseChar(ch) { count = count + 1 }
+  }
+  count
+}
+
+fn lineTrimmed(line) {
+  line == null ? "" : str(line).trim()
+}
+
+fn splitLines(text) {
+  if text == null || text == "" { return [] }
+  out = []
+  for raw in str(text).split("\n") {
+    cleaned = raw.trim()
+    if cleaned != "" { out.push(cleaned) }
+  }
+  out
+}
+
+fn hasAny(text, needles) {
+  if text == null || #needles == 0 { return false }
+  i = 0
+  while i < #needles {
+    if str(text).find(needles[i]) >= 0 { return true }
+    i = i + 1
+  }
+  false
+}
+
+fn endsWithAny(text, suffixes) {
+  if text == null || #suffixes == 0 { return false }
+  i = 0
+  while i < #suffixes {
+    if text.endsWith(suffixes[i]) { return true }
+    i = i + 1
+  }
+  false
+}
+
+fn isDescriptorLine(line) {
+  line = lineTrimmed(line)
+  if line == "" { return false }
+  if #line > 15 { return false }
+  if hasAny(line, ["，", "。", "！", "？", ",", ".", "!", "?"]) { return false }
+  if line.find("「") >= 0 && line.find("」") >= 0 { return true }
+  if endsWithAny(line, NPC_ROLE_SUFFIXES) { return true }
+  if hasAny(line, NPC_ORGANIZATION_KEYWORDS) { return true }
+  chinese = chineseCharCount(line)
+  hasDialoguePunct = hasAny(line, ["。", "？", "！", "，", "、"])
+  if chinese >= 3 && chinese <= 10 && !hasDialoguePunct && (chinese * 1.0 / #line) > 0.8 {
+    if line.find("「") >= 0 || line.find("」") >= 0 || line.find("·") >= 0 { return true }
+  }
+  false
+}
+
+fn stripChoiceMarker(line) {
+  cleaned = lineTrimmed(line)
+  if cleaned == "" { return {text: "", changed: false} }
+  index = 0
+  while index < #cleaned {
+    ch = cleaned[index]
+    isMarker = ">›»▶▷►▸◆◇◈●○•·※★☆♦♢".find(ch) >= 0
+    if isMarker {
+      index = index + 1
+      i2 = index
+      while i2 < #cleaned && cleaned[i2] == " " { i2 = i2 + 1 }
+      index = i2
+    } else if (ch >= "0" && ch <= "9") || (ch >= "A" && ch <= "D") || (ch >= "a" && ch <= "d") {
+      followed = cleaned[index + 1]
+      if followed == "." || followed == ")" || followed == "、" || followed == ":" || followed == "：" {
+        index = index + 2
+        i3 = index
+        while i3 < #cleaned && cleaned[i3] == " " { i3 = i3 + 1 }
+        index = i3
+      } else { break }
+    } else { break }
+  }
+  if index == 0 { {text: cleaned, changed: false} } else { {text: cleaned[index:#cleaned].trim(), changed: true} }
+}
+
+fn getSourceLanguage(code) {
+  i = 0
+  while i < #SOURCE_LANGUAGES {
+    language = SOURCE_LANGUAGES[i]
+    if language.code == code { return language }
+    i = i + 1
+  }
+  null
+}
+
+fn getTesseractLanguage(code) {
+  language = getSourceLanguage(code)
+  if language == null { return "chi_sim" }
+  language.tesseract
+}
+
+class TeyvatTranslator {
+  @status = ""
+  @frame = 0
+  @ocrApi = null
+  @ocrInitError = ""
+  @ocrReady = false
+  @translationCache = {}
+  @cacheOrder = []
+  @pipelineEvents = []
+  @diagnosticsDir = ""
+  @sessionDir = ""
+  @captureCount = 0
+  @preprocessedCount = 0
+  @workerId = ""
+  @running = false
+  @candidateText = null
+  @candidateAt = 0
+  @lastText = ""
+  @lastFailedText = null
+  @failedAttempts = 0
+  @retryAfter = 0
+  @ocrBuffer = []
+  @settings = null
+  @target = null
+  @onUpdate = null
+  @onStatus = null
+
+  fn @(settings, target, onUpdate, onStatus) {
+    @workerId = "havel-" + str(int(time.now()))
+    @settings = settings
+    @target = target
+    @onUpdate = onUpdate
+    @onStatus = onStatus
+    @_prepareDiagnostics()
+  }
+
+  fn _prepareDiagnostics() {
+    home = shell.getenv("HOME")
+    if home == null || home == "" { home = "/tmp" }
+    root = home + "/.local/share/TeyvatTranslator/diagnostics"
+    session = root + "/" + @workerId
+    @diagnosticsDir = root
+    @sessionDir = session
+    fs.mkdirAll(root)
+    fs.mkdirAll(session)
+    fs.mkdirAll(home + "/.local/state/TeyvatTranslator")
+    cachePath = home + "/.local/state/TeyvatTranslator/translation-cache.json"
+    if fs.exists(cachePath) {
+      raw = fs.read(cachePath)
+      if raw != null && raw != "" {
+        parsed = json.parse(raw)
+        if parsed != null {
+          @translationCache = parsed.cache
+          @cacheOrder = parsed.order
+        }
+      }
+    }
+  }
+
+  fn status() { @status }
+  fn frameCount() { @frame }
+  fn sessionDirectory() { @sessionDir }
+  fn diagnosticsDirectory() { @diagnosticsDir }
+
+  fn recordEvent(name, payload) {
+    event = {name: name, at: time.now(), worker: @workerId}
+    keys = payload == null ? [] : payload.keys()
+    i = 0
+    while i < #keys {
+      event[keys[i]] = payload[keys[i]]
+      i = i + 1
+    }
+    @pipelineEvents.push(event)
+    fs.append(@sessionDir + "/pipeline-events.jsonl", json.stringify(event) + "\n")
+    @log("EVENT " + name + " " + json.stringify(payload == null ? {} : payload))
+  }
+
+  fn log(message) {
+    fs.append(@sessionDir + "/translator.log", str(int(time.now())) + " " + message + "\n")
+  }
+
+  fn setStatus(message) {
+    @status = message
+    @log("status=" + message)
+    if @onStatus != null { @onStatus(message) }
+  }
+
+  fn cacheGet(key) {
+    if @translationCache.has(key) {
+      index = @cacheOrder.indexOf(key)
+      if index >= 0 {
+        @cacheOrder.remove(index)
+        @cacheOrder.push(key)
+      }
+      @translationCache[key]
+    } else { null }
+  }
+
+  fn cachePut(key, value) {
+    if @translationCache.has(key) {
+      index = @cacheOrder.indexOf(key)
+      if index >= 0 { @cacheOrder.remove(index) }
+    }
+    @translationCache[key] = value
+    @cacheOrder.push(key)
+    while #@cacheOrder > TRANSLATION_CACHE_MAX {
+      drop = @cacheOrder[0]
+      @cacheOrder.remove(0)
+      @translationCache.delete(drop)
+    }
+    home = shell.getenv("HOME")
+    if home == null || home == "" { home = "/tmp" }
+    fs.write(home + "/.local/state/TeyvatTranslator/translation-cache.json",
+             json.stringify({cache: @translationCache, order: @cacheOrder}))
+  }
+
+  fn ensureOcr() {
+    if @ocrReady { return true }
+    if @ocrInitError != "" { return false }
+    @setStatus("Preparing Chinese OCR...")
+    @ocrApi = ocr.init(getTesseractLanguage(@settings.sourceLang), 1)
+    if @ocrApi == null || @ocrApi == 0 {
+      @ocrInitError = "Tesseract could not initialize language " + getTesseractLanguage(@settings.sourceLang)
+      @setStatus(@ocrInitError)
+      @recordEvent("ocr_initialization_failed", {language: getTesseractLanguage(@settings.sourceLang), error: @ocrInitError})
+      return false
+    }
+    ocr.setPageSegMode(@ocrApi, 6)
+    @ocrReady = true
+    warmup = image.create(32, 32, 255, 255, 255, 255)
+    ocr.recognize(@ocrApi, warmup.width, warmup.height, warmup.pixels, 4, warmup.width * 4)
+    ffi.free(warmup.pixels)
+    @setStatus("OCR ready - waiting for dialogue...")
+    @recordEvent("ocr_initialized", {language: getTesseractLanguage(@settings.sourceLang), mode: "page-segment-6"})
+    true
+  }
+
+  fn closeOcr() {
+    if @ocrApi != null && @ocrApi != 0 { ocr.close(@ocrApi) }
+    @ocrApi = null
+    @ocrReady = false
+  }
+
+  fn captureBounds() {
+    target = @target
+    if target.mode == "region" {
+      return {x: int(target.region.x), y: int(target.region.y), width: int(target.region.width), height: int(target.region.height)}
+    }
+    snapshot = window.findByTitle(target.windowTitle)
+    if snapshot == null {
+      current = window.active()
+      if current != null && current.title == target.windowTitle { snapshot = current }
+      if snapshot == null { return null }
+    }
+    geometry = snapshot.size()
+    position = snapshot.pos(false)
+    if geometry == null || position == null { return null }
+    width = geometry.clientWidth != null ? geometry.clientWidth : geometry.width
+    height = geometry.clientHeight != null ? geometry.clientHeight : geometry.height
+    x = int(position.x)
+    y = int(position.y)
+    if !target.dialogueOnly {
+      {x: x, y: y, width: int(width), height: int(height)}
+    } else {
+      margin = int(width * DIALOGUE_X_MARGIN_RATIO)
+      {x: x + margin, y: y + int(height * DIALOGUE_Y_RATIO),
+       width: int(width) - (margin * 2), height: int(height * DIALOGUE_HEIGHT_RATIO)}
+    }
+  }
+
+  fn toRgbaImage(screenshotResult) {
+    if screenshotResult == null { return null }
+    width = screenshotResult.width
+    height = screenshotResult.height
+    red = screenshotResult.red
+    green = screenshotResult.green
+    blue = screenshotResult.blue
+    alpha = screenshotResult.alpha
+    if width == null || height == null || red == null || green == null || blue == null { return null }
+    total = width * height
+    pixels = ffi.allocBytes(total * 4)
+    i = 0
+    while i < total {
+      offset = i * 4
+      ffi.set_u8(ffi.ptr_add(pixels, offset), int(red[i]))
+      ffi.set_u8(ffi.ptr_add(pixels, offset + 1), int(green[i]))
+      ffi.set_u8(ffi.ptr_add(pixels, offset + 2), int(blue[i]))
+      a = 255
+      if alpha != null { a = int(alpha[i]) }
+      ffi.set_u8(ffi.ptr_add(pixels, offset + 3), a)
+      i = i + 1
+    }
+    {width: width, height: height, pixels: pixels, format: "rgba8"}
+  }
+
+  fn planarFromRgba(img) {
+    if img == null { return null }
+    width = img.width
+    height = img.height
+    total = width * height
+    red = []
+    green = []
+    blue = []
+    alpha = []
+    i = 0
+    while i < total {
+      offset = i * 4
+      red.push(int(ffi.get_u8(ffi.ptr_add(img.pixels, offset))))
+      green.push(int(ffi.get_u8(ffi.ptr_add(img.pixels, offset + 1))))
+      blue.push(int(ffi.get_u8(ffi.ptr_add(img.pixels, offset + 2))))
+      alpha.push(int(ffi.get_u8(ffi.ptr_add(img.pixels, offset + 3))))
+      i = i + 1
+    }
+    {width: width, height: height, red: red, green: green, blue: blue, alpha: alpha}
+  }
+
+  fn capture() {
+    bounds = @captureBounds()
+    if bounds == null || bounds.width <= 0 || bounds.height <= 0 {
+      @recordEvent("capture_unavailable", {target: @target})
+      return null
+    }
+    captured = screenshot.captureRegion(bounds.x, bounds.y, bounds.width, bounds.height)
+    if captured == null {
+      @recordEvent("capture_failed", {bbox: [bounds.x, bounds.y, bounds.width, bounds.height]})
+      return null
+    }
+    shot = @toRgbaImage(captured)
+    if shot == null {
+      @recordEvent("capture_empty", {bbox: [bounds.x, bounds.y, bounds.width, bounds.height]})
+      return null
+    }
+    if @captureCount < 3 {
+      @captureCount = @captureCount + 1
+      fs.mkdirAll(@sessionDir + "/")
+      screenshot.save(captured, @sessionDir + "/capture-" + str(@captureCount) + ".png")
+      @recordEvent("saved_capture", {path: @sessionDir + "/capture-" + str(@captureCount) + ".bmp",
+                                     bbox: [bounds.x, bounds.y, bounds.width, bounds.height]})
+    }
+    {shot: shot, bounds: bounds}
+  }
+
+  fn preprocess(shot) {
+    maxSide = shot.width > shot.height ? shot.width : shot.height
+    minSide = shot.width < shot.height ? shot.width : shot.height
+    result = shot
+    // Downscale BEFORE the per-pixel kernels. grayscale/contrast cost is
+    // proportional to pixel count, and the dialogue region for OCR does not
+    // need more than the original's 1280px cap.
+    if maxSide > LOW_RESOLUTION_MAX_SIDE {
+      scale = LOW_RESOLUTION_MAX_SIDE / maxSide
+      newWidth = int(shot.width * scale)
+      newHeight = int(shot.height * scale)
+      if newWidth < 1 { newWidth = 1 }
+      if newHeight < 1 { newHeight = 1 }
+      resized = image.resize(result, newWidth, newHeight)
+      ffi.free(result.pixels)
+      result = resized
+    }
+    processed = image.grayscale(result)
+    ffi.free(result.pixels)
+    contrast = image.contrast(processed, 1.6)
+    ffi.free(processed.pixels)
+    result = contrast
+    if @preprocessedCount < @captureCount && @preprocessedCount < 3 {
+      @preprocessedCount = @preprocessedCount + 1
+      screenshot.save(@planarFromRgba(result), @sessionDir + "/preprocessed-" + str(@preprocessedCount) + ".png")
+    }
+    result
+  }
+
+  fn extractText(processed) {
+    if !@ensureOcr() { return null }
+    text = ocr.recognize(@ocrApi, processed.width, processed.height, processed.pixels, 4, processed.width * 4)
+    confidence = ocr.lastConfidence() / 100.0
+    if confidence <= 0 { confidence = MIN_CONFIDENCE }
+    lines = splitLines(text)
+    boxes = []
+    words = ocr.lastWords()
+    i = 0
+    while i < #words {
+      boxes.push(words[i])
+      i = i + 1
+    }
+    {text: text, confidence: confidence, lines: lines, chineseChars: chineseCharCount(text),
+     boxes: boxes, width: processed.width, height: processed.height}
+  }
+
+  fn stableResult(ocrResult) {
+    @ocrBuffer.push({text: ocrResult.text, confidence: ocrResult.confidence})
+    while #@ocrBuffer > OCR_BUFFER_SIZE { @ocrBuffer.remove(0) }
+    if #@ocrBuffer < OCR_BUFFER_SIZE { return null }
+    votes = 0
+    i = 0
+    while i < #@ocrBuffer {
+      if @ocrBuffer[i].text == ocrResult.text { votes = votes + 1 }
+      i = i + 1
+    }
+    if votes < OCR_CONSENSUS_THRESHOLD { return null }
+    ocrResult
+  }
+
+  fn vocabularyMatches(text) {
+    normalized = normalizeForLookup(text, @settings.sourceLang)
+    hits = []
+    seen = {}
+    i = 0
+    while i < #VOCABULARY {
+      term = VOCABULARY[i]
+      mandarin = normalizeForLookup(term.mandarin, @settings.sourceLang)
+      if mandarin != "" && normalized != "" && mandarin == normalized && !seen.has(mandarin) {
+        hits.push(term)
+        seen[mandarin] = true
+      }
+      i = i + 1
+    }
+    i = 0
+    while i < #VOCABULARY {
+      term = VOCABULARY[i]
+      mandarin = normalizeForLookup(term.mandarin, @settings.sourceLang)
+      if mandarin != "" && normalized != "" && normalized.find(mandarin) >= 0 && !seen.has(mandarin) {
+        hits.push(term)
+        seen[mandarin] = true
+      }
+      i = i + 1
+    }
+    ordered = @sortByLength(hits)
+    if #ordered > CONTEXT_MATCH_LIMIT { ordered = ordered[0:CONTEXT_MATCH_LIMIT] }
+    ordered
+  }
+
+  fn sortByLength(values) {
+    a = []
+    i = 0
+    while i < #values {
+      a.push(values[i])
+      i = i + 1
+    }
+    i = 1
+    while i < #a {
+      j = i
+      while j > 0 && #normalizeForLookup(a[j - 1].mandarin, @settings.sourceLang) < #normalizeForLookup(a[j].mandarin, @settings.sourceLang) {
+        tmp = a[j]
+        a[j] = a[j - 1]
+        a[j - 1] = tmp
+        j = j - 1
+      }
+      i = i + 1
+    }
+    a
+  }
+
+  fn charSimilarity(text1, text2) {
+    if text1 == "" || text2 == "" { return 0.0 }
+    left = {}
+    right = {}
+    for ch in text1 { left[ch] = true }
+    for ch in text2 { right[ch] = true }
+    union = {}
+    for ch in left.keys() { union[ch] = true }
+    for ch in right.keys() { union[ch] = true }
+    if #union == 0 { return 0.0 }
+    intersect = 0
+    for ch in left.keys() { if right.has(ch) { intersect = intersect + 1 } }
+    intersect / #union
+  }
+
+  fn fuzzyMatches(text) {
+    normalized = normalizeForLookup(text, @settings.sourceLang)
+    hits = []
+    seen = {}
+    i = 0
+    while i < #VOCABULARY {
+      term = VOCABULARY[i]
+      mandarin = normalizeForLookup(term.mandarin, @settings.sourceLang)
+      if mandarin != "" && !seen.has(mandarin) {
+        score = @charSimilarity(normalized, mandarin)
+        if score >= FUZZY_MATCH_THRESHOLD {
+          copy = {}
+          for k in term.keys() { copy[k] = term[k] }
+          copy["similarity"] = score
+          hits.push(copy)
+          seen[mandarin] = true
+        }
+      }
+      i = i + 1
+    }
+    ordered = @sortByLength(hits)
+    if #ordered > CONTEXT_MATCH_LIMIT { ordered = ordered[0:CONTEXT_MATCH_LIMIT] }
+    ordered
+  }
+
+  fn contextFor(text) {
+    context = @vocabularyMatches(text)
+    if #context == 0 { context = @fuzzyMatches(text) }
+    if #context > 0 {
+      @recordEvent("context_matches", {text: text, hits: #context, first: context[0].mandarin})
+    }
+    context
+  }
+
+  fn pinyin(text) {
+    if text == null || text == "" { return "" }
+    parts = []
+    i = 0
+    while i < #text {
+      ch = text[i]
+      found = null
+      j = 0
+      while j < #VOCABULARY {
+        term = VOCABULARY[j]
+        if #term.mandarin == 1 && term.mandarin == ch && term.pinyin != "" {
+          found = term
+          break
+        }
+        j = j + 1
+      }
+      if found != null {
+        parts.push(found.pinyin)
+        i = i + 1
+      } else if ch == " " || ch == "\t" {
+        parts.push(" ")
+        i = i + 1
+      } else {
+        parts.push(ch)
+        i = i + 1
+      }
+    }
+    parts.join(" ")
+  }
+
+  fn parseInput(text, ocrResult) {
+    lines = splitLines(text)
+    markerCount = 0
+    i = 0
+    while i < #lines {
+      if stripChoiceMarker(lines[i]).changed { markerCount = markerCount + 1 }
+      i = i + 1
+    }
+    if markerCount == #lines && markerCount >= 1 {
+      choices = []
+      i = 0
+      while i < #lines {
+        choices.push(stripChoiceMarker(lines[i]).text)
+        i = i + 1
+      }
+      return {layout: "choices", dialogue: lines.join("\n"), speaker: "", descriptor: "", choices: choices}
+    }
+
+    normalizedLines = lines
+    speaker = ""
+    speakerIndex = -1
+    if #normalizedLines > 1 {
+      first = lineTrimmed(normalizedLines[0])
+      if #first > 0 && #first <= 10 {
+        term = @exactTerm(normalizeForLookup(first, @settings.sourceLang))
+        if term != null && term.tags != null && term.tags.includes("character") {
+          speaker = first
+          speakerIndex = 0
+        }
+      }
+    }
+    dialogueIndex = speakerIndex == 0 ? 1 : 0
+    descriptor = ""
+    if speakerIndex == 0 && #normalizedLines > dialogueIndex && isDescriptorLine(normalizedLines[dialogueIndex]) {
+      descriptor = normalizedLines[dialogueIndex]
+      dialogueIndex = dialogueIndex + 1
+    }
+    dialogue = ""
+    i = dialogueIndex
+    while i < #normalizedLines {
+      dialogue = dialogue + (i > dialogueIndex ? "\n" : "") + normalizedLines[i]
+      i = i + 1
+    }
+    if dialogue == "" && #normalizedLines > 0 { dialogue = normalizedLines[0] }
+    {layout: "dialogue", dialogue: dialogue, speaker: speaker, descriptor: descriptor, choices: []}
+  }
+
+  fn exactTerm(normalized) {
+    i = 0
+    while i < #VOCABULARY {
+      if normalizeForLookup(VOCABULARY[i].mandarin, @settings.sourceLang) == normalized { return VOCABULARY[i] }
+      i = i + 1
+    }
+    null
+  }
+
+  fn validEnglish(inputText, result) {
+    if result == null { return false }
+    cleanResult = str(result).trim()
+    cleanInput = str(inputText).trim()
+    if cleanResult == "" { return false }
+    if cleanResult == cleanInput || cleanResult == TRANSLATION_UNAVAILABLE { return false }
+    if isChineseText(cleanResult) { return false }
+    if @isRepetitive(cleanResult) {
+      @log("translation_rejected repetitive=" + cleanResult)
+      return false
+    }
+    true
+  }
+
+  fn isRepetitive(text) {
+    words = text.split(" ")
+    i = 0
+    while i + 4 <= #words {
+      first = words[i].replace(",", "").replace(".", "").replace("!", "").replace("?", "")
+      j = 1
+      repeated = true
+      while j <= 3 {
+        next = words[i + j].replace(",", "").replace(".", "").replace("!", "").replace("?", "")
+        if next != first { repeated = false }
+        j = j + 1
+      }
+      if repeated && first != "" { return true }
+      i = i + 1
+    }
+    false
+  }
+
+  fn urlEncode(value) {
+    if value == null || value == "" { return "" }
+    source = str(value)
+    out = ""
+    i = 0
+    while i < #source {
+      ch = source[i]
+      safe = (ch >= "0" && ch <= "9") || (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch == "-" || ch == "_" || ch == "." || ch == "~"
+      if safe { out = out + ch }
+      else {
+        code = ord(ch)
+        bytes = []
+        if code < 0x80 {
+          bytes.push(code)
+        } else if code < 0x800 {
+          bytes.push(0xC0 + int(code / 64))
+          bytes.push(0x80 + (code % 64))
+        } else if code < 0x10000 {
+          bytes.push(0xE0 + int(code / 4096))
+          bytes.push(0x80 + (int(code / 64) % 64))
+          bytes.push(0x80 + (code % 64))
+        } else {
+          bytes.push(0xF0 + int(code / 262144))
+          bytes.push(0x80 + (int(code / 4096) % 64))
+          bytes.push(0x80 + (int(code / 64) % 64))
+          bytes.push(0x80 + (code % 64))
+        }
+        digits = "0123456789ABCDEF"
+        bi = 0
+        while bi < #bytes {
+          n = bytes[bi]
+          hi = digits[int(n / 16)]
+          lo = digits[n % 16]
+          out = out + "%" + hi + lo
+          bi = bi + 1
+        }
+      }
+      i = i + 1
+    }
+    out
+  }
+
+  fn translateGoogle(text, source) {
+    urlBase = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + @urlEncode(source) + "&tl=en&dt=t&q=" + @urlEncode(text)
+    response = http.get(urlBase, {}, 4000)
+    if response == null || response.status != 200 || response.body == null { return null }
+    parsed = json.parse(response.body)
+    if parsed == null || parsed.length() == 0 || parsed[0].length() == 0 { return null }
+    parts = []
+    i = 0
+    while i < parsed[0].length() {
+      segment = parsed[0][i]
+      if segment.length() > 0 && segment[0] != null { parts.push(segment[0]) }
+      i = i + 1
+    }
+    candidate = parts.join("")
+    if @validEnglish(text, candidate) { candidate } else { null }
+  }
+
+  fn translate(text, purpose) {
+    if text == null || str(text).trim() == "" { return "" }
+    key = makeCacheKey(@settings.sourceLang, purpose, text)
+    cached = @cacheGet(key)
+    if cached != null {
+      @recordEvent("cache_hit", {key: key, purpose: purpose})
+      return cached
+    }
+    language = getSourceLanguage(@settings.sourceLang)
+    googleSource = language.translateLocale
+    normalized = normalizeForLookup(text, @settings.sourceLang)
+    result = @translateGoogle(text, googleSource)
+    backend = "google-translate"
+    if result == null && normalized != text {
+      result = @translateGoogle(normalized, "zh-CN")
+      if result != null { googleSource = "zh-CN (normalized lookup copy)" }
+    }
+    if result == null { result = @translateGoogle(text, "zh-CN") }
+    if result == null { result = @translateGoogle(text, "zh") }
+    if result == null { result = @translateGoogle(text, "auto") }
+    if result == null {
+      result = TRANSLATION_UNAVAILABLE
+      @failedAttempts = @failedAttempts + 1
+      @retryAfter = time.now() + TRANSLATION_RETRY_DELAY_MS * @failedAttempts
+      @recordEvent("translation_failed", {purpose: purpose, text: text, backend: backend})
+    } else {
+      @failedAttempts = 0
+      @retryAfter = 0
+      @lastFailedText = null
+      @cachePut(key, result)
+      @recordEvent("translation_succeeded", {purpose: purpose, text: text, backend: backend})
+    }
+    result
+  }
+
+  fn translatePayload(parsed) {
+    english = ""
+    i = 0
+    if parsed.layout == "choices" {
+      while i < #parsed.choices {
+        english = english + (i > 0 ? "\n" : "") + str(i + 1) + ". " + @translate(parsed.choices[i], "choice")
+        i = i + 1
+      }
+    } else {
+      exact = @exactTerm(normalizeForLookup(parsed.dialogue, @settings.sourceLang))
+      if exact != null && exact.english != null && exact.english != "" {
+        english = exact.english
+        @recordEvent("vocabulary_override", {text: parsed.dialogue, english: english})
+      } else {
+        english = @translate(parsed.dialogue, "dialogue")
+      }
+    }
+    english
+  }
+
+  fn displayPayload(parsed, english) {
+    context = @contextFor(parsed.speaker != "" ? parsed.speaker : parsed.dialogue)
+    speaker = parsed.speaker
+    speakerPinyin = ""
+    speakerEnglish = ""
+    if speaker != "" {
+      speakerTerm = @exactTerm(normalizeForLookup(speaker, @settings.sourceLang))
+      if speakerTerm != null {
+        speakerPinyin = speakerTerm.pinyin
+        speakerEnglish = speakerTerm.english
+      } else {
+        speakerPinyin = @pinyin(speaker)
+        speakerEnglish = @translate(speaker, "speaker")
+      }
+    }
+    descriptorEnglish = ""
+    if parsed.descriptor != null && parsed.descriptor != "" { descriptorEnglish = @translate(parsed.descriptor, "descriptor") }
+    displayText = parsed.layout == "choices" ? parsed.choices.join("\n") : parsed.dialogue
+    {chinese: displayText, pinyin: @pinyin(displayText), english: english, speaker: speaker,
+     speakerPinyin: speakerPinyin, speakerEnglish: speakerEnglish,
+     descriptor: parsed.descriptor, descriptorEnglish: descriptorEnglish,
+     layout: parsed.layout, context: context, job: @frame}
+  }
+
+  fn processFrame() {
+    @frame = @frame + 1
+    captured = @capture()
+    if captured == null {
+      @ocrBuffer = []
+      return
+    }
+    processed = @preprocess(captured.shot)
+    ffi.free(captured.shot.pixels)
+    if processed == null { return }
+    ocrResult = @extractText(processed)
+    ffi.free(processed.pixels)
+    if ocrResult == null { return }
+    if ocrResult.text == "" || chineseCharCount(ocrResult.text) == 0 {
+      @ocrBuffer = []
+      @candidateText = null
+      return
+    }
+    stable = @stableResult(ocrResult)
+    if stable == null { return }
+    if stable.confidence < MIN_CONFIDENCE { return }
+
+    parsed = @parseInput(stable.text, stable)
+    requiredDelay = parsed.layout == "choices" ? CHOICE_STABILITY_DELAY_MS : TEXT_STABILITY_DELAY_MS
+    candidateKey = str(parsed.layout) + "|" + parsed.dialogue + "|" + parsed.speaker + "|" + parsed.descriptor + "|" + parsed.choices.join("|")
+    now = time.now()
+    if @candidateText != candidateKey {
+      @candidateText = candidateKey
+      @candidateAt = stable.confidence >= HIGH_CONFIDENCE ? now - requiredDelay - 1 : now
+      @recordEvent("ocr_candidate_started", {text: stable.text, confidence: stable.confidence,
+                                             lines: stable.lines, layout: parsed.layout,
+                                             requiredStabilityMs: requiredDelay})
+      if stable.confidence < HIGH_CONFIDENCE { return }
+    }
+    if now - @candidateAt < requiredDelay { return }
+
+    @candidateText = null
+    @candidateAt = 0
+    if @lastFailedText != null && @lastFailedText == candidateKey && now < @retryAfter { return }
+    @lastText = candidateKey
+    @recordEvent("pipeline_gate_translate", {text: stable.text, confidence: stable.confidence,
+                                             layout: parsed.layout, speaker: parsed.speaker,
+                                             descriptor: parsed.descriptor, choices: parsed.choices})
+    english = @translatePayload(parsed)
+    payload = @displayPayload(parsed, english)
+    if @onUpdate != null { @onUpdate(payload) }
+    @recordEvent("overlay_update", {text: payload.chinese, layout: parsed.layout,
+                                    english: payload.english, speaker: payload.speaker,
+                                    context: payload.context.length})
+    if @lastFailedText != null && @lastFailedText == candidateKey && english == TRANSLATION_UNAVAILABLE {
+      @lastFailedText = candidateKey
+    } else if english == TRANSLATION_UNAVAILABLE {
+      @lastFailedText = candidateKey
+    } else {
+      @lastFailedText = null
+    }
+  }
+}
+
+class TranslatorUI {
+  @settings
+  @target
+  @main
+  @overlay
+  @statusLabel
+  @translationLabel
+  @pinyinLabel
+  @speakerLabel
+  @contextLabel
+  @windowCombo
+  @windowCache = {}
+  @windowOptions = []
+  @overlayChinese = ""
+  @sourceButtons = {}
+  @regionInputs = {}
+  @fontSlider
+  @opacitySlider
+  @dialogueToggle
+  @worker = null
+  @timer = null
+  @overlayConfigured = false
+  @selectedWindowId = null
+
+  fn @() {
+    @settings = {sourceLang: "chi_sim", fontSize: 14, opacity: 0.95,
+                 dialogueOnly: true, allowChoices: false}
+    @target = {mode: "none", windowTitle: null, region: {x: 0, y: 0, width: 0, height: 0},
+               dialogueOnly: true}
+    if !ui.isAvailable() {
+      ui.alert("Teyvat Translator requires a Qt or GTK backend. Set HAVEL_BUILD_DIR / HAVEL_TOOLKIT_DIR or run in a desktop session.")
+      process.exit(1)
+    }
+    @buildUi()
+  }
+
+  fn buildUi() {
+    @main = ui.window("Genshin Translator", {width: 760, height: 680})
+    root = ui.col()
+    @main.add(root)
+
+    titleRow = ui.row()
+    title = ui.label("Teyvat Translator")
+    title.style("font-size", "22")
+    title.style("font-weight", "bold")
+    title.style("color", "#c9a962")
+    titleRow.add(title)
+    aboutButton = ui.btn("About")
+    aboutButton.listen("click", fn() { @showAbout() })
+    titleRow.add(aboutButton)
+    root.add(titleRow)
+    root.add(ui.divider())
+
+    sourceRow = ui.row()
+    sourceRow.add(ui.label("Chinese Script:"))
+    simplifiedButton = ui.btn("Simplified")
+    simplifiedButton.listen("click", fn() { @selectSource("chi_sim") })
+    sourceRow.add(simplifiedButton)
+    traditionalButton = ui.btn("Traditional")
+    traditionalButton.listen("click", fn() { @selectSource("chi_tra") })
+    sourceRow.add(traditionalButton)
+    @sourceButtons["chi_sim"] = simplifiedButton
+    @sourceButtons["chi_tra"] = traditionalButton
+    @highlightSource()
+    root.add(sourceRow)
+
+    methodLabel = ui.label("Step 1: Choose capture method")
+    methodLabel.style("font-weight", "bold")
+    root.add(methodLabel)
+    root.add(ui.label("Option A: select Genshin from the window list. Option B: enter screen region coordinates below."))
+
+    windowRow = ui.row()
+    @windowCombo = ui.dropdown(["(screen region - set coordinates)"])
+    @windowCombo.listen("change", fn(index) { @selectWindowIndex(int(index)) })
+    windowRow.add(@windowCombo)
+    findButton = ui.btn("Find Genshin")
+    findButton.listen("click", fn() { @findGenshin() })
+    windowRow.add(findButton)
+    refreshButton = ui.btn("Refresh")
+    refreshButton.listen("click", fn() { refreshWindows() })
+    windowRow.add(refreshButton)
+    root.add(windowRow)
+
+    @dialogueToggle = ui.checkbox("Dialogue only (recommended)", true)
+    @dialogueToggle.listen("change", fn(checked) {
+      @settings.dialogueOnly = checked != 0
+      @target.dialogueOnly = checked != 0
+      @settings.allowChoices = checked != 0 && @target.mode == "window"
+    })
+    root.add(@dialogueToggle)
+    root.add(ui.label("Dialogue only captures the bottom 22% of the game window (speaker + text)."))
+
+    regionLabel = ui.label("Step 2: Or capture an exact screen region")
+    regionLabel.style("font-weight", "bold")
+    root.add(regionLabel)
+    regionRow1 = ui.row()
+    @regionInputs["x"] = ui.input("x")
+    @regionInputs["y"] = ui.input("y")
+    @regionInputs["width"] = ui.input("width")
+    @regionInputs["height"] = ui.input("height")
+    regionRow1.add(ui.label("x"))
+    regionRow1.add(@regionInputs["x"])
+    regionRow1.add(ui.label("y"))
+    regionRow1.add(@regionInputs["y"])
+    regionRow1.add(ui.label("w"))
+    regionRow1.add(@regionInputs["width"])
+    regionRow1.add(ui.label("h"))
+    regionRow1.add(@regionInputs["height"])
+    root.add(regionRow1)
+    regionRow2 = ui.row()
+    useActiveRegion = ui.btn("Use Active Window")
+    useActiveRegion.listen("click", fn() { @useActiveWindow() })
+    regionRow2.add(useActiveRegion)
+    useMonitor = ui.btn("Use Primary Monitor")
+    useMonitor.listen("click", fn() { @useMonitorRegion() })
+    regionRow2.add(useMonitor)
+    root.add(regionRow2)
+
+    actionRow = ui.row()
+    selectButton = ui.btn("Step 3: Start Translation")
+    selectButton.style("font-size", "15")
+    selectButton.listen("click", fn() { @startTranslation() })
+    actionRow.add(selectButton)
+    stopButton = ui.btn("Stop")
+    stopButton.listen("click", fn() { @stopTranslation() })
+    actionRow.add(stopButton)
+    root.add(actionRow)
+
+    @statusLabel = ui.label("Click Refresh, then select Genshin Impact")
+    root.add(@statusLabel)
+
+    root.add(ui.divider())
+    settingsLabel = ui.label("Display settings")
+    settingsLabel.style("font-weight", "bold")
+    root.add(settingsLabel)
+    fontRow = ui.row()
+    fontRow.add(ui.label("Translation font size (10-35)"))
+    @fontSlider = ui.slider(10, 35, 14)
+    @fontSlider.listen("change", fn(value) { @settings.fontSize = value })
+    fontRow.add(@fontSlider)
+    root.add(fontRow)
+    opacityRow = ui.row()
+    opacityRow.add(ui.label("Overlay opacity (20-100)"))
+    @opacitySlider = ui.slider(20, 100, 95)
+    @opacitySlider.listen("change", fn(value) { @applyOverlayOpacity(value / 100.0) })
+    opacityRow.add(@opacitySlider)
+    root.add(opacityRow)
+
+    guide = ui.label("Quick Start: launch Genshin Impact, click Refresh, select the game, keep Dialogue Only checked, then Start Translation. Drag the overlay; Close Translation hides it.")
+    guide.style("color", "#8080a0")
+    root.add(guide)
+  }
+
+  fn highlightSource() {
+    for code in @sourceButtons.keys() {
+      button = @sourceButtons[code]
+      if button == null { continue }
+      name = code == @settings.sourceLang ? "Selected" : "Set"
+      button.setTitle(name)
+    }
+  }
+
+  fn selectSource(code) {
+    @settings.sourceLang = code
+    @closeOcrForLanguage()
+    @highlightSource()
+    @status("Source language: " + code)
+  }
+
+  fn closeOcrForLanguage() {
+    if @worker != null {
+      @worker.closeOcr()
+      @worker.recordEvent("source_language_changed", {source: @settings.sourceLang})
+    }
+  }
+
+  fn status(message) {
+    if @statusLabel != null { @statusLabel.value(message) }
+  }
+
+  fn workerStatus(message) { @status(message) }
+
+  fn refreshWindows() {
+    @windowCache = {}
+    options = ["(screen region - set coordinates)"]
+    wins = window.list()
+    titles = []
+    i = 0
+    while i < #wins {
+      title = wins[i].title
+      size = wins[i].size()
+      if title != "" && title != null {
+        label = title
+        if #label > 60 { label = label[0:60] + "..." }
+        geometry = size != null ? " (" + str(size.width) + "x" + str(size.height) + ")" : ""
+        options.push(label + geometry)
+        @windowCache[label] = wins[i]
+        titles.push(title)
+      }
+      i = i + 1
+    }
+    @windowOptions = options
+    @windowCombo.setTitle(str(#titles))
+    @status("Found " + str(#titles) + " windows")
+  }
+
+  fn selectWindowIndex(index) {
+    if index <= 0 {
+      @target.mode = "region"
+      @settings.allowChoices = false
+      return
+    }
+    keys = @windowCache.keys()
+    if index - 1 < 0 || index - 1 >= #keys { return }
+    @target.mode = "window"
+    @target.windowTitle = keys[index - 1]
+    @settings.allowChoices = @settings.dialogueOnly
+    @status("Selected window: " + @target.windowTitle)
+  }
+
+  fn findGenshin() {
+    genshin = null
+    wins = window.list()
+    exact = ["genshin impact", "原神", "genshinimpact"]
+    i = 0
+    while i < #wins {
+      if wins[i].title != null && wins[i].title.toLowerCase() == "genshin impact" { genshin = wins[i]; break }
+      i = i + 1
+    }
+    if genshin == null {
+      i = 0
+      while i < #wins {
+        if genshin == null && wins[i].title != null {
+          lower = wins[i].title.toLowerCase()
+          j = 0
+          while j < #exact {
+            if lower.find(exact[j]) >= 0 && wins[i].class != "Chrome_WidgetWin_1" { genshin = wins[i]; break }
+            j = j + 1
+          }
+        }
+        i = i + 1
+      }
+    }
+    if genshin == null {
+      ui.alert("Genshin Impact was not found. Start the game in windowed or borderless mode and click Refresh.")
+      @status("Genshin Impact not found")
+      return
+    }
+    @target.mode = "window"
+    @target.windowTitle = genshin.title
+    @selectedWindowId = genshin.id
+    @settings.allowChoices = @settings.dialogueOnly
+    @status("Found: " + genshin.title)
+  }
+
+  fn activeRegion() {
+    active = window.active()
+    if active == null { return null }
+    pos = active.pos(false)
+    size = active.size()
+    if pos == null || size == null { return null }
+    {x: int(pos.x), y: int(pos.y), width: int(size.width), height: int(size.height)}
+  }
+
+  fn useActiveWindow() {
+    region = @activeRegion()
+    if region == null {
+      ui.alert("Could not determine the active window.")
+      return
+    }
+    @target.mode = "region"
+    @settings.allowChoices = false
+    @target.region = region
+    @regionInputs["x"].value(str(region.x))
+    @regionInputs["y"].value(str(region.y))
+    @regionInputs["width"].value(str(region.width))
+    @regionInputs["height"].value(str(region.height))
+    @status("Active window: " + str(region.width) + "x" + str(region.height))
+  }
+
+  fn useMonitorRegion() {
+    monitor = screenshot.monitorGeometry(0)
+    if monitor == null {
+      ui.alert("Could not read monitor geometry.")
+      return
+    }
+    @target.mode = "region"
+    @settings.allowChoices = false
+    @target.region = {x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height}
+    @regionInputs["x"].value(str(monitor.x))
+    @regionInputs["y"].value(str(monitor.y))
+    @regionInputs["width"].value(str(monitor.width))
+    @regionInputs["height"].value(str(monitor.height))
+    @status("Primary monitor selected")
+  }
+
+  fn validateTarget() {
+    if @target.mode == "window" {
+      if @target.windowTitle != null && @target.windowTitle != "" { return true }
+      ui.alert("Select a window or enter a screen region.")
+      return false
+    }
+    x = @regionInputs["x"].value()
+    y = @regionInputs["y"].value()
+    w = @regionInputs["width"].value()
+    h = @regionInputs["height"].value()
+    if x == "" || y == "" || w == "" || h == "" || int(w) <= 0 || int(h) <= 0 {
+      ui.alert("Enter a valid screen region (width and height must be greater than zero).")
+      return false
+    }
+    @target.region = {x: int(x), y: int(y), width: int(w), height: int(h)}
+    true
+  }
+
+  fn buildOverlay() {
+    if @overlay != null { @overlay.close() }
+    overlayRoot = ui.col()
+    @speakerLabel = ui.label("")
+    @speakerLabel.style("font-size", "18")
+    @speakerLabel.style("color", "#c9a962")
+    overlayRoot.add(@speakerLabel)
+    @pinyinLabel = ui.label("")
+    @pinyinLabel.style("font-size", "13")
+    @pinyinLabel.style("color", "#7eb8c9")
+    overlayRoot.add(@pinyinLabel)
+    dialogueLabel = ui.label("Chinese text")
+    dialogueLabel.style("font-size", "20")
+    dialogueLabel.style("color", "#c9a962")
+    overlayRoot.add(dialogueLabel)
+    @translationLabel = ui.label("Waiting for translation...")
+    @translationLabel.style("font-size", str(@settings.fontSize))
+    @translationLabel.style("color", "#e0e0e0")
+    overlayRoot.add(@translationLabel)
+    @contextLabel = ui.label("")
+    @contextLabel.style("font-size", "12")
+    @contextLabel.style("color", "#8080a0")
+    overlayRoot.add(@contextLabel)
+    buttonRow = ui.row()
+    copyChinese = ui.btn("Copy Chinese")
+    copyChinese.listen("click", fn() { clipboard.set(@overlayChinese) })
+    buttonRow.add(copyChinese)
+    copyEnglish = ui.btn("Copy English")
+    copyEnglish.listen("click", fn() { clipboard.set(@translationLabel.value()) })
+    buttonRow.add(copyEnglish)
+    closeButton = ui.btn("Close Translation")
+    closeButton.listen("click", fn() { @stopTranslation() })
+    buttonRow.add(closeButton)
+    overlayRoot.add(buttonRow)
+
+    @overlay = ui.window(OVERLAY_TITLE, {width: 720, height: 320})
+    @overlay.add(overlayRoot)
+    @overlay.show()
+    @overlayConfigured = false
+    @configureOverlayWindow()
+  }
+
+  fn configureOverlayWindow() {
+    snapshot = window.findByTitle(OVERLAY_TITLE)
+    if snapshot == null { return }
+    if !@overlayConfigured {
+      snapshot.setDecorated(false)
+      snapshot.alwaysOnTop(true)
+      @overlayConfigured = true
+    }
+    snapshot.setOpacity(@settings.opacity)
+    monitor = screenshot.monitorGeometry(0)
+    monitors = [monitor]
+    if monitors.length() > 0 {
+      x = monitors[0].x + monitors[0].width - 740
+      y = monitors[0].y + 20
+      snapshot.move(x, y)
+    }
+  }
+
+  fn applyOverlayOpacity(value) {
+    @settings.opacity = value
+    snapshot = window.findByTitle(OVERLAY_TITLE)
+    if snapshot != null { snapshot.setOpacity(value) }
+  }
+
+  fn updateOverlay(payload) {
+    @overlayChinese = payload.chinese
+    if @speakerLabel != null {
+      text = payload.speaker
+      if payload.speakerEnglish != null && payload.speakerEnglish != "" { text = text + " — " + payload.speakerEnglish }
+      @speakerLabel.value(text)
+    }
+    if @pinyinLabel != null {
+      pieces = []
+      if payload.speakerPinyin != null && payload.speakerPinyin != "" { pieces.push(payload.speakerPinyin) }
+      pieces.push(payload.pinyin)
+      @pinyinLabel.value(pieces.join("  "))
+    }
+    if @translationLabel != null { @translationLabel.value(payload.english) }
+    if @contextLabel != null {
+      context = payload.context
+      if context == null || #context == 0 { @contextLabel.value("") }
+      else {
+        labels = []
+        i = 0
+        while i < #context {
+          term = context[i]
+          extra = term.game_definition != null && term.game_definition != "" ? " — " + term.game_definition : ""
+          labels.push(term.mandarin + " (" + term.pinyin + ") = " + term.english + extra)
+          i = i + 1
+        }
+        @contextLabel.value(labels.join(" | "))
+      }
+    }
+    @configureOverlayWindow()
+  }
+
+  fn startTranslation() {
+    if !@validateTarget() { return }
+    @settings.opacity = @opacitySlider.value() / 100.0
+    @buildOverlay()
+    @worker = TeyvatTranslator.new(@settings, @target, fn(payload) { @updateOverlay(payload) },
+                                   fn(message) { @workerStatus(message) })
+    @worker.setStatus("Translation active")
+    @status("Translation active")
+    @timer = interval 100 { @worker.processFrame() }
+  }
+
+  fn stopTranslation() {
+    if @timer != null { interval.stop(@timer); @timer = null }
+    if @worker != null {
+      @worker.recordEvent("worker_stopped", {frames: @worker.frameCount()})
+      @worker.closeOcr()
+      @worker = null
+    }
+    if @overlay != null {
+      @overlay.close()
+      @overlay = null
+    }
+    @status("Translation stopped")
+  }
+
+  fn showAbout() {
+    ui.alert("Teyvat Translator " + VERSION + "\n\nHavel port of kaseyho/TeyvatTranslator using ui, ocr, image, screenshot, window, http and fs modules.\n\nSource vocabulary: " + str(#VOCABULARY) + " Genshin terms.\n\nDiagnostics: use the status text; after a run, inspect the session directory (translation.log and pipeline-events.jsonl).")
+  }
+
+  fn run() {
+    @main.show()
+    refreshWindows()
+    ui.run()
+    @stopTranslation()
+  }
+}
+
+// Entry point. Run directly:
+//   havel run modules/app/teyvat_translator.hv
+// Importing this module does not open a window; only running it as a script does.
+fn runTeyvatTranslator() {
+  TranslatorUI.new().run()
+}

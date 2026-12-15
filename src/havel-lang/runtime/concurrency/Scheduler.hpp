@@ -115,7 +115,43 @@ struct WaitHandle {
 
     // State machine transitions
     bool is_waiting() const { return type != AwaitableType::NONE; }
-    
+
+    // True when this goroutine's resume arrives as an EVENT (not a
+    // deadline): a completion/channel/thread/timer/coroutine notification
+    // pushed from another thread. The single source of truth for
+    // "does skipping a scheduler tick risk eating this waiter's
+    // delivery?" — every wait-state check (hasPendingWork,
+    // suspendedAwaitingResume) must derive from this predicate instead
+    // of hand-maintaining the enum list. An incomplete hand-written list
+    // was the root cause of the pump-starvation bug (dbe9f3a99: SLEEP
+    // counted, EXTERNAL not) and the queued-fire bug (c5ccbf0f:
+    // timer_id ignored).
+    //
+    // True when this wait's resume arrives as an EVENT (not a deadline):
+    // a completion/channel/thread/timer/coroutine notification pushed
+    // from another thread or from a completing goroutine.
+    //
+    // This is the single source of truth for "does resuming this waiter
+    // need a resume value delivered?". Every such check must derive from
+    // this predicate instead of hand-maintaining an enum list: a
+    // hand-written list that missed THREAD_JOIN silently dropped the
+    // joined goroutine's result, and two such lists in the same VM
+    // disagreed about which types they covered.
+    bool awaiting_event() const {
+        switch (type) {
+        case AwaitableType::EXTERNAL:
+        case AwaitableType::CHANNEL_RECV:
+        case AwaitableType::CHANNEL_SEND:
+        case AwaitableType::THREAD_JOIN:
+        case AwaitableType::TIMER_WAIT:
+        case AwaitableType::COROUTINE:
+            return true;
+        case AwaitableType::SLEEP:
+        case AwaitableType::NONE:
+            return false;
+        }
+        return false; // unreachable; default-safe for new enum values
+    }
     void set_sleep(uint32_t timer_id, std::chrono::steady_clock::time_point dl) {
         type = AwaitableType::SLEEP;
         target_id = timer_id;
@@ -206,6 +242,16 @@ struct WaitHandle {
     // CAUTION: Multi-field struct accessed concurrently. Use wait_handle_mutex_ for protection.
     WaitHandle wait_handle;
     std::mutex wait_handle_mutex_;  // Protects wait_handle from concurrent access
+
+    // Result of this goroutine's callable, published when it completes.
+    // A goroutine parked on THREAD_JOIN reads it to deliver the joined
+    // goroutine's return value. Without it the join resumed with the NULL
+    // placeholder the THREAD_JOIN opcode pushed and the result was lost.
+    // Guarded by completion_mutex_; Value is a NaN-boxed POD, so the copy
+    // itself cannot throw.
+    Value completion_result = Value::makeNull();
+    bool has_completion_result = false;
+    std::mutex completion_mutex_;
 
     // Timing information
     std::chrono::steady_clock::time_point created_time;
@@ -431,6 +477,28 @@ uint32_t hotkey_callback_id = 0; // CallbackId for looking up DirectCallThunk
     Goroutine* findGoroutineByWaitTarget(AwaitableType type, uint32_t target_id);
 
     /**
+     * Publish a completed goroutine's result and wake every goroutine
+     * parked on a THREAD_JOIN of it.
+     *
+     * The join waiter carries the joined goroutine's id in its
+     * wait_handle.target_id, so the waiter is found the same way a channel
+     * or timer waiter is. The result is copied into the waiter's
+     * resume_value BEFORE it is unparked, so the resume path can deliver it
+     * like any other awaitable result.
+     *
+     * @param completed The goroutine that just finished
+     * @param result Its return value (null when it returned nothing)
+     */
+    void publishCompletion(Goroutine* completed, Value result);
+
+    /**
+     * Read a completed goroutine's result.
+     *
+     * @return true when the goroutine published a result; `out` receives it
+     */
+    bool readCompletion(Goroutine* g, Value& out) const;
+
+    /**
      * Find the goroutine that owns a specific fiber.
      * Used by event handlers that only have a Fiber* reference.
      *
@@ -613,6 +681,17 @@ void setCurrent(Goroutine* g) { current_.store(g, std::memory_order_release); }
     // which park forever by design and must not keep a finished
     // script's scheduler loop spinning.
     size_t suspendedAwaitingResume() const;
+    // True only when a genuine lost-wakeup shape exists among suspended
+    // goroutines: a non-persistent sleeper whose deadline is already past
+    // (wakeSleepingGoroutines should have fired), or a non-persistent
+    // Suspended goroutine with NO wait target at all (type NONE + reason
+    // None - the lost-FFI-resume shape: parked with nothing that will
+    // ever wake it). Persistent hotkey goroutines parked in HotkeyWait
+    // are by design and never count. This is the predicate the
+    // STALL diagnostics gate on, so a fully-idle hotkey daemon (every
+    // goroutine Suspended+HotkeyWait) stays quiet instead of logging a
+    // false stall every second.
+    bool hasStallIndicator() const;
 
     // Find a persistent goroutine by its hotkey alias
     // Returns nullptr if not found

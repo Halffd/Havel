@@ -62,6 +62,28 @@ struct PixelMatch {
         : matched(m), color(c), x(x), y(y) {}
 };
 
+// Image search options - the AHK ImageSearch shape. Mirrors the host-side
+// ImageSearchOptions; the core has its own Color type.
+struct ImageSearchOptions {
+    int tolerance = 0;
+    Color transparency;
+    bool hasTransparency = false;
+
+    ImageSearchOptions() = default;
+    ImageSearchOptions(int tol, const Color& trans, bool hasTrans)
+        : tolerance(tol), transparency(trans), hasTransparency(hasTrans) {}
+
+    // The OpenCV confidence threshold this tolerance maps to. AHK's "*N"
+    // tolerance is 0..100 with 100 the loosest.
+    float confidenceThreshold() const {
+        if (tolerance <= 0)
+            return 1.0f;
+        if (tolerance >= 100)
+            return 0.0f;
+        return 1.0f - static_cast<float>(tolerance) / 100.0f;
+    }
+};
+
 class HAVEL_EXPORT PixelAutomation {
 public:
     PixelAutomation();
@@ -76,6 +98,13 @@ public:
     ImageMatch findImage(const std::string& imagePath,
                          const ScreenRegion& region = ScreenRegion(),
                          float threshold = 0.9f);
+    // The AHK-shaped search: region + tolerance + transparency. Throws when
+    // the template cannot be loaded or decoded (a malformed template is a
+    // fatal configuration error), and reports found=false when the template
+    // is valid but simply not on screen.
+    ImageMatch imageSearch(const std::string& imagePath,
+                           const ScreenRegion& region,
+                           const ImageSearchOptions& options);
     ImageMatch waitImage(const std::string& imagePath,
                          const ScreenRegion& region = ScreenRegion(),
                          int timeout = 5000,

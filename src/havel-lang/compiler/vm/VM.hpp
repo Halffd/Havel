@@ -354,6 +354,12 @@ public:
   std::unordered_set<std::string> modules_loading_;   // Circular dependency detection
   std::unordered_set<std::string> immutable_globals_; // val-declared globals
   std::unordered_set<uint32_t> immutable_locals_;     // val-declared local indices (per-frame)
+  // Global names whose value is a module namespace. A module namespace has
+  // a closed member set: every function and constant it publishes is a
+  // field of the namespace object, so an unknown member name on it is an
+  // authoring error rather than a missing key. Kept VM-side (not as a
+  // field on the object) so the marker never shows up in object.keys().
+  std::unordered_set<std::string> module_namespace_names_;
   utils::RobinHoodHashMap<std::string, BytecodeHostFunction> host_functions;
   // Registration metadata keyed by the same name as host_functions. The
   // std::function cannot carry arity or an owner, so they are recorded here at
@@ -363,6 +369,10 @@ public:
   // The runtime dispatch sites set it around each module/plugin/bridge
   // registration, which is the only place the owner is actually known.
   std::string host_module_scope_ = "vm";
+  // Nesting depth of active HostModuleScope instances. Non-zero exactly
+  // while a module/plugin is registering, which is when its namespace
+  // object is published via setGlobal.
+  int host_module_scope_depth_ = 0;
   std::vector<std::string> host_function_names_; // Index -> name mapping
   std::unordered_set<uint32_t>
       host_function_wants_self_; // Host function indices whose first param is "self"
@@ -832,8 +842,7 @@ public:
       executed_instructions_ += tail;
       if (executed_instructions_ > max_instructions_) {
         throw std::runtime_error("VM instruction limit exceeded (" +
-                                 std::to_string(max_instructions_) +
-                                 ") - possible infinite loop");
+                                 std::to_string(max_instructions_) + ") - possible infinite loop");
       }
     }
   }
@@ -1009,6 +1018,27 @@ public:
 
   // Source location helper for error messages
   std::string currentSourceLocation() const;
+  // Re-raise a host-side exception with its call site and executing context
+  // attached. See the implementation for why re-throwing e.what() verbatim
+  // made whole classes of failures undiagnosable.
+  [[noreturn]] void rethrowHostError(const std::exception &e) const;
+  // Name of the module the current chunk came from ("" for the main
+  // script). A host-side error raised inside a module load needs to name
+  // the module: the ambient-only-lookup class of defect (see
+  // docs/known-issues/setfield-expected-object-early-startup.md) only ever
+  // fires from a module scope, so "in module X" is what makes a
+  // reproduction identifiable rather than a guess.
+  std::string currentModuleName() const {
+    if (!current_chunk) {
+      return {};
+    }
+    for (const auto &[name, mc] : module_chunks_) {
+      if (mc.get() == current_chunk) {
+        return name;
+      }
+    }
+    return {};
+  }
 
   // Rust-style error formatting with source line and arrow
   int64_t toInt(const Value &value) const;
@@ -1485,7 +1515,12 @@ public:
   // The Value already carries its chunk context (closure.chunk_ref) so the VM
   // can resolve everything internally. Caller does not need to know what kind
   // of callable it is.
-  GoroutineCallResult startGoroutineCall(const Value &callable, const std::vector<Value> &args);
+  //
+  // `out_result` receives the callable's return value when the whole call
+  // completed in one go (the JIT path). It stays untouched otherwise, because
+  // the interpreter path returns its value through the VM stack instead.
+  GoroutineCallResult startGoroutineCall(const Value &callable, const std::vector<Value> &args,
+                                         Value *out_result = nullptr);
 
   // Legacy entry with explicit (function_id, closure_id, fallback_chunk).
   // Bridges to startGoroutineCall(Value) by wrapping function_id into a
@@ -1611,6 +1646,7 @@ public:
 
   void registerHostFunction(const std::string &name, BytecodeHostFunction function) override;
   void registerHostFunction(const std::string &name, size_t arity, BytecodeHostFunction function);
+  void unregisterHostFunction(const std::string &name);
   bool hasHostFunction(const std::string &name) const override;
 
   // Spawn a new goroutine (fiber) to execute a closure or function concurrently
@@ -1934,6 +1970,41 @@ public:
     }
   }
 
+  // Drain the queued tier-2 compiles, bounded by PROGRESS rather than by
+  // queue emptiness alone. No-op unless the shutdown-flush flag is set
+  // (HAVEL_TIER2_FLUSH=1 / cfg.tier2_flush_on_shutdown).
+  //
+  // An embedder MUST call this from its shutdown path while the JIT is still
+  // attached. ~VM() alone cannot do the job: Launcher/engine shutdown calls
+  // setJITCompiler(nullptr) before vm_.reset(), so by the time ~VM runs,
+  // backend_ is null, drainPendingTier2Compiles returns at its !backend_
+  // guard, and the queue that a whole run spent filling is dropped
+  // uncompiled. HavelEngine::shutdown() calls this.
+  //
+  // Progress matters for the same reason: drainPendingTier2Compiles returns
+  // WITHOUT draining when no further compile is allowed (HAVEL_TIER2_MAX
+  // reached, no backend). Looping on a queue nothing can ever serve spun at
+  // 100% CPU until the watchdog killed the process (measured: user == real,
+  // sys ~0.07s over 40s, with HAVEL_TIER2_MAX=0 so no compile was even
+  // attempted). One pass that compiled nothing means stop.
+  void flushTier2Queue() {
+    if (!tier2_flush_on_shutdown_) {
+      return;
+    }
+    while (!tier2QueueEmpty()) {
+      const uint64_t compiled_before = tier2_compile_count_.load();
+      size_t remaining = 0;
+      {
+        std::lock_guard<std::mutex> lk(tier2_queue_mutex_);
+        remaining = tier2_queue_.size();
+      }
+      uint32_t batch = remaining > 32 ? 32 : static_cast<uint32_t>(remaining);
+      drainPendingTier2Compiles(batch);
+      if (tier2_compile_count_.load() == compiled_before)
+        break; // no progress possible - the queue can never drain further
+    }
+  }
+
   bool tier2QueueEmpty() {
     std::lock_guard<std::mutex> lk(tier2_queue_mutex_);
     return tier2_queue_.empty();
@@ -2042,16 +2113,14 @@ public:
   // to the slow path for complex opcodes), so separate counters would let
   // the total work reach twice the configured budget.
   void checkFastPathInstructionLimit(uint64_t dispatch_counter_now) {
-    const uint64_t delta =
-        dispatch_counter_now >= fast_path_limit_counter_
-            ? dispatch_counter_now - fast_path_limit_counter_
-            : dispatch_counter_now; // counter was reset since the last check
+    const uint64_t delta = dispatch_counter_now >= fast_path_limit_counter_
+                               ? dispatch_counter_now - fast_path_limit_counter_
+                               : dispatch_counter_now; // counter was reset since the last check
     fast_path_limit_counter_ = dispatch_counter_now;
     executed_instructions_ += delta;
     if (executed_instructions_ > max_instructions_) {
       throw std::runtime_error("VM instruction limit exceeded (" +
-                               std::to_string(max_instructions_) +
-                               ") - possible infinite loop");
+                               std::to_string(max_instructions_) + ") - possible infinite loop");
     }
   }
 
@@ -2157,7 +2226,38 @@ public:
     auto key = name;
     globals[std::move(name)] = std::move(value);
     emitVariableChanged(key);
+    // A module publishes its namespace with setGlobal(name, obj) while a
+    // HostModuleScope is active. Mark the object so an unknown member on
+    // it raises instead of resolving to null. The depth counter keeps the
+    // VM's own globals (published outside any module scope) out of the
+    // namespace set.
+    if (host_module_scope_depth_ > 0 && globals[key].isObjectId())
+      module_namespace_names_.insert(key);
   }
+
+  // Marks an object as a module namespace. The marker lives on the VM, not
+  // on the object, so it never shows up in object.keys().
+  //
+  // A module namespace has a closed member set: every function and
+  // constant it publishes is a field of the namespace object. A name that
+  // is not among them is a typo or a removed API, so an unknown member
+  // access raises instead of silently resolving to null.
+  void markModuleNamespace(const Value &value);
+
+  // Publishes a module namespace under a global name and marks it.
+  // Bridges and stdlib modules use this instead of a bare setGlobal, so
+  // the namespace is recognised without maintaining a list of names.
+  void setModuleNamespace(std::string name, Value value) {
+    setGlobal(name, value);
+    if (globals[name].isObjectId())
+      module_namespace_names_.insert(name);
+  }
+
+  // True when the value is an object published as a module namespace.
+  bool isModuleNamespace(const Value &value) const;
+  // Name of the module namespace this value is published under, or "" when
+  // the value is not a namespace. Same lookup chain as isModuleNamespace.
+  std::string moduleNamespaceName(const Value &value) const;
 
   // Module-globals persistence for the Runtime ABI global_set bridge
   // (CoreRuntimeExports): the interpreter's STORE_GLOBAL, when running in
@@ -2287,7 +2387,7 @@ public:
   // alone no longer contains the namespace objects. The ambient "this"
   // self-binding never classifies (class-instance methods store the
   // receiver there — see havel_vm_call_method).
-  bool isNamespaceObjectGlobal(uint32_t obj_id) const {
+bool isNamespaceObjectGlobal(uint32_t obj_id) const {
     for (const auto &g : globals) {
       if (g.first == "this")
         continue;
@@ -2521,8 +2621,12 @@ public:
   public:
     HostModuleScope(VM &vm, std::string scope) : vm_(vm), previous_(vm.hostModuleScope()) {
       vm_.setHostModuleScope(std::move(scope));
+      ++vm_.host_module_scope_depth_;
     }
-    ~HostModuleScope() { vm_.setHostModuleScope(previous_); }
+    ~HostModuleScope() {
+      vm_.setHostModuleScope(previous_);
+      --vm_.host_module_scope_depth_;
+    }
     HostModuleScope(const HostModuleScope &) = delete;
     HostModuleScope &operator=(const HostModuleScope &) = delete;
 
@@ -2651,6 +2755,43 @@ public:
     stack.back() = Value::makeNull();
     return false;
   }
+
+  // Shared post-CALL epilogue for BOTH dispatch paths (inline fast
+  // op_CALL and slow op_default). The order here is load-bearing and
+  // existed as two hand-copied sequences that drifted once (79ef216c:
+  // the fast path checked the tick budget BEFORE parking, orphaning a
+  // Pending marker as a live stack value). One helper makes drift
+  // structurally impossible.
+  //
+  // Returns the action the caller must take:
+  //   CallEpilogue::Parked          — the goroutine parked on a Pending
+  //                                   token; suspend (fast path: return,
+  //                                   slow path: return).
+  //   CallEpilogue::BudgetExhausted — the tick budget ran out with no
+  //                                   Pending on the stack; fast path:
+  //                                   return, slow path: goto
+  //                                   slow_dispatch_fallback.
+  //   CallEpilogue::Continue        — ordinary result; keep dispatching.
+  // Exit-requested is NOT handled here: the fast path returns and the
+  // slow path goes to slow_dispatch_fallback, and both also re-check it
+  // at their own sites (mirrors the pre-helper behavior exactly).
+  enum class CallEpilogue { Parked, BudgetExhausted, Continue };
+  CallEpilogue finishCallEpilogue() {
+    // Pending first — park BEFORE any budget decision, or a budget
+    // exhaustion in this window orphans the marker (79ef216c).
+    if (!stack.empty() && stack.back().isPending()) {
+      if (parkIfPendingCallResult())
+        return CallEpilogue::Parked;
+      // parkIfPendingCallResult() returned false with a Pending still on
+      // the stack: it either neutralized it to null (broken invariant,
+      // already logged) or there is no goroutine context — in both cases
+      // the marker is gone from the stack top, so fall through to the
+      // budget check with an ordinary value.
+    }
+    if (tickBudgetExhausted())
+      return CallEpilogue::BudgetExhausted;
+    return CallEpilogue::Continue;
+  }
   void pinModuleCacheExports(const std::string &key, const Value &exports);
   std::optional<Value> externalRootValue(uint64_t root_id) const;
   size_t externalRootCount() const { return heap_.externalRootCount(); }
@@ -2716,6 +2857,33 @@ public:
   // Get all globals (for module export collection)
   const std::unordered_map<std::string, Value> &getAllGlobals() const { return globals; }
 
+  // Every global name a script-level READ can currently reach.
+  //
+  // getAllGlobals() returns only the AMBIENT map. During a module call the
+  // ambient is the module's sandbox, and the calling script's own globals
+  // live on globals_stack_ (pushed by installModuleGlobals). The runtime
+  // resolves names through the full chain - ambient, host-function globals,
+  // the module base layer, then the pushed frames innermost-first - so the
+  // compiler's name resolution must see the same set, or code compiled at
+  // runtime (eval) reports the caller's own functions as unresolved
+  // identifiers while the runtime would have resolved them.
+  //
+  // This walks the same chain findGlobalValueByName does.
+  void collectVisibleGlobalNames(std::unordered_set<std::string> &out) const {
+    for (const auto &entry : globals)
+      out.insert(entry.first);
+    for (const auto &entry : host_function_globals_)
+      out.insert(entry.first);
+    if (baseModuleGlobals_) {
+      for (const auto &entry : *baseModuleGlobals_)
+        out.insert(entry.first);
+    }
+    for (const auto &frame : globals_stack_) {
+      for (const auto &entry : frame.first)
+        out.insert(entry.first);
+    }
+  }
+
   // Get _G as object (for module exports)
   Value getGlobalObject() { return globals["_G"]; }
 
@@ -2767,6 +2935,12 @@ public:
   // host fn). `use window` must NOT short-circuit on such a namespace when
   // a same-named .hv module source exists — the module would never load.
   bool isCallableNamespaceObject(Value value) const;
+  // True when `value` is a native namespace object that a same-named .hv
+  // module must be merged INTO: at least one host function, and every other
+  // entry is a scalar constant (the `process` namespace carries the SIG*
+  // numbers next to its host functions - a namespace is not only host
+  // functions). `use { capture } from "process"` must reach
+  // modules/std/process.hv, not stop at the native namespace object.
   bool isHostFnNamespaceObject(Value value) const;
   void activateLazyModule(const std::string &name);
   bool isLazyModuleLoaded(const std::string &name) const;

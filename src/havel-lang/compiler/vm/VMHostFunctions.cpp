@@ -73,20 +73,30 @@ void VM::suspendOrSleepMs(int64_t duration_ms) {
 void VM::registerDefaultHostFunctions() {
   // Register print as both host function AND global (for closure access)
   // Register string module host functions (toCodePointArray, etc.)
+  //
+  // Each registration runs inside a HostModuleScope so the module's
+  // namespace object (string, fs, state, Hotkey) is recognised as a closed
+  // member set: an unknown member on it raises instead of resolving to
+  // null. Outside a scope the VM cannot tell a module namespace from an
+  // ordinary object.
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "string");
     havel::stdlib::registerStringModule(api);
   }
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "fs");
     havel::stdlib::registerFsModule(api);
   }
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "state");
     havel::stdlib::registerStateModule(api);
   }
   {
     VMApi api(*this);
+    HostModuleScope scope(*this, "hotkey");
     havel::stdlib::registerHotkeyModule(api);
   }
   // NOTE: math is NOT registered here. registerDefaultHostFunctions runs
@@ -233,6 +243,29 @@ void VM::registerDefaultHostFunctions() {
       return Value::makeBool(io->SetEvdevGrab(grab));
     });
     api.registerFunction("io._setBlockInput", [getIO](const std::vector<Value> &args) {
+      auto *io = getIO();
+      if (!io)
+        return Value::makeBool(false);
+      bool block = !args.empty() && (args[0].isBool() ? args[0].asBool() : args[0].asInt() != 0);
+      auto *el = io->GetEventListener();
+      if (!el)
+        return Value::makeBool(false);
+      el->SetBlockInput(block);
+      return Value::makeBool(true);
+    });
+    // Public, script-facing form of the block-input switch.
+    //
+    // Distinct from io.block() (modules/app/io.hv), which bundles an evdev
+    // device grab with the block. Grabbing alone keeps forwarding non-hotkey
+    // input through uinput; blocking alone suppresses that forwarding. The
+    // two are independent axes, and a script that wants to stop the desktop
+    // from seeing input mid-sequence (e.g. a bot guarding a click sequence)
+    // needs the block WITHOUT the grab - grabbing every device with no
+    // forwarding is terminal for the desktop.
+    //
+    // Returns false when there is no event listener (no input backend, or a
+    // headless run), so a caller can tell "blocked" from "nothing to block".
+    api.registerFunction("keyboard.block_input", [getIO](const std::vector<Value> &args) {
       auto *io = getIO();
       if (!io)
         return Value::makeBool(false);
@@ -1493,10 +1526,19 @@ void VM::registerDefaultHostFunctions() {
 
   // eval(code_string) - Parse and execute Havel code at runtime
   // Returns the result of the last expression
-  registerHostFunction("eval", 1, [this](const std::vector<Value> &args) {
-    if (args.empty())
-      return Value::makeNull();
-    std::string code = toString(args[0]);
+  //
+  // app.eval(code_string) - the same evaluation under the app namespace.
+  //
+  // A module can define its own `fn eval(code)`, and that local definition
+  // shadows the global host function for every call inside the module
+  // (verified: a module-local eval captured the call instead of the host
+  // function). A stdlib wrapper around the global `eval` would therefore be
+  // unreachable from inside the app module itself. Registering app.eval as
+  // its own host function - not a module-local fn - keeps it callable from
+  // anywhere, and gives the port a namespaced entry point that no module
+  // can shadow.
+  auto evalCode = [this](const Value &rawCode) -> Value {
+    std::string code = toString(rawCode);
     if (code.empty())
       return Value::makeNull();
 
@@ -1504,24 +1546,214 @@ void VM::registerDefaultHostFunctions() {
     // pipeline (use-statement module loading, type check, name resolution),
     // not the bare ByteCompiler the module loads use. It goes through the
     // hook so the runtime never links the compiler itself.
-    std::unique_ptr<havel::compiler::BytecodeChunk> chunk;
+    //
+    // The chunk is kept as a shared_ptr and registered with the VM as a
+    // persistent chunk. A closure created by the evaluated code captures a
+    // RAW pointer to its chunk; the CLOSURE opcode pins that chunk through
+    // findOwningChunk(), which only searches the VM-owned chunk lists
+    // (main, persistent, module, repl). An eval chunk in none of those
+    // lists gets no pin, so the raw pointer dangles the moment eval
+    // returns and calling the closure re-dispatches into freed memory.
+    // Storing it as a persistent chunk gives the pin something to find.
+    //
+    // The compile MUST see the live VM. Without vm_override the semantic
+    // analyzer's knownGlobals holds only the static stdlib names, so the
+    // caller's own top-level functions were reported as unresolved
+    // identifiers ("Unresolved identifier 'scriptLevelFn'") even though the
+    // runtime resolves them - eval could not call the very functions it
+    // exists to run. With vm_override set, the analyzer sees every global
+    // name a script-level read can reach.
+    std::shared_ptr<havel::compiler::BytecodeChunk> chunk;
     {
-      auto compiled =
-          ModuleCompilerHook::instance().compileSource(code, SourceCompileMode::FullPipeline);
+      havel::compiler::PipelineOptions evalOptions;
+      evalOptions.compile_unit_name = "<eval>";
+      evalOptions.debugBytecode = false;
+      evalOptions.strictSemantics = true;
+      evalOptions.vm_override = this;
+      auto compiled = ModuleCompilerHook::instance().compileSource(
+          code, SourceCompileMode::FullPipeline, &evalOptions);
       if (compiled.status != SourceCompileStatus::Ok || !compiled.chunk)
         COMPILER_THROW(std::string("eval(): ") +
                        (compiled.error.empty() ? "compilation failed" : compiled.error));
-      chunk = std::move(compiled.chunk);
+      chunk = std::shared_ptr<havel::compiler::BytecodeChunk>(std::move(compiled.chunk));
+    }
+    storePersistentChunk(chunk);
+
+    // Execute using executePersistent which preserves globals/heap/state.
+    //
+    // executePersistent resets the operand stack, locals, frame arena and
+    // open upvalues to build a fresh top-level context. That is correct for
+    // a top-level entry point, but eval runs *inside* a host call made from
+    // a live bytecode frame: resetting that state wipes the caller's
+    // operands and frame, so the VM resumes into a destroyed frame and the
+    // script dies silently (no error, no further output, exit code 0).
+    //
+    // bc.execute_persistent already solves this by snapshotting and
+    // restoring the caller's stack/locals/frames around the nested
+    // execution. eval needs the same treatment. The snapshot is taken here
+    // rather than inside executePersistent because executePersistent is
+    // also the top-level entry point, where there is no caller state to
+    // preserve.
+    const BytecodeChunk *saved_chunk = current_chunk;
+    const size_t saved_frame_count = frame_count_;
+    auto saved_frame_arena = frame_arena_;
+    std::vector<Value> saved_stack = stack;
+    auto saved_locals = locals;
+    auto saved_immutable_locals = immutable_locals_;
+    auto saved_open_upvalues = open_upvalues;
+    // The ambient globals map and the module-context stack are part of the
+    // caller's execution context too. A module-function call inside the
+    // evaluated code installs that module's globals (installModuleGlobals
+    // swaps the ambient map and pushes onto globals_stack_). If the stack
+    // and the map identity are not restored, the ambient stays pointing at
+    // the MODULE's map: the caller's own closures then resolve their
+    // globals against it and silently do nothing (a closure that printed
+    // before eval printed nothing after it, with no error).
+    auto saved_globals_stack = globals_stack_;
+    auto saved_globals_identity = globals_identity_;
+    auto saved_globals = globals;
+
+    // A function stored in globals is a bare FunctionObjId - a function-table
+    // INDEX with no chunk attached. The index only means something in the
+    // chunk that compiled it. The eval chunk is a DIFFERENT chunk with its
+    // own function table, so when the evaluated code loads the caller's
+    // function by name and calls it, the index resolves against the eval
+    // chunk and lands on the wrong function (its own __main__ at index 0).
+    // The call then died with "Argument count mismatch for tail call to
+    // function index 0 (expected at most 0, got 1)".
+    //
+    // Rewriting each such function into a CLOSURE fixes it at the source: a
+    // closure carries its owning chunk, so both the ordinary CALL and the
+    // TAIL_CALL resolve it correctly. The rewrite is applied to the ambient
+    // map the eval will read; the ORIGINAL values are restored afterwards,
+    // so the caller's globals keep their own representation.
+    //
+    // pinCallableAsClosure is the canonical helper for this: it resolves
+    // the owning chunk (current_chunk first - which is still the CALLER's
+    // chunk here, because the eval chunk is not installed yet - then
+    // main, persistent and module chunks) and pins the chunk alive. The
+    // ownership cannot be tested by matching the index against the eval
+    // chunk: both chunks have a function at index 0, so such a test says
+    // "the eval chunk owns it" and skips the pinning - the bug this fixes.
+    for (auto &[name, value] : globals) {
+      if (!value.isFunctionObjId())
+        continue;
+      Value pinned = pinCallableAsClosure(value);
+      if (pinned.isClosureId())
+        value = pinned;
     }
 
-    // Execute using executePersistent which preserves globals/heap/state
     Value ret;
     try {
+      // Mark the nested execution so executePersistent does not treat it as
+      // the outermost call: the outer script's globals must stay live for
+      // the evaluated code to see (and extend) them.
+      bc_execute_depth_++;
       ret = executePersistent(*chunk, "__main__", {});
+      bc_execute_depth_--;
     } catch (const std::exception &e) {
+      bc_execute_depth_--;
+      current_chunk = saved_chunk;
+      frame_count_ = saved_frame_count;
+      frame_arena_ = std::move(saved_frame_arena);
+      stack = std::move(saved_stack);
+      locals = std::move(saved_locals);
+      immutable_locals_ = std::move(saved_immutable_locals);
+      open_upvalues = std::move(saved_open_upvalues);
+      globals_stack_ = std::move(saved_globals_stack);
+      globals_identity_ = std::move(saved_globals_identity);
+      globals = std::move(saved_globals);
       COMPILER_THROW(std::string("eval(): runtime error: ") + e.what());
     }
+
+    // Restore the caller's execution context so the VM continues in the
+    // frame it was in when eval was called.
+    current_chunk = saved_chunk;
+    frame_count_ = saved_frame_count;
+    frame_arena_ = std::move(saved_frame_arena);
+    stack = std::move(saved_stack);
+    locals = std::move(saved_locals);
+    immutable_locals_ = std::move(saved_immutable_locals);
+    open_upvalues = std::move(saved_open_upvalues);
+    globals_stack_ = std::move(saved_globals_stack);
+    globals_identity_ = std::move(saved_globals_identity);
+
+    // A function DEFINITION in the evaluated source is a statement, not an
+    // expression: it compiles to STORE_GLOBAL and pushes nothing. So
+    // executePersistent's "last expression" is empty and eval would hand
+    // back the chunk's own __main__ - calling that re-runs the whole
+    // evaluated chunk. When the evaluated source defined a function, that
+    // function is what the caller means.
+    //
+    // A bare FunctionObjId is only a function-table INDEX; it is
+    // meaningless once another chunk becomes current_chunk and reuses the
+    // same index for a different function. Wrap it in a closure that
+    // carries the eval chunk (chunk + chunk_ref), so it stays callable
+    // from any later chunk. Same treatment as bc.execute_persistent.
+    auto wrapAsEvalClosure = [&](Value value) -> Value {
+      if (!value.isFunctionObjId())
+        return value;
+      uint32_t fnIdx = value.asFunctionObjId();
+      if (!chunk->getFunction(fnIdx))
+        return value;
+      auto ref = heap_.allocateClosure(
+          havel::compiler::GCHeap::RuntimeClosure{
+              .function_index = fnIdx,
+              .chunk_index = 0,
+              .chunk = chunk.get(),
+              .chunk_ref = chunk,
+              .module_globals = nullptr,
+              .upvalues = {},
+          });
+      return havel::compiler::Value::makeClosureId(ref.id);
+    };
+
+    // Functions the evaluated source defined land in globals as bare
+    // FunctionObjIds. Rewrite them to closures pinned to the eval chunk, so
+    // they remain callable after current_chunk moves back to the caller's
+    // chunk. Without this, eval("fn f() { ... }") leaves f pointing at a
+    // function-table index that the next chunk reuses for something else.
+    //
+    // This runs on the EVALUATED globals, before the caller's map is
+    // restored: the caller's own globals hold function indices into the
+    // CALLER's chunk, and the eval chunk may well have a function at the
+    // same index. Wrapping those would rebind the caller's functions to
+    // the eval chunk.
+    for (auto &[name, value] : globals) {
+      if (value.isFunctionObjId() && chunk->getFunction(value.asFunctionObjId())) {
+        value = wrapAsEvalClosure(value);
+      }
+    }
+
+    ret = wrapAsEvalClosure(ret);
+
+    // The evaluated code's own global definitions (eval("fn helper() {...}")
+    // stores helper in globals) must survive the restore. Carry them over
+    // into the caller's ambient map; the caller's own entries win, so a
+    // definition in the evaluated source cannot silently replace a
+    // caller global that was there before the call.
+    for (auto &[name, value] : globals) {
+      if (saved_globals.find(name) == saved_globals.end()) {
+        saved_globals[name] = std::move(value);
+      }
+    }
+    globals = std::move(saved_globals);
     return ret;
+  };
+
+  // eval(code_string) - Parse and execute Havel code at runtime
+  // Returns the result of the last expression
+  registerHostFunction("eval", 1, [evalCode](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeNull();
+    return evalCode(args[0]);
+  });
+
+  // app.eval(code_string) - the same evaluation, under the app namespace.
+  registerHostFunction("app.eval", 1, [evalCode](const std::vector<Value> &args) {
+    if (args.empty())
+      return Value::makeNull();
+    return evalCode(args[0]);
   });
 
   // apply(fn, args_array) - Call function with arguments from array
@@ -1554,6 +1786,20 @@ void VM::registerDefaultHostFunctions() {
 
   registerHostFunction("num", 1,
                        [this](const std::vector<Value> &args) { return Value(toFloat(args[0])); });
+
+  // float(x) — the documented conversion to a double.
+  //
+  // Without a canonical bare registration the name `float` is taken by the
+  // namespace object buildNamespaceGlobals() synthesises from the float.*
+  // prototype host functions (float.abs, float.round, ... registered by
+  // NumberPrototype.cpp), so `float(x)` resolved to that object and died
+  // with "Attempted to call non-callable value of type object". `int` and
+  // `num` above survive this for exactly the same reason: registerDefault
+  // HostGlobals() puts them in globals as functions first, and
+  // buildNamespaceGlobals() then refuses to overwrite a non-object global.
+  registerHostFunction("float", 1, [this](const std::vector<Value> &args) {
+    return Value(toFloat(args[0]));
+  });
 
   // approx(a, b) / approx(a, b, eps) - fuzzy float comparison.
   // Relative tolerance: |a - b| <= eps * max(1, |a|, |b|)
@@ -4098,21 +4344,45 @@ void VM::registerDefaultHostGlobals() {
   }
 
   auto system_obj = heap_.allocateObject();
-  setHostObjectField(system_obj, "gc", Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
-  setHostObjectField(system_obj, "gcStats",
-                     Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
-  auto sysIt = globals.find("system");
-  if (sysIt != globals.end() && sysIt->second.isObjectId()) {
-    ObjectRef existingRef{sysIt->second.asObjectId(), true};
-    auto *existingObj = heap_.object(existingRef.id);
-    if (existingObj) {
-      setHostObjectField(existingRef, "gc",
-                         Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
-      setHostObjectField(existingRef, "gcStats",
-                         Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
-    } else {
-      setGlobal("system", Value::makeObjectId(system_obj.id));
+  setHostObjectField(system_obj, "gc",
+                     Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
+  setHostObjectField(
+      system_obj, "gcStats",
+      Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
+  // The object installed below must carry EVERY `system` field, not just the
+  // two set above. An object holding only gc/gcStats is exactly what a module
+  // context resolves (VM::loadModule snapshots it into baseModuleGlobals_),
+  // and `system.detect()` called from inside a module function then returned
+  // null - the whole `wm: null` class of failure. Guarded by hasHostFunction
+  // on purpose: getHostFunctionIndex APPENDS an unregistered name and returns
+  // an index with no implementation, which would turn "not registered yet"
+  // into a call that throws "Host function not found".
+  for (const char *field : {"detect", "hardware"}) {
+    const std::string fnName = std::string("system.") + field;
+    if (hasHostFunction(fnName)) {
+      setHostObjectField(system_obj, field,
+                         Value::makeHostFuncId(getHostFunctionIndex(fnName)));
     }
+  }
+  // Resolve the LIVE `system` object across every scope a global read can
+  // reach - ambient, the shared module base layer, then the pushed
+  // globals_stack_ frames - not the ambient map alone. During a module load
+  // the ambient is the loading module's sandbox, which no longer carries the
+  // stdlib namespace objects, so the ambient-only lookup took the
+  // install-a-fresh-object branch and left TWO `system` objects behind: the
+  // one the script's top level resolves, and the half-populated one a module
+  // captures. Merge into the live object and point the ambient at it so every
+  // later lookup, including loadModule's base-layer snapshot, agrees on ONE.
+  Value liveSystem;
+  if (findGlobalValueByName("system", &liveSystem) &&
+      liveSystem.isObjectId() && heap_.object(liveSystem.asObjectId())) {
+    ObjectRef liveRef{liveSystem.asObjectId(), true};
+    setHostObjectField(liveRef, "gc",
+                       Value::makeHostFuncId(getHostFunctionIndex("system.gc")));
+    setHostObjectField(
+        liveRef, "gcStats",
+        Value::makeHostFuncId(getHostFunctionIndex("system.gcStats")));
+    setGlobal("system", liveSystem);
   } else {
     setGlobal("system", Value::makeObjectId(system_obj.id));
   }
@@ -4379,6 +4649,8 @@ void VM::buildNamespaceGlobals() {
         if (bareIt != host_function_globals_.end() && getHostObjectField(ref, "__call").isNull()) {
           setHostObjectField(ref, "__call", bareIt->second);
         }
+        // The merged object is the namespace published under `prefix`.
+        module_namespace_names_.insert(prefix);
         continue;
       }
       // Non-object global with the same name wins; do not overwrite.
@@ -4394,6 +4666,11 @@ void VM::buildNamespaceGlobals() {
       setHostObjectField(ObjectRef{obj.id, true}, "__call", bareIt->second);
     }
     setGlobal(prefix, Value::makeObjectId(obj.id));
+    // A namespace object has a closed member set: every function and
+    // constant it publishes is a field of this object. An unknown member
+    // name on it is an authoring error, not a missing key. The VM tracks
+    // the namespace by global name so the marker never reaches scripts.
+    module_namespace_names_.insert(prefix);
   }
 }
 

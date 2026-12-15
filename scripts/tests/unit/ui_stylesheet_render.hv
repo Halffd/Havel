@@ -5,7 +5,7 @@
 // Expected: rules from multiple stylesheets apply; render returns the vdom
 //           unchanged and leaves _element unset when no backend is present.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()

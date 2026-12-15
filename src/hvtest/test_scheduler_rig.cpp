@@ -4010,11 +4010,74 @@ static void benchmark_scheduler_pump_cost() {
             << (d.count() - a.count()) / iterations << "ns/pump\n";
 }
 
+static void test_stall_indicator_parked_no_target() {
+    auto& sched = Scheduler::instance();
+    uint32_t gid = sched.spawn(0, {}, 0, "orphan");
+    auto* g = sched.pickNext();
+    CHECK(g != nullptr, "pickNext returned null");
+    sched.clearCurrent();
+    // The lost-FFI-resume shape: Suspended, no wait target, no reason.
+    sched.suspend(g, Scheduler::SuspensionReason::None);
+    CHECK(sched.hasStallIndicator(), "parked non-persistent with no wait target must be a stall indicator");
+    g->state = Scheduler::GoroutineState::Done;
+    sched.clearCurrent();
+}
+
+static void test_stall_indicator_overdue_sleeper() {
+    auto& sched = Scheduler::instance();
+    uint32_t gid = sched.spawn(0, {}, 0, "overdue");
+    auto* g = sched.pickNext();
+    CHECK(g != nullptr, "pickNext returned null");
+    sched.clearCurrent();
+    sched.suspend(g, Scheduler::SuspensionReason::SleepWait);
+    {
+        std::lock_guard wm(g->wait_handle_mutex_);
+        // Deadline 50ms in the PAST: wakeSleepingGoroutines should have
+        // fired; still suspended = lost deadline wakeup.
+        g->wait_handle.set_sleep(0, std::chrono::steady_clock::now() - std::chrono::milliseconds(50));
+    }
+    CHECK(sched.hasStallIndicator(), "overdue sleeper must be a stall indicator");
+    // Future deadline is healthy.
+    {
+        std::lock_guard wm(g->wait_handle_mutex_);
+        g->wait_handle.set_sleep(0, std::chrono::steady_clock::now() + std::chrono::seconds(60));
+    }
+    CHECK(!sched.hasStallIndicator(), "future-deadline sleeper must NOT be a stall indicator");
+    g->state = Scheduler::GoroutineState::Done;
+    sched.clearCurrent();
+}
+
+static void test_stall_indicator_persistent_hotkey_quiet() {
+    auto& sched = Scheduler::instance();
+    // Production sets persistent=true in createPersistentHotkeyCallback
+    // (VMCb.cpp) after spawn; the rig mirrors that directly rather than
+    // going through the VM layer.
+    uint32_t gid = sched.spawn(0, {}, 0, "quiet-hk");
+    auto* g = sched.pickNext();
+    CHECK(g != nullptr, "pickNext returned null");
+    g->persistent = true;
+    sched.clearCurrent();
+    // Persistent hotkeys park in HotkeyWait by design: never a stall.
+    sched.suspend(g, Scheduler::SuspensionReason::HotkeyWait);
+    CHECK(!sched.hasStallIndicator(), "persistent HotkeyWait park must NOT be a stall indicator");
+    g->state = Scheduler::GoroutineState::Done;
+    sched.clearCurrent();
+}
+
 void run_scheduler_tests() {
 std::cout << "=== Scheduler Tests ===\n\n";
 
   test_removeHotkey_while_hasRunnableFibers();
   std::cout << " PASS removeHotkeyByAlias concurrent with hasRunnableFibers (no UAF)\n";
+
+  test_stall_indicator_parked_no_target();
+  std::cout << " PASS stall indicator: parked-with-no-target detected\n";
+
+  test_stall_indicator_overdue_sleeper();
+  std::cout << " PASS stall indicator: overdue sleeper detected, future sleeper quiet\n";
+
+  test_stall_indicator_persistent_hotkey_quiet();
+  std::cout << " PASS stall indicator: persistent HotkeyWait park stays quiet\n";
 
   test_pickNext_returns_null_on_empty();
   std::cout << " PASS pickNext returns null on empty\n";

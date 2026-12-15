@@ -343,14 +343,11 @@ void VM::closeOpenUpvaluesForSpawn(uint32_t closure_id) {
 }
 
 VM::~VM() {
-  if (tier2_flush_on_shutdown_) {
-    // Optional drain mode: let queued tier2 compiles finish before shutdown.
-    // Compiles run on this (destroying) thread - the VM is no longer
-    // executing, so no frame can be live under the compile.
-    while (!tier2QueueEmpty()) {
-      drainPendingTier2Compiles(4);
-    }
-  }
+  // Safety net for embedders that never call flushTier2Queue() from their own
+  // shutdown path. HavelEngine::shutdown() flushes while the JIT is still
+  // attached; from here the backend is normally already released, so this
+  // runs the same progress-bounded loop and exits immediately.
+  flushTier2Queue();
   if (tiering_enabled_) {
     ::havel::info("[tiering] transitions: tier1={} tier1_refused={} tier2_enqueued={} "
                   "tier2_compiled={} tier2_dup_skipped={}",
@@ -676,7 +673,10 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
     auto *g = new Scheduler::Goroutine(scheduler_->nextGoroutineId(), "main-script",
                                        FiberPriority::NORMAL);
     main_script_goroutine_id_ = g->id;
-    g->callable = Value::makeFunctionObjId(entry_index);
+    // The entry must carry its chunk: a persistent callback may run first
+    // and change current_chunk before this main script is picked. A bare
+    // FunctionObjId would then resolve the new script against the old chunk.
+    g->callable = pinCallableAsClosure(Value::makeFunctionObjId(entry_index));
     g->function_id = entry_index;
     g->state = Scheduler::GoroutineState::Created;
     g->fiber = new Fiber(g->id, entry_index, 0, "main-script");
@@ -724,11 +724,13 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
           // Only log when this null-stall actually persists: the pickNext-null
           // state is a *normal* transient whenever two goroutines are asleep at
           // once (the usual dual sleep+main pattern). Rate-limit to once per
-          // wall-clock second so healthy runs stay quiet and only a genuine
-          // freeze (same goroutines idle for seconds) becomes visible/decidable.
+          // wall-clock second, AND gate on a genuine lost-wakeup shape
+          // (hasStallIndicator: overdue sleeper or parked-with-no-wait-target)
+          // so healthy runs - including fully-idle hotkey daemons parked in
+          // HotkeyWait by design - stay quiet.
           static time_t s_last_stall_log = 0;
           time_t now_sec = ::time(nullptr);
-          if (now_sec != s_last_stall_log) {
+          if (now_sec != s_last_stall_log && scheduler_->hasStallIndicator()) {
             s_last_stall_log = now_sec;
             scheduler_->dumpGoroutineStates("pickNext-null stall");
           }
@@ -820,8 +822,7 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
           // Mirrors the HavelEngine resume path.
           {
             std::lock_guard wlock(cur->wait_handle_mutex_);
-            if (cur->wait_handle.type == Scheduler::AwaitableType::EXTERNAL ||
-                cur->wait_handle.type == Scheduler::AwaitableType::CHANNEL_RECV) {
+            if (cur->wait_handle.awaiting_event()) {
               deliverResumeValue(cur->wait_handle.type, cur->wait_handle.resume_value,
                                  cur->wait_handle.target_id, cur->channel_iter_pending);
               cur->wait_handle.clear();
@@ -887,6 +888,51 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
           cur->wait_handle.deadline =
               std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         }
+        // Record WHAT the goroutine is waiting for, not just that it is
+        // waiting. The wait_handle is the resume key: the completion path
+        // finds a joiner by matching wait_handle.target_id against the id
+        // of the goroutine that finished. Without this the waiter's
+        // wait_handle stayed NONE, no completion could ever match it, and
+        // the joiner stayed suspended forever.
+        //
+        // Mirrors the equivalent block in ExecutionEngine::processGoroutinesInline.
+        {
+          std::lock_guard wlock(cur->wait_handle_mutex_);
+          switch (static_cast<F>(lastReason)) {
+          case F::THREAD_JOIN: {
+            uint32_t tid = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::THREAD_JOIN;
+            cur->wait_handle.target_id = tid;
+            break;
+          }
+          case F::CHANNEL_RECV: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::CHANNEL_RECV;
+            cur->wait_handle.target_id = ch_id;
+            break;
+          }
+          case F::CHANNEL_SEND: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::CHANNEL_SEND;
+            cur->wait_handle.target_id = ch_id;
+            break;
+          }
+          case F::COROUTINE_WAIT: {
+            uint32_t co_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::COROUTINE;
+            cur->wait_handle.target_id = co_id;
+            break;
+          }
+          case F::TIMER: {
+            uint32_t timer_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            cur->wait_handle.type = Scheduler::AwaitableType::TIMER_WAIT;
+            cur->wait_handle.target_id = timer_id;
+            break;
+          }
+          default:
+            break;
+          }
+        }
         if (scheduler_->current() == cur)
           scheduler_->clearCurrent();
       } else if (cur->update_interval_ms > 0) {
@@ -917,6 +963,18 @@ Value VM::execute(const BytecodeChunk &chunk, const std::string &function_name,
         cur->state = Scheduler::GoroutineState::Done;
         if (cur->fiber)
           cur->fiber->state = FiberState::DONE;
+        // Publish the result and wake anyone parked on a join of this
+        // goroutine. execute() drives goroutines through this path, not
+        // ExecutionEngine::handleReturned, so without this a joiner stayed
+        // suspended forever.
+        //
+        // The goroutine's return value is the top of the VM operand stack:
+        // doReturn() pops it there and nothing else consumes it before this
+        // point.
+        {
+          Value result = stack.empty() ? Value::makeNull() : stack.back();
+          scheduler_->publishCompletion(cur, result);
+        }
         // Main script completed: unwound the execute() scheduler loop here
         // instead of idling below. Live goroutines the script left behind
         // (timers, worker loops, hotkey handlers) are exactly the things a
@@ -1093,9 +1151,19 @@ Value VM::executePersistent(const BytecodeChunk &chunk, const std::string &funct
     stack.pop_back();
   }
 
+  // Pin the result across the resumeGC() below. The value was just popped
+  // off the stack, so the collector - which only scans the stack, locals,
+  // globals and pinned external roots - can no longer see it. A heap result
+  // (string, array, object) would be swept while it is still the return
+  // value of this call. The pin is released when this scope ends, after
+  // the caller has the value back.
+  auto persistent_result_root = makeRoot(persistent_result);
+
   current_chunk = saved_chunk;
   resumeGC();
 
+  if (persistent_result_root.get())
+    persistent_result = *persistent_result_root.get();
   return persistent_result;
 }
 
@@ -1791,7 +1859,8 @@ static std::vector<Value> jitCallArgs(const BytecodeFunction &func, const std::v
 }
 
 VM::GoroutineCallResult VM::startGoroutineCall(const Value &callable,
-                                               const std::vector<Value> &args) {
+                                               const std::vector<Value> &args,
+                                               Value *out_result) {
   // Clear VM state for fresh goroutine context
   while (!stack.empty())
     stack.pop_back();
@@ -1942,6 +2011,12 @@ VM::GoroutineCallResult VM::startGoroutineCall(const Value &callable,
       const std::vector<Value> jit_args = jitCallArgs(*func, args, heap_);
       if (backend_->execute(this, func->name, jit_args, &jit_result)) {
         setJITActiveClosurePublic(prev_jit_closure);
+        // Hand the return value back so a goroutine parked on a join of
+        // this one can deliver it. Without this the JIT path dropped the
+        // result and the joiner saw null.
+        if (out_result) {
+          *out_result = jit_result;
+        }
         return GoroutineCallResult::JITExecuted;
       }
       setJITActiveClosurePublic(prev_jit_closure);
@@ -2869,6 +2944,91 @@ bool VM::handleScriptThrow(const Value &value) {
   return false;
 }
 
+// Source location of the innermost EXECUTING instruction, formatted
+// "file:line:col" (or "line:col" when the chunk has no filename).
+//
+// Host-side failures - VMApi::setField, config.set, a host function that
+// walks a script-supplied object - are raised from C++ with no Instruction
+// in scope, so they could not use COMPILER_THROW_AT. They therefore
+// reported a bare message with no call site, and every reproduction then
+// started with an hour of guessing which assignment failed. This walks the
+// innermost live frame and reads the instruction at its ip, so the same
+// information is available from anywhere the VM is reachable.
+//
+// Empty when nothing is executing (startup module hydration, or a call from
+// an embedder with no VM frame): callers must treat "no location" as a
+// normal outcome, not an error.
+std::string VM::currentSourceLocation() const {
+  const BytecodeChunk *chunk = nullptr;
+  const BytecodeFunction *fn = nullptr;
+  size_t ip = 0;
+
+  if (frame_count_ > 0) {
+    const CallFrame &frame = frame_arena_[frame_count_ - 1];
+    chunk = frame.chunk;
+    fn = frame.function;
+    ip = frame.ip;
+  }
+  if (!chunk) {
+    chunk = current_chunk ? current_chunk : main_chunk_.get();
+  }
+  if (!chunk) {
+    return {};
+  }
+  if (!fn) {
+    // No live function on the frame: the top-level body of the chunk.
+    fn = chunk->getFunction(0);
+  }
+  if (!fn || ip >= fn->instructions.size()) {
+    return {};
+  }
+  const auto &loc = fn->instructions[ip].location;
+  if (!loc.has_value() || loc->line == 0) {
+    return {};
+  }
+  if (!loc->filename.empty()) {
+    return loc->filename + ":" + std::to_string(loc->line) + ":" +
+           std::to_string(loc->column);
+  }
+  return std::to_string(loc->line) + ":" + std::to_string(loc->column);
+}
+
+// Re-raise a host-side exception with its call site and executing context
+// attached.
+//
+// A host function can only fail with whatever C++ hands it: a
+// std::system_error from a std::thread or filesystem call, or a
+// std::runtime_error built from strerror(). Both arrive here as a BARE
+// message - "Invalid argument", "No such file or directory" - and the
+// interpreter's catch blocks used to re-throw e.what() verbatim. The
+// launcher then printed exactly that string, with no file, no line and no
+// module, and a reproduction had to start from a grep. This is the same
+// treatment the OBJECT_SET handler and VMApi::setField already apply, in
+// one place so every re-throw gets it.
+//
+// Contributors that already attached their own context are left alone:
+// COMPILER_THROW_AT and VMApi::setField write " at file:line" themselves,
+// so the suffix is only appended when the message does not already carry
+// it, and appending twice never happens.
+void VM::rethrowHostError(const std::exception &e) const {
+  std::string msg = e.what();
+
+  const std::string location = currentSourceLocation();
+  if (!location.empty() && msg.find(" at " + location) == std::string::npos) {
+    msg += " at " + location;
+  }
+  const std::string moduleName = currentModuleName();
+  if (!moduleName.empty() &&
+      msg.find(" in module " + moduleName) == std::string::npos) {
+    msg += " in module " + moduleName;
+  }
+  if (exitRequested() &&
+      msg.find("(vm exit in progress)") == std::string::npos) {
+    msg += " (vm exit in progress)";
+  }
+  throw std::runtime_error(msg);
+}
+
 std::string VM::buildStackTrace(size_t frame_count) const {
   std::string trace;
   if (frame_count == 0) {
@@ -3102,7 +3262,8 @@ void VM::doCall(Value callee_value, std::vector<Value> args) {
       if (stashed_return_ip_ >= 0) {
         cf.ip = static_cast<uint32_t>(stashed_return_ip_);
       } else {
-        cf.ip = currentFrame().ip + 1;
+        // C-API coroutine resumes have no interpreter caller frame.
+        cf.ip = frame_count_ > 0 ? currentFrame().ip + 1 : 0;
       }
       cf.locals = locals;
       {
@@ -5000,7 +5161,9 @@ void VM::doReturn() {
         immutable_locals_.clear();
         current_coroutine_id_ = caller.coroutine_id;
 
-        currentFrame().ip = caller.ip;
+        if (frame_count_ > 0) {
+          currentFrame().ip = caller.ip;
+        }
 
         stack.clear();
         for (auto it = caller.stack.begin(); it != caller.stack.end(); ++it) {
@@ -5054,6 +5217,13 @@ void VM::tickScheduler(bool wait_for_sleepers) {
   // scheduler; re-check each tick so a goroutine that parked a moment
   // later still receives its result instead of sleeping forever.
   sched->sweepAbandonedExternals();
+  // Drain pending conditional-hotkey var changes. The full
+  // processGoroutines loop drains at its tick end (HavelEngine.hpp),
+  // but the REPL/hotkey pumps drive tickScheduler — without this, a
+  // `plk = true` from a goroutine or a REPL line did not re-arm
+  // `when plk` hotkeys until a hotkey getter read or a keypress
+  // happened to drain it (repl+script scheduler gap 1).
+  drainConditionalHotkeyPending();
 
   // bc.tick() semantics: a script explicitly advancing the scheduler
   // expects sleeping goroutines to make progress across ticks (the
@@ -5151,8 +5321,7 @@ void VM::tickScheduler(bool wait_for_sleepers) {
       // Resumed goroutine (unparked from await/sleep)
       if (g->fiber) {
         loadFiberStatePublic(g->fiber);
-        if (g->wait_handle.type != Scheduler::AwaitableType::NONE &&
-            g->wait_handle.type != Scheduler::AwaitableType::SLEEP) {
+        if (g->wait_handle.awaiting_event()) {
           deliverResumeValue(g->wait_handle.type, g->wait_handle.resume_value,
                              g->wait_handle.target_id, g->channel_iter_pending);
           g->wait_handle.clear();
@@ -5235,6 +5404,51 @@ void VM::tickScheduler(bool wait_for_sleepers) {
       g->wait_handle.type = Scheduler::AwaitableType::SLEEP;
       g->wait_handle.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     }
+    // Record WHAT the goroutine is waiting for, not just that it is
+    // waiting. The wait_handle is the resume key: the completion path
+    // finds a joiner by matching wait_handle.target_id against the id of
+    // the goroutine that finished. Without this the waiter's wait_handle
+    // stayed NONE, no completion could ever match it, and the joiner
+    // stayed suspended forever.
+    //
+    // Mirrors the equivalent block in ExecutionEngine::processGoroutinesInline.
+    {
+      std::lock_guard wlock(g->wait_handle_mutex_);
+      switch (static_cast<F>(lastReason)) {
+      case F::THREAD_JOIN: {
+        uint32_t tid = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::THREAD_JOIN;
+        g->wait_handle.target_id = tid;
+        break;
+      }
+      case F::CHANNEL_RECV: {
+        uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::CHANNEL_RECV;
+        g->wait_handle.target_id = ch_id;
+        break;
+      }
+      case F::CHANNEL_SEND: {
+        uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::CHANNEL_SEND;
+        g->wait_handle.target_id = ch_id;
+        break;
+      }
+      case F::COROUTINE_WAIT: {
+        uint32_t co_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::COROUTINE;
+        g->wait_handle.target_id = co_id;
+        break;
+      }
+      case F::TIMER: {
+        uint32_t timer_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+        g->wait_handle.type = Scheduler::AwaitableType::TIMER_WAIT;
+        g->wait_handle.target_id = timer_id;
+        break;
+      }
+      default:
+        break;
+      }
+    }
     if (sched->current() == g)
       sched->clearCurrent();
   } else if (g->update_interval_ms > 0) {
@@ -5267,6 +5481,19 @@ void VM::tickScheduler(bool wait_for_sleepers) {
     if (g->update_callback_id != 0) {
       releaseCallback(g->update_callback_id);
       g->update_callback_id = 0;
+    }
+    // Publish the result and wake anyone parked on a join of this
+    // goroutine. bc.tick() drives goroutines through this path, not
+    // ExecutionEngine::handleReturned, so without this a joiner stayed
+    // suspended forever under bc.tick().
+    //
+    // The goroutine's return value is the top of the VM operand stack:
+    // doReturn() pops it there and nothing else consumes it before this
+    // point. The fiber's own stack is NOT authoritative here - this path
+    // never saves the fiber back before the completion branch.
+    if (sched) {
+      Value result = stack.empty() ? Value::makeNull() : stack.back();
+      sched->publishCompletion(g, result);
     }
   }
 
@@ -6077,12 +6304,27 @@ bool VM::isHostFnNamespaceObject(Value value) const {
   auto *obj = heap_.object(value.asObjectId());
   if (!obj || obj->size() == 0)
     return false;
+  // A native namespace is a bag of host functions; it may also carry scalar
+  // constants (the `process` namespace exposes the SIG* numbers next to its
+  // host functions). Requiring every entry to be a host function made such
+  // a namespace look like plain data, and the IMPORT opcode then stopped at
+  // it - the same-named .hv module (modules/std/process.hv) never loaded and
+  // its exports (capture/runOrThrow/which/exec/output/ok) stayed
+  // unreachable. At least one host function is required so a plain
+  // data object is never mistaken for a namespace.
+  bool sawHostFn = false;
   for (const auto &[k, v] : *obj) {
     (void)k;
-    if (!v.isHostFuncId())
-      return false;
+    if (v.isHostFuncId()) {
+      sawHostFn = true;
+      continue;
+    }
+    if (v.isInt() || v.isDouble() || v.isBool() || v.isStringId() ||
+        v.isStringValId())
+      continue;
+    return false;
   }
-  return true;
+  return sawHostFn;
 }
 
 void VM::registerLazyModule(const std::string &name, std::function<void(struct VMApi &)> initFn,
@@ -6235,6 +6477,10 @@ bool VM::ensureModuleLoaded(const std::string &name) {
       auto plugin = pluginLoader_->loadModulePlugin(name);
       if (plugin) {
         VMApi api(*this);
+        // The scope tells the VM that the objects the plugin publishes are
+        // that module's namespace, so an unknown member on them raises
+        // instead of resolving to null.
+        HostModuleScope scope(*this, name);
         plugin->register_fn(static_cast<void *>(&api));
         auto git = globals.find(name);
         if (git != globals.end()) {
@@ -8603,6 +8849,60 @@ Value VM::runInContext(const std::string &source, Value context) {
 void VM::setGlobalThreadSafe(const std::string &name, Value value) {
   std::unique_lock lock(globals_mutex_);
   globals[name] = std::move(value);
+}
+
+// A module namespace is identified by the GLOBAL NAME it is published under,
+// not by a marker field on the object: object.keys() filters internal keys
+// through a hand-maintained predicate, so a field-based marker would either
+// leak into scripts or need that list extended.
+//
+// The name set is populated where a namespace is published, so aliases (the
+// same object under two names) and re-publication are handled naturally.
+void VM::markModuleNamespace(const Value &value) {
+  if (!value.isObjectId())
+    return;
+  // Record every global name currently bound to this object.
+  for (const auto &[name, globalValue] : globals) {
+    if (globalValue.isObjectId() && globalValue.asObjectId() == value.asObjectId())
+      module_namespace_names_.insert(name);
+  }
+}
+
+bool VM::isModuleNamespace(const Value &value) const {
+  if (!value.isObjectId())
+    return false;
+  if (module_namespace_names_.empty())
+    return false;
+  const uint32_t objId = value.asObjectId();
+  // The receiver is a namespace when it is the value bound to a name the
+  // VM published as a module namespace. The lookup goes through the same
+  // chain LOAD_GLOBAL uses (ambient map, base module layer, pushed frames):
+  // during a module load the ambient map is the module's sandbox, so a
+  // bare `globals` scan would miss the namespace the script sees.
+  Value bound;
+  for (const auto &name : module_namespace_names_) {
+    if (!findGlobalValueByName(name, &bound))
+      continue;
+    if (bound.isObjectId() && bound.asObjectId() == objId)
+      return true;
+  }
+  return false;
+}
+
+std::string VM::moduleNamespaceName(const Value &value) const {
+  if (!value.isObjectId())
+    return "";
+  if (module_namespace_names_.empty())
+    return "";
+  const uint32_t objId = value.asObjectId();
+  Value bound;
+  for (const auto &name : module_namespace_names_) {
+    if (!findGlobalValueByName(name, &bound))
+      continue;
+    if (bound.isObjectId() && bound.asObjectId() == objId)
+      return name;
+  }
+  return "";
 }
 
 std::optional<Value> VM::getGlobalThreadSafe(const std::string &name) const {

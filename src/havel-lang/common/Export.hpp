@@ -18,8 +18,10 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define HAVEL_EXPORT __attribute__((visibility("default")))
+#define HAVEL_HIDDEN __attribute__((visibility("hidden")))
 #else
 #define HAVEL_EXPORT
+#define HAVEL_HIDDEN
 #endif
 
 #endif // HAVEL_EXPORT_HPP

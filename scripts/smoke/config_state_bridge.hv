@@ -1,0 +1,72 @@
+// Tests the config <-> state bridge: the two modules cooperating instead of
+// each holding its own copy of the settings.
+//
+// what: config keeps its live INI view (havel.cfg) and gains format
+//   conversion (toText/toFile/fromFile) plus a state bridge
+//   (toState/fromState). state owns files, formats and persistence.
+// why: config could only read/write havel.cfg as INI, so a TOML/YAML/JSON
+//   config file was unreadable, and nothing could transfer a live config into
+//   the state module's directories.
+// expected: every assertion passes, nothing printed on success.
+// Side-effect free: the live config is snapshotted and restored, so the
+//   script's writes never outlive it, and havel.cfg on disk is not rewritten.
+
+// The live config uses dot-separated keys ("Debug.VerboseKeyLogging"), so a
+// value is read with config.get, not a nested object path.
+BEFORE_PROBE = config.get("Debug.StateProbe", "unset")
+
+// --- toText: every format the build supports ----------------------------
+
+for fmt in state.formats() {
+    text = config.toText(fmt)
+    assert(text.len > 0, "toText(${fmt}) produced nothing")
+    assert(text.includes("Compiler") || text.includes("compiler"),
+           "toText(${fmt}) lost the sections: ${text[0:120]}")
+}
+
+// The default is the state module's default (TOML).
+tomlText = config.toText()
+assert(tomlText.includes("["), "default toText is TOML: ${tomlText[0:120]}")
+
+// --- toFile: a snapshot in any format ------------------------------------
+
+DIR = "${sys.tmpdir()}/havel_cfgbridge_${sys.pid()}"
+shell.env("HAVEL_STATE_PATH", DIR)
+p = config.toFile("${DIR}/snap.yaml")
+assert(fs.read(p).includes("Compiler"), "yaml snapshot on disk")
+p2 = config.toFile("${DIR}/snap.ini", "ini")
+assert(fs.read(p2).includes("["), "ini snapshot on disk")
+
+// --- toState/fromState round trip preserves values -----------------------
+
+// A known value in the live config.
+config.set("Debug.StateProbe", "original")
+written = config.toState("cfgbridge")
+assert(fs.read(written).includes("StateProbe"), "toState wrote the value")
+
+// A state store holds the SAME snapshot, read back through the state module.
+snap = state.use("cfgbridge")
+assert(snap.load("Debug.StateProbe") == "original", "state reads the config snapshot")
+
+// Changing the live config and pulling the snapshot back restores it.
+config.set("Debug.StateProbe", "changed")
+config.fromState("cfgbridge")
+assert(config.get("Debug.StateProbe") == "original", "fromState restored the value")
+
+// --- the bridge and state agree on the file ------------------------------
+
+// state.save into the same store produces a file the bridge can read.
+snap.save("Debug.Handwritten", "from_state")
+config.fromState("cfgbridge")
+assert(config.get("Debug.Handwritten") == "from_state",
+       "a state write is visible to config after fromState")
+
+// --- restore what the script changed -------------------------------------
+
+// Put back the one key the script set, so the live config is unchanged after
+// this test. The keys it created never existed in havel.cfg, and havel.cfg was
+// never written, so a later load sees the original file.
+config.set("Debug.StateProbe", BEFORE_PROBE)
+
+fs.remove_all(DIR)
+print("config_state_bridge passed")

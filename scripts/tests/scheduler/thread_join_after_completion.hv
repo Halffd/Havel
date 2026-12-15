@@ -1,0 +1,31 @@
+// Regression: joining an ALREADY-FINISHED target must deliver its result.
+//
+// A goroutine's result is published when it completes. A join that arrives
+// AFTER the target finished reads that published value instead of running
+// the target again or returning a null placeholder.
+//
+// Before the fix the completion result was never published: the join of an
+// already-finished target returned null (the placeholder the THREAD_JOIN
+// opcode pushed), so the target's return value was silently lost.
+//
+// Manual-run (scripts/tests/ is not auto-collected): it spawns a real
+// goroutine and joins it after it completed.
+
+target = thread.spawn(fn() {
+  sleep(100)
+  77
+})
+
+// Let the target finish before joining it.
+i = 0
+while i < 100 {
+  bc.tick()
+  i = i + 1
+}
+
+joined = thread.join(target)
+assert(joined == 77,
+       "join of an already-finished target must deliver the result, got " + str(joined))
+
+print("PASS: joining an already-finished target delivers its result")
+return 0

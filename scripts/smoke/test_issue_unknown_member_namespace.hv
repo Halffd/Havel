@@ -1,0 +1,99 @@
+// Regression: an unknown member on a module namespace silently resolved to
+// null instead of raising.
+//
+// Root cause (docs/known-issues/unknown-member-silently-null.md): the
+// CALL_METHOD unresolved arm pushed a null result for any receiver. On a
+// module namespace - window, process, fs, math, ... - the member set is
+// CLOSED: every function and constant the module publishes is a field of
+// the namespace object. A name that is not among them is a typo or a
+// removed API, so the call must raise at the call site.
+//
+// The old behaviour was actively harmful: `window.getPid()` returned null,
+// and the error surfaced later in whatever consumed it
+// ("__proc.kill() requires a number PID"), naming the consumer instead of
+// the typo.
+//
+// A host runtime_error is FATAL in this VM: it is not catchable by
+// try/catch (see scripts/smoke/test_extern_missing.hv for the same
+// reasoning). The assertion therefore runs the failing fixture as a CHILD
+// process and checks its exit code and output.
+//
+// Negative controls, both in-process (they cannot raise, so no child is
+// needed):
+//   1. a plain object's unknown property still resolves to null - the fix
+//      must not turn every missing key into an error;
+//   2. a KNOWN member of a module namespace still resolves and runs.
+//
+// The child is a full havel engine: it boots, loads the stdlib and
+// compiles the fixture. No per-child timeout: its failure mode is a crash
+// (exit 1), not a hang, and the parent bounds the whole script.
+use "fs"
+use "process"
+
+FIXTURE_DIR = "${sys.tmpdir()}/havel_unknown_member_${sys.pid()}"
+BAD_FIXTURE = "${FIXTURE_DIR}/unknown_member.hv"
+IMPORTED_FIXTURE = "${FIXTURE_DIR}/imported_member.hv"
+fs.mkdir(FIXTURE_DIR)
+
+// Locate the havel binary: HAVEL_BINARY wins when set; otherwise probe the
+// layouts hvtest uses (cwd = repo root, or cwd = the build dir).
+havel_bin = sys.env("HAVEL_BINARY")
+if !havel_bin || havel_bin == "" {
+    cwd = sys.cwd()
+    candidates = ["${cwd}/build-debug/havel", "${cwd}/build-release/havel", "${cwd}/havel"]
+    havel_bin = ""
+    for c in candidates {
+        if fs.exists(c) {
+            havel_bin = c
+            break
+        }
+    }
+    assert(havel_bin != "", "could not locate the havel binary from cwd ${cwd}")
+}
+
+// The typo from the known-issue report: window.getPid does not exist.
+fs.write(BAD_FIXTURE, """
+pid = window.getPid()
+print(pid)
+""")
+
+// The same typo reached through an imported namespace: `use "fs"` binds
+// fs to the module's namespace object, which is a different binding from
+// the global fs. The guard has to recognise both.
+fs.write(IMPORTED_FIXTURE, """
+use "fs"
+x = fs.noSuchFunction()
+print(x)
+""")
+
+// The children run headless: they inherit this process's environment, and
+// on a live desktop DISPLAY/WAYLAND_DISPLAY make every child pay the
+// display-connection retries.
+CHILD_ENV = "env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u XDG_RUNTIME_DIR HAVEL_HEADLESS=1"
+
+res = process.run("${CHILD_ENV} \"${havel_bin}\" \"${BAD_FIXTURE}\" 2>&1")
+assert(res.exitCode != 0,
+       "an unknown member of a module namespace must fail (got exit 0); output: ${res.stdout}")
+assert(res.stdout.find("getPid") >= 0,
+       "the failure must name the unknown member; output: ${res.stdout}")
+
+res2 = process.run("${CHILD_ENV} \"${havel_bin}\" \"${IMPORTED_FIXTURE}\" 2>&1")
+assert(res2.exitCode != 0,
+       "an unknown member of an imported namespace must fail (got exit 0); output: ${res2.stdout}")
+assert(res2.stdout.find("noSuchFunction") >= 0,
+       "the failure must name the unknown imported member; output: ${res2.stdout}")
+
+// Negative control 1: a plain object keeps the open member set. An
+// unknown property on it is still nil, not an error.
+plain = {a: 1}
+assert(plain.missing == nil,
+       "an unknown property on a plain object must still be nil")
+
+// Negative control 2: a known member of a module namespace still resolves.
+// window.exists is a registered host function.
+assert(type(window.exists) == "function",
+       "a known member of a module namespace must still resolve")
+
+fs.rm(FIXTURE_DIR)
+print("PASS: an unknown member of a module namespace raises; plain objects and known members are unaffected")
+return 0

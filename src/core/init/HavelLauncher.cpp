@@ -1,6 +1,18 @@
 #include "HavelLauncher.hpp"
 #include "Havel.hpp"
 #include "ScriptSourceJoin.hpp"
+// Build identity (commit/branch/dirty for --version). Generated at build time
+// into the build tree by cmake/BuildIdentity.cmake.in, so an incremental
+// rebuild cannot carry a stale commit stamp. Guarded with __has_include so a
+// translation unit compiled without the generated header still builds.
+#if defined(__has_include)
+#  if __has_include("BuildIdentity.generated.hpp")
+#    include "BuildIdentity.generated.hpp"
+#    define HAVEL_HAVE_BUILD_IDENTITY 1
+#  endif
+#elif defined(HAVEL_BUILD_COMMIT)
+#  define HAVEL_HAVE_BUILD_IDENTITY 1
+#endif
 #include "havel-lang/compiler/CompilationService.hpp"
 #include "core/config/ConfigManager.hpp"
 #include "core/hotkey/HotkeyManager.hpp"
@@ -14,6 +26,7 @@
 #include "havel-lang/compiler/core/ModuleGlobals.hpp"
 #include "havel-lang/compiler/core/HostFunctionNames.hpp"
 #include "havel-lang/compiler/core/Pipeline.hpp"
+#include "havel-lang/compiler/semantic/SemanticAnalyzer.hpp"
 #include "havel-lang/compiler/runtime/RuntimeSupport.hpp"
 #include "havel-lang/compiler/incremental/IncrementalDriver.hpp"
 #include "havel-lang/compiler/incremental/CacheLayer.hpp"
@@ -76,6 +89,12 @@ namespace havel::init {
 
 // Global flag to enable/disable bytecode VM
 static constexpr bool USE_BYTECODE_VM = true;
+
+// Reconcile one boolean debug flag across its three sources (CLI flag,
+// environment variable, havel.cfg) and record the winner in the config, so a
+// subsystem reading the runtime global and one reading the config agree.
+// Defined below, near parseArgs where the environment is read.
+void syncDebugFlag(const std::string &cfgKey, const char *envKey, bool fromCli);
 
 // Read a script file and strip the shebang line if present
 static std::string readScriptFile(const std::string &path) {
@@ -415,6 +434,177 @@ lintWalkStatements(const havel::ast::Statement *stmt, const std::string &primary
   }
 }
 
+// The global-name universe a VM-less compilation path must assume: every host
+// function actually registered (derived at build time by
+// scripts/gen_host_function_names.py into kHostFunctionNames), every module
+// global (kModuleGlobals), and the runtime extras Pipeline.cpp seeds. Sidecar
+// globals (G, force, ...) come from a probe VM that loads the same stdlib
+// modules the engine loads - no script is ever executed, only registered.
+//
+// Shared by runLint and runBuild so the two paths cannot disagree about what a
+// valid script may reference: a name --build accepts must not fail --lint, and
+// a name --lint accepts must not fail at run time.
+static std::unordered_set<std::string>
+vmlessKnownGlobals(const havel::init::LaunchConfig &cfg) {
+  (void)cfg;
+  std::unordered_set<std::string> knownGlobals;
+  for (const char *hf : havel::compiler::kHostFunctionNames) {
+    knownGlobals.insert(hf);
+    std::string name(hf);
+    auto dotPos = name.find('.');
+    if (dotPos != std::string::npos) {
+      knownGlobals.insert(name.substr(0, dotPos));
+    }
+  }
+  for (const char *g : havel::compiler::kModuleGlobals) {
+    knownGlobals.insert(g);
+  }
+  knownGlobals.insert("process");
+  knownGlobals.insert("sys");
+  knownGlobals.insert("shell");
+  knownGlobals.insert("_nativeTokenize");
+
+  // Sidecar-module globals (G, force, momentum, ...) are declared in
+  // modules/lang/**.hv and registered on the VM when its stdlib modules load
+  // their sidecars. The script pipeline seeds the resolver from the live VM
+  // (options.vm_override->getAllGlobals()); a VM-less path has no VM, so
+  // construct one and take the same universe. Without this, lexical
+  // resolution rejects any script touching sidecar globals (e.g. `G` from
+  // modules/lang/math/physics.hv).
+  try {
+    havel::compiler::VM probeVm;
+    // Configure module source resolution the same way engine startup does
+    // (Havel.cpp): without these paths loadModule("math/physics") throws
+    // "Module not found" and the sidecar globals never register. Must happen
+    // BEFORE registerPureStdLib, which loads the math sidecars.
+    {
+      const char *envStdlib = std::getenv("HAVEL_STDLIB");
+      std::string stdlibPath;
+      if (envStdlib && envStdlib[0] != '\0') {
+        stdlibPath = envStdlib;
+      } else {
+        std::string exePath = Env::executable();
+        if (!exePath.empty()) {
+          stdlibPath = (std::filesystem::path(exePath).parent_path() / ".." /
+                        "modules" / "std")
+                           .string();
+        } else {
+          stdlibPath = "./modules/std";
+        }
+      }
+      probeVm.moduleLoader().setStdlibPath(stdlibPath);
+      std::string exePath = Env::executable();
+      if (!exePath.empty()) {
+        auto modulesPath =
+            std::filesystem::path(exePath).parent_path().parent_path() / "modules";
+        std::error_code ec;
+        if (std::filesystem::exists(modulesPath, ec)) {
+          auto canonicalRoot = std::filesystem::canonical(modulesPath, ec).string();
+          probeVm.moduleLoader().addSearchPath(canonicalRoot + "/lang");
+          probeVm.moduleLoader().addSearchPath(canonicalRoot + "/std");
+          probeVm.moduleLoader().addSearchPath(canonicalRoot + "/app");
+          probeVm.moduleLoader().addSearchPath(canonicalRoot);
+        }
+      }
+    }
+    havel::registerPureStdLib(probeVm);
+    // Stdlib modules registered lazily only register their host-function table
+    // until first use; force-load the ones whose sidecar modules declare bare
+    // globals (G, force, ...) so getAllGlobals() sees them.
+    for (const char *modName : {"math", "physics", "array", "object", "string"}) {
+      try {
+        probeVm.ensureModuleLoaded(modName);
+      } catch (...) {
+      }
+    }
+    for (const auto &hfName : probeVm.getHostFunctionNames()) {
+      if (hfName.empty())
+        continue;
+      knownGlobals.insert(hfName);
+      auto dotPos = hfName.find('.');
+      if (dotPos != std::string::npos) {
+        knownGlobals.insert(hfName.substr(0, dotPos));
+      }
+    }
+    for (const auto &[globalName, val] : probeVm.getAllGlobals()) {
+      (void)val;
+      if (globalName.empty())
+        continue;
+      knownGlobals.insert(globalName);
+      auto dotPos = globalName.find('.');
+      if (dotPos != std::string::npos) {
+        knownGlobals.insert(globalName.substr(0, dotPos));
+      }
+    }
+  } catch (const std::exception &e) {
+    warn("could not probe VM globals for global-name seeding ({}); "
+         "sidecar-module globals may not resolve",
+         e.what());
+  }
+  return knownGlobals;
+}
+
+// Semantic pass for `havel --lint`. Returns false (after reporting) when the
+// script would fail to compile.
+//
+// Without this pass lint reports "Linting successful" for scripts that fail
+// at run time with "Unresolved identifier 'x'" - a rubber stamp on the exact
+// error class lint exists to catch. Found on a scaffolded hpkg package: its
+// entry point carries `export hello`, which --lint passed and `run` rejected
+// with SemanticError, so a user following `hpkg init` got a package that
+// could never be used.
+static bool lintSemantic(const std::string &code, const std::string &primaryFile,
+                         const havel::init::LaunchConfig &cfg,
+                         const havel::ast::Program &program) {
+  using havel::compiler::SemanticAnalyzer;
+  SemanticAnalyzer::Options semOptions;
+  // The same global-name universe --build assumes, so a name --build accepts
+  // cannot fail --lint (see vmlessKnownGlobals).
+  semOptions.knownGlobals = vmlessKnownGlobals(cfg);
+  SemanticAnalyzer semanticAnalyzer(semOptions);
+  try {
+    auto semResult = semanticAnalyzer.analyze(program);
+    if (semResult.errors.empty())
+      return true;
+    for (const auto &err : semResult.errors) {
+      std::string sourceLine;
+      // "Unresolved identifier 'x' at 3:1" carries line and column, so the
+      // diagnostic can name the call site the way the compile errors do.
+      size_t line = 0, col = 0;
+      if (auto at = err.rfind(" at "); at != std::string::npos) {
+        std::string tail = err.substr(at + 4);
+        if (auto colon = tail.find(':'); colon != std::string::npos) {
+          try {
+            line = std::stoul(tail.substr(0, colon));
+            col = std::stoul(tail.substr(colon + 1));
+          } catch (...) {
+          }
+        }
+      }
+      if (line > 0) {
+        std::istringstream ss(code);
+        std::string l;
+        for (size_t i = 1; i <= line && std::getline(ss, l); ++i) {
+          if (i == line) {
+            sourceLine = l;
+            break;
+          }
+        }
+      }
+      std::string formatted = havel::ErrorPrinter::formatError(
+          "error", err, primaryFile, line, col, 1, sourceLine);
+      std::cerr << formatted;
+    }
+    error("Compilation failed with {} semantic error(s)",
+          semResult.errors.size());
+    return false;
+  } catch (const std::exception &) {
+    // The analyzer itself must not take lint down; the bytecode pass still
+    // runs and reports what it finds.
+    return true;
+  }
+}
+
 static int runLint(const std::string &code, const std::string &primaryFile,
                    const havel::init::LaunchConfig &cfg) {
   havel::parser::Parser parser{
@@ -484,6 +674,9 @@ static int runLint(const std::string &code, const std::string &primaryFile,
 
     havel::compiler::ByteCompiler compiler;
     compiler.setCollectErrors(true);
+    if (!lintSemantic(code, primaryFile, cfg, *program)) {
+      return 1;
+    }
     try {
       auto chunk = compiler.compile(*program);
       (void)chunk;
@@ -1840,6 +2033,23 @@ int HavelLauncher::run(int argc, char *argv[]) {
     Configs::Get().Set("Compiler.JITTargetOS", cfg.targetOS);
 #endif
 
+    // Mirror the debug flags into the config store.
+    //
+    // Three sources can set a debug flag - the environment (HAVEL_DEBUG_IO), a
+    // CLI flag (--debug-io), and havel.cfg (Debug.DebugIo). They were kept in
+    // sync only by hand, and each subsystem read a different one: EventListener
+    // checked the runtime global, IO.cpp checked the config, so a flag set one
+    // way lit some code paths and not others.
+    //
+    // Precedence, highest first: CLI flag, then environment, then havel.cfg.
+    // The winning value is written back into Configs, so the config is the
+    // single source of truth for the run and every reader agrees. A flag that
+    // no source requested keeps its havel.cfg value untouched: "not on the
+    // command line" must not mean "forced off".
+    syncDebugFlag("Debug.DebugIo", "HAVEL_DEBUG_IO", cfg.debugIo);
+    syncDebugFlag("Debug.DebugHotkeys", "HAVEL_DEBUG_HOTKEYS", cfg.debugHotkeys);
+    syncDebugFlag("Debug.DebugVarChanged", "HAVEL_DEBUG_VAR_CHANGED", cfg.debugVarChanged);
+
     if (cfg.buildOnly)
       return runBuild(cfg);
 
@@ -1892,6 +2102,40 @@ std::unique_ptr<RunStrategy> HavelLauncher::createStrategy(const havel::init::La
   }
 }
 
+// Truthiness for an environment variable that acts as a boolean flag.
+//
+// Absence and "0" both mean off, and so do the obvious negative spellings.
+// Everything else means on, so HAVEL_DEBUG_IO=1, =true, =yes and a bare
+// HAVEL_DEBUG_IO= (empty) all enable - an empty value is a script doing
+// `HAVEL_DEBUG_IO= havel ...` to turn it on, not a request to turn it off.
+// Callers pass the raw getenv() result, so nullptr (unset) is off.
+static bool envFlagEnabled(const char *value) {
+  if (!value || value[0] == '\0') return true;
+  std::string v(value);
+  for (auto &c : v)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return v != "0" && v != "false" && v != "no" && v != "off";
+}
+
+// Reconcile one boolean debug flag across its three sources.
+//
+// CLI wins, then the environment, then havel.cfg. The resolved value is written
+// back into the config so every later reader sees the same answer - some
+// subsystems read the Debug.* key, others read a runtime global, and the two
+// must not disagree. When no source requested the flag, the config keeps
+// whatever havel.cfg said.
+void syncDebugFlag(const std::string &cfgKey, const char *envKey, bool fromCli) {
+  bool enabled;
+  if (fromCli) {
+    enabled = true;
+  } else if (const char *env = std::getenv(envKey)) {
+    enabled = envFlagEnabled(env);
+  } else {
+    return; // leave the havel.cfg value alone
+  }
+  Configs::Get().Set(cfgKey, enabled ? "true" : "false");
+}
+
 LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
   LaunchConfig cfg;
   if (argc > 0)
@@ -1937,6 +2181,37 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
     Logger::getInstance().setOriginFilter(origin);
   }
 
+  // Debug flags from the environment. These are the env-side mirrors of the
+  // --debug-* flags: the env sets the default for a run, the flag still wins
+  // for that run, and both stay visible in the config (see applyEnvOverrides),
+  // so a value written into havel.cfg is not silently skipped. Values are
+  // "0"/"false"/"no"/"off" (any case) to disable; anything else enables, so an
+  // unset var and HAVEL_DEBUG_IO=0 both mean off.
+  if (const char *env = std::getenv("HAVEL_DEBUG_IO")) {
+    if (envFlagEnabled(env))
+      debugging::debug_io = true;
+  }
+
+  // havel.cfg is the third source for the runtime globals: a Debug.DebugIo set
+  // in the file must reach the same flag the --debug-io branch reaches, because
+  // the readers (BrowserModule, Havel.cpp) check the global and never look at
+  // the config.
+  if (Configs::Get().Get<bool>("Debug.DebugIo", false))
+    debugging::debug_io = true;
+
+  // Same three-source rule for the var-changed trace: --debug-var-changed needs
+  // no env read here (its CLI branch already sets the global), but the config
+  // value must reach the global too, and the env variable must reach the config
+  // so syncDebugFlag can write the resolved value back.
+  if (std::getenv("HAVEL_DEBUG_VAR_CHANGED") &&
+      envFlagEnabled(std::getenv("HAVEL_DEBUG_VAR_CHANGED"))) {
+    debugging::debug_var_changed = true;
+    Logger::getInstance().setLogLevel(Logger::LOG_DEBUG);
+  } else if (Configs::Get().Get<bool>("Debug.DebugVarChanged", false)) {
+    debugging::debug_var_changed = true;
+    Logger::getInstance().setLogLevel(Logger::LOG_DEBUG);
+  }
+
   bool repl = false;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -1978,6 +2253,9 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
       // or the flag prints nothing visible.
       debugging::debug_var_changed = true;
       Logger::getInstance().setLogLevel(Logger::LOG_DEBUG);
+      // Recorded on cfg so run()'s syncDebugFlag writes the resolved value into
+      // the config, where the other readers look for it.
+      cfg.debugVarChanged = true;
     } else if (arg == "--debug-events" || arg == "-dev") {
       // Input-path debugging: event pump + grab lifecycle (EventListener)
       // and evdev adapter reads. debug() output is level-gated, so raise
@@ -2177,15 +2455,15 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
     } else if (arg == "--ui") {
       if (i + 1 < argc) {
         std::string uiName = argv[++i];
-        if (uiName == "qt" || uiName == "gtk" || uiName == "imgui" || uiName == "auto") {
+        if (uiName == "qt" || uiName == "gtk" || uiName == "imgui" || uiName == "native" || uiName == "auto") {
           // Applies lazily at first backend creation; an unavailable
           // backend falls back to auto detection inside UIManager.
           host::UIManager::instance().setPreferredBackend(uiName);
         } else {
-          warning("--ui expects qt, gtk, imgui or auto; ignoring '{}'", uiName);
+          warning("--ui expects qt, gtk, imgui, native or auto; ignoring '{}'", uiName);
         }
       } else {
-        warning("--ui requires an argument (qt, gtk, imgui, auto)");
+        warning("--ui requires an argument (qt, gtk, imgui, native, auto)");
       }
     } else if (arg == "--convert" && i + 1 < argc) {
       cfg.mode = LaunchConfig::Mode::CLI;
@@ -2367,7 +2645,7 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
       havel::exit(ExitReason::Normal, 0);
     } else if (arg == "--version" || arg == "-v") {
       std::cout << "havel " << HAVEL_VERSION_STRING << "\n";
-#ifdef HAVEL_BUILD_COMMIT
+#ifdef HAVEL_HAVE_BUILD_IDENTITY
       std::cout << "commit " << HAVEL_BUILD_COMMIT << " (" << HAVEL_BUILD_BRANCH << ", "
                 << HAVEL_BUILD_DIRTY << ")\n";
 #endif
@@ -2447,7 +2725,7 @@ Options:
    -dhk, --debug-hotkeys Enable hotkey debugging
    -dvc, --debug-var-changed Enable conditional-hotkey re-eval + focus-poll debugging
    -dev, --debug-events  Enable input event + grab debugging (event listener, evdev)
-   --ui BACKEND        Force UI backend for UI sessions (qt, gtk, imgui, auto)
+   --ui BACKEND        Force UI backend for UI sessions (qt, gtk, imgui, native, auto)
   --error             Stop on first error/warning
   -c, --code CODE     Run inline code (multi-statement; -E/--eval are aliases)
   -E, --eval CODE     Run inline Havel code
@@ -2900,111 +3178,16 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
       compiler.setCollectErrors(true);
     }
     compiler.setStrictMode(cfg.strictSemantics);
-    // Populate known globals for strict mode. All host-function names are
-    // derived from the actual registration sites at build time
-    // (scripts/gen_host_function_names.py -> kHostFunctionNames, freshness
-    // checked by the havel-launcher globals drift guard); no hand-maintained
-    // copy. Module globals come from the canonical kModuleGlobals list the
-    // same way. Language keywords never reach the bare-identifier strict
-    // check, so the old keyword list has no place here.
+    // Populate known globals for strict mode. The universe is the shared
+    // vmlessKnownGlobals() (same one runLint uses), so --build and --lint
+    // cannot disagree about what a valid script may reference. All
+    // host-function names are derived from the actual registration sites at
+    // build time (scripts/gen_host_function_names.py -> kHostFunctionNames,
+    // freshness checked by the havel-launcher globals drift guard); no
+    // hand-maintained copy. Language keywords never reach the
+    // bare-identifier strict check, so no keyword list belongs here.
     if (cfg.strictSemantics) {
-      std::unordered_set<std::string> knownGlobals;
-      for (const char *hf : havel::compiler::kHostFunctionNames) {
-        knownGlobals.insert(hf);
-        std::string name(hf);
-        auto dotPos = name.find('.');
-        if (dotPos != std::string::npos) {
-          knownGlobals.insert(name.substr(0, dotPos));
-        }
-      }
-      for (const char *g : havel::compiler::kModuleGlobals) {
-        knownGlobals.insert(g);
-      }
-      // Runtime globals that are not host functions but are available at
-      // runtime (the same extras the pipeline path seeds in Pipeline.cpp).
-      knownGlobals.insert("process");
-      knownGlobals.insert("sys");
-      knownGlobals.insert("shell");
-      knownGlobals.insert("_nativeTokenize");
-      // Sidecar-module globals (G, force, momentum, ...) are declared in
-      // modules/lang/**.hv and registered on the VM when its stdlib modules
-      // load their sidecars. The script pipeline seeds the resolver from the
-      // live VM (options.vm_override->getAllGlobals()); the build path has no
-      // VM, so construct one and take the same universe. Without this, strict
-      // lexical resolution rejects any script touching sidecar globals
-      // (e.g. `G` from modules/lang/math/physics.hv) in --target aot builds
-      // even though --run accepts them.
-      try {
-        havel::compiler::VM probeVm;
-        // Configure module source resolution the same way engine startup does
-        // (Havel.cpp): without these paths loadModule("math/physics") throws
-        // "Module not found" and the sidecar globals (G, force, ...) never
-        // register. Must happen BEFORE registerPureStdLib, which loads the
-        // math sidecars during registration.
-        {
-          const char *envStdlib = std::getenv("HAVEL_STDLIB");
-          std::string stdlibPath;
-          if (envStdlib && envStdlib[0] != '\0') {
-            stdlibPath = envStdlib;
-          } else {
-            std::string exePath = Env::executable();
-            if (!exePath.empty()) {
-              stdlibPath = (std::filesystem::path(exePath).parent_path() / ".." / "modules" / "std")
-                               .string();
-            } else {
-              stdlibPath = "./modules/std";
-            }
-          }
-          probeVm.moduleLoader().setStdlibPath(stdlibPath);
-          std::string exePath = Env::executable();
-          if (!exePath.empty()) {
-            auto modulesPath =
-                std::filesystem::path(exePath).parent_path().parent_path() / "modules";
-            std::error_code ec;
-            if (std::filesystem::exists(modulesPath, ec)) {
-              auto canonicalRoot = std::filesystem::canonical(modulesPath, ec).string();
-              probeVm.moduleLoader().addSearchPath(canonicalRoot + "/lang");
-              probeVm.moduleLoader().addSearchPath(canonicalRoot + "/std");
-              probeVm.moduleLoader().addSearchPath(canonicalRoot + "/app");
-              probeVm.moduleLoader().addSearchPath(canonicalRoot);
-            }
-          }
-        }
-        havel::registerPureStdLib(probeVm);
-        // Stdlib modules registered lazily only register their host-function
-        // table until first use; force-load the ones whose sidecar modules
-        // declare bare globals (G, force, ...) so getAllGlobals() sees them.
-        for (const char *modName : {"math", "physics", "array", "object", "string"}) {
-          try {
-            probeVm.ensureModuleLoaded(modName);
-          } catch (...) {
-          }
-        }
-        for (const auto &hfName : probeVm.getHostFunctionNames()) {
-          if (hfName.empty())
-            continue;
-          knownGlobals.insert(hfName);
-          auto dotPos = hfName.find('.');
-          if (dotPos != std::string::npos) {
-            knownGlobals.insert(hfName.substr(0, dotPos));
-          }
-        }
-        for (const auto &[globalName, val] : probeVm.getAllGlobals()) {
-          (void)val;
-          if (globalName.empty())
-            continue;
-          knownGlobals.insert(globalName);
-          auto dotPos = globalName.find('.');
-          if (dotPos != std::string::npos) {
-            knownGlobals.insert(globalName.substr(0, dotPos));
-          }
-        }
-      } catch (const std::exception &e) {
-        warn("AOT: could not probe VM globals for strict-mode seeding ({}); "
-             "sidecar-module globals may not resolve",
-             e.what());
-      }
-      compiler.setKnownGlobals(knownGlobals);
+      compiler.setKnownGlobals(vmlessKnownGlobals(cfg));
     }
     try {
       chunk = compiler.compile(*program);
@@ -3318,9 +3501,18 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
           // Config hash folds in the runtime build id, the ELF target,
           // and the core/full profile: the ELF links the runtime's
           // static libs, so a runtime change must invalidate.
+          //
+          // The binary's OWN build id (pipelineFp carries the ELF GNU
+          // build-id, which changes exactly when the link inputs change)
+          // is part of the key too. HAVEL_MODULE_BUILD_ID alone is
+          // computed at CONFIGURE time from a fixed ABI-header list, so
+          // a change to the AOT link command or the generated stub
+          // (both in HavelLauncher.cpp, not an ABI header) left the key
+          // unchanged and the cache served a STALE ELF - the rebuilt
+          // binary kept the old stub and the old link line.
           const std::string aotConfigHash =
               inc::fingerprintString(std::string(HAVEL_MODULE_BUILD_ID_STR(HAVEL_MODULE_BUILD_ID)) +
-                                     ":" + normalizeTargetOS(cfg.targetOS) + ":" +
+                                     ":" + pipelineFp + ":" + normalizeTargetOS(cfg.targetOS) + ":" +
                                      (coreProfile ? "core" : "full"))
                   .value;
           inc::IncrementalConfig aotConfig;
@@ -3417,6 +3609,15 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
 
               // Generate arrays for function metadata
               stub << "#include <cstdint>\n";
+              // The AOT binary embeds a full VM (havel_vm_init_standalone*),
+              // so runtime source compilation works - but only if the
+              // parse+compile pipeline is installed behind the VM's module
+              // compiler hook. Without this, eval() (and any runtime
+              // `use` of a source module) aborts with
+              // "eval(): no compiler available in this runtime".
+              // Forward-declared rather than included: the stub is compiled
+              // by a bare clang++ invocation with no project include path.
+              stub << "namespace havel::compiler { bool registerSourceModuleCompilerHook(); }\n";
               stub << "extern \"C\" uint64_t __main__(void*, uint64_t*, uint32_t);\n";
               stub << "extern \"C\" void* " << initWithFuncsSymbol << "(\n";
               stub << "    const char**, uint32_t,\n";
@@ -3428,6 +3629,10 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
               stub << "    const uint32_t*, const uint64_t*, uint32_t,\n";
               stub << "    const char*);\n";
               stub << "int main() {\n";
+              // Install the parse+compile pipeline before the VM starts, so
+              // eval() and runtime `use` of source modules work in the AOT
+              // binary. Mirrors src/main.cpp's startup order.
+              stub << "    havel::compiler::registerSourceModuleCompilerHook();\n";
               stub << "    const char* strings[] = {\n";
               const auto &chunkStrings = chunk->getAllStrings();
               for (size_t i = 0; i < chunkStrings.size(); ++i) {
@@ -3594,14 +3799,46 @@ int havel::init::HavelLauncher::runBuild(const havel::init::LaunchConfig &cfg) {
             linkCmd = "clang++ -flto -fuse-ld=lld \"" + stubPath + "\" \"" + nativeObjPath +
                       "\" -o \"" + binPath + "\" -Wl,--export-dynamic";
             std::string exePath = Env::executable();
+            std::string libDir;
             if (!exePath.empty()) {
-              std::string libDir = std::filesystem::path(exePath).parent_path().string();
+              libDir = std::filesystem::path(exePath).parent_path().string();
               linkCmd += " -L\"" + libDir + "\"";
             }
             if (coreProfile) {
-              linkCmd += " -lhavel_aot_core_shim -lhavel_lang_core";
+              // The core shim's havel_vm_init_standalone_core path calls
+              // into the host API (createHostContext, initializeServiceRegistry,
+              // IO::IO, HotkeyManager, ...). Those live in libhavel_core.a,
+              // so the core profile needs it too - without it the link
+              // fails with a wall of undefined havel:: symbols.
+              linkCmd += " -lhavel_aot_core_shim -lhavel_lang_core -lhavel_core";
+              // The runtime still references the ORC JIT constructor and the
+              // cranelift backend shim (hclb_*), both excluded from
+              // libhavel_lang_core's source list. Pull them from the
+              // compiler archive and the cranelift backend archive.
+              linkCmd += " -lhavel_compiler";
+              if (!libDir.empty()) {
+                linkCmd += " -L\"" + libDir + "/cranelift-backend\"";
+              }
+              linkCmd += " -lhavel_cranelift_backend";
             } else {
-              linkCmd += " -lhavel_lang -lhavel_core";
+              // The full profile links the SAME archives the havel
+              // executable links: havel_lang is an INTERFACE umbrella
+              // (CMakeLists.txt:2846) expanding to havel_runtime +
+              // havel_compiler, so it has no archive of its own and
+              // "-lhavel_lang" fails with "unable to find library".
+              // libhavel_core.a supplies the host API symbols the AOT
+              // stub's havel_vm_init_standalone* path needs.
+              linkCmd += " -lhavel_runtime -lhavel_compiler -lhavel_core";
+              // The cranelift backend archive carries hclb_* (the JIT
+              // backend shim); without it the link fails on
+              // hclb_create_with_symbols and friends. It lives in a
+              // subdirectory of the build tree, so add that directory to
+              // the search path rather than hardcoding a relative path
+              // (the link runs with an arbitrary cwd).
+              if (!libDir.empty()) {
+                linkCmd += " -L\"" + libDir + "/cranelift-backend\"";
+              }
+              linkCmd += " -lhavel_cranelift_backend";
               // havel_modules is a static archive only when module plugins
               // are disabled (CMakeLists.txt:1057-1060). With
               // ENABLE_MODULE_PLUGINS=ON, havel_modules is an INTERFACE

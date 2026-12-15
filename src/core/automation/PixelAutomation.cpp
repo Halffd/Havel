@@ -16,8 +16,10 @@
 #include "core/io/IO.hpp"
 #include "core/automation/ScreenCapture.hpp"
 #include "core/window/WindowManager.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <stdexcept>
 #include <thread>
 
 #ifdef LINUX_USED
@@ -351,6 +353,68 @@ ImageMatch PixelAutomation::findImage(const std::string &imagePath,
                 templateImg.cols, templateImg.rows, best.confidence);
 #else
     (void)imagePath; (void)region; (void)threshold;
+    return ImageMatch();
+#endif
+}
+
+ImageMatch PixelAutomation::imageSearch(const std::string &imagePath,
+                                        const ScreenRegion &region,
+                                        const ImageSearchOptions &options) {
+#ifdef HAVE_OPENCV
+    cv::Mat templateImg = cv::imread(imagePath, cv::IMREAD_COLOR);
+    if (templateImg.empty()) {
+        throw std::runtime_error("imageSearch: cannot load or decode template: " + imagePath);
+    }
+
+    cv::Mat captured = impl_->captureScreenInternal();
+    if (captured.empty()) return ImageMatch();
+
+    cv::Rect searchBounds(0, 0, captured.cols, captured.rows);
+    if (region.w > 0 && region.h > 0) {
+        searchBounds = impl_->toCvRect(region) & searchBounds;
+        if (searchBounds.empty()) return ImageMatch();
+    }
+    cv::Mat screen = captured(searchBounds);
+    if (templateImg.cols > screen.cols || templateImg.rows > screen.rows) {
+        return ImageMatch();
+    }
+
+    cv::Mat mask;
+    if (options.hasTransparency) {
+        mask = cv::Mat(templateImg.size(), CV_8UC1);
+        for (int y = 0; y < templateImg.rows; ++y) {
+            for (int x = 0; x < templateImg.cols; ++x) {
+                const cv::Vec3b pixel = templateImg.at<cv::Vec3b>(y, x);
+                const bool transparent =
+                    pixel[0] == options.transparency.b &&
+                    pixel[1] == options.transparency.g &&
+                    pixel[2] == options.transparency.r;
+                mask.at<uchar>(y, x) = transparent ? 0 : 255;
+            }
+        }
+        if (cv::countNonZero(mask) == 0) return ImageMatch();
+    }
+
+    cv::Mat result;
+    if (mask.empty()) {
+        cv::matchTemplate(screen, templateImg, result, cv::TM_SQDIFF_NORMED);
+    } else {
+        cv::matchTemplate(screen, templateImg, result, cv::TM_SQDIFF_NORMED, mask);
+    }
+
+    double minDifference = 0.0, maxDifference = 0.0;
+    cv::Point best;
+    cv::minMaxLoc(result, &minDifference, &maxDifference, &best, nullptr);
+    const float confidence = std::clamp(
+        1.0f - static_cast<float>(minDifference), 0.0f, 1.0f);
+    if (confidence < options.confidenceThreshold()) return ImageMatch();
+
+    return ImageMatch(true, searchBounds.x + best.x, searchBounds.y + best.y,
+                      templateImg.cols, templateImg.rows, confidence);
+#else
+    (void)imagePath;
+    (void)region;
+    (void)options;
     return ImageMatch();
 #endif
 }

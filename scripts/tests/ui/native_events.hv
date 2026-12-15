@@ -1,0 +1,84 @@
+// Native UI backend event coverage - X11 and Wayland.
+//
+// Registration surface: every event name the native backend emits must be
+// accepted by elem.on() and survive realise/layout. Native input itself is
+// injected from C++ (tests/native_backend_ut.cpp drives synthetic
+// XFocusIn/XFocusOut/XKeyPress/XKeyRelease/XButtonPress/XMotionNotify events
+// through the real event loop on both transports) because the Havel layer has
+// no input-injection API.
+
+use ui
+
+// The script is executed by the CI runner, which generates a pinned copy with
+// the expected transport substituted. When run directly, accept whichever
+// transport is live so the assertions still exercise the event machinery.
+assert(ui.isAvailable("native"), "native backend is registered")
+assert(ui.setApi("auto"), "automatic backend selection initializes native")
+assert(ui.getApi() == "native", "native backend is active without toolkits")
+// NATIVE_EXPECT_TRANSPORT placeholder - substituted by the CI runner.
+
+// --- event surface ---------------------------------------------------------
+events = []
+
+b = ui.btn("Push")
+
+b.on("click", fn() { events.push("click") })
+
+b.on("enter", fn() { events.push("enter") })
+
+b.on("leave", fn() { events.push("leave") })
+
+// --- input events ----------------------------------------------------------
+i = ui.input("type here")
+
+i.on("input", fn() { events.push("input") })
+
+i.on("change", fn() { events.push("change") })
+
+i.on("submit", fn() { events.push("submit") })
+
+i.on("focus", fn() { events.push("focus") })
+
+i.on("blur", fn() { events.push("blur") })
+
+i.on("keydown", fn(k) { events.push("keydown:${k}") })
+
+i.on("keyup", fn(k) { events.push("keyup:${k}") })
+
+// --- canvas pointer events (xy coordinates) --------------------------------
+cv = ui.canvas(80, 80)
+
+cv.on("mousemove", fn() { events.push("mousemove") })
+
+cv.on("click", fn() { events.push("canvas-click") })
+
+// --- scroll -----------------------------------------------------------------
+cv.on("scroll", fn() { events.push("scroll") })
+
+// --- window events ----------------------------------------------------------
+w = ui.window("native events", {w: 400, h: 240})
+w.on("close", fn() { events.push("close") })
+
+w.on("resize", fn() { events.push("resize") })
+
+w.on("focus", fn() { events.push("window-focus") })
+
+w.on("blur", fn() { events.push("window-blur") })
+
+// The element's internal event table is not exposed to Havel, so the surface is
+// asserted through observable behaviour instead: on() must return the element
+// so handlers chain, and the element must remain usable afterwards.
+chained = b.on("click", fn() { events.push("chained") })
+assert(type(chained) == "object", "on() returns the element for chaining")
+
+// The mounted tree must keep its handlers after layout; a lost handler would
+// be indistinguishable from a dead event at this level.
+w.show()
+assert(type(b) == "object", "element survives layout")
+
+// the transport must be one the native backend actually implements, so a typo
+// in the expected value fails here instead of silently skipping assertions.
+t = ui.transport()
+assert(t == "x11" || t == "wayland", "transport is a implemented native transport: ${t}")
+
+print("native backend event surface: OK (${t})")

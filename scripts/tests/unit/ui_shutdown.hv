@@ -3,7 +3,7 @@
 //      backend would crash at process exit in headless automation.
 // Expected: repeated calls are no-ops and leave the module usable.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()

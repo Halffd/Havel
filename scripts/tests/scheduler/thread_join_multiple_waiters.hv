@@ -1,0 +1,48 @@
+// Regression: several goroutines joining the SAME target must all resume.
+//
+// The completion path collects every goroutine parked on a THREAD_JOIN of
+// the finished target and wakes each of them. A single-waiter test cannot
+// catch a defect that only wakes the FIRST waiter, so this test parks two
+// independent goroutines on one shared target and requires both to wake
+// with the same result.
+//
+// Before the fix nothing ever unparked a THREAD_JOIN waiter at all: the
+// joining goroutines stayed suspended forever and neither flag was set.
+//
+// Manual-run (scripts/tests/ is not auto-collected): it spawns real
+// goroutines and joins across a suspension.
+
+target = thread.spawn(fn() {
+  sleep(200)
+  55
+})
+
+first = nil
+second = nil
+first_done = false
+second_done = false
+
+waiter1 = go {
+  first = thread.join(target)
+  first_done = true
+}
+
+waiter2 = go {
+  second = thread.join(target)
+  second_done = true
+}
+
+// Drive the scheduler until both joins complete.
+i = 0
+while (!first_done || !second_done) && i < 400 {
+  bc.tick()
+  i = i + 1
+}
+
+assert(first_done, "the first joining goroutine must resume after the target completes")
+assert(second_done, "the second joining goroutine must resume after the target completes")
+assert(first == 55, "the first join must deliver the target's result, got " + str(first))
+assert(second == 55, "the second join must deliver the target's result, got " + str(second))
+
+print("PASS: every goroutine joining the same target resumes with the result")
+return 0

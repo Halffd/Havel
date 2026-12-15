@@ -46,6 +46,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <sstream>
 #include <cstdlib>
 #include <algorithm>
 #include <stdexcept>
@@ -226,6 +227,27 @@ public:
       vm_->moduleLoader().setStdlibPath(stdlibPath);
     }
 
+    // HAVEL_MODULE_PATH: extra module search paths, colon-separated.
+    //
+    // Added BEFORE the built-in roots below, because the loader scans its
+    // search paths in insertion order and takes the first match: a user's
+    // mymod.hv in $HAVEL_MODULE_PATH shadows an identically named module in
+    // the installed stdlib rather than the reverse. Same rule Havel::initialize
+    // uses, so `havel run` and the app entry point agree.
+    //
+    // Entries are canonicalised when they resolve and used verbatim when they
+    // do not, so a path created after startup still works.
+    if (const char *envModulePath = std::getenv("HAVEL_MODULE_PATH")) {
+      std::stringstream mp(envModulePath);
+      std::string entry;
+      while (std::getline(mp, entry, ':')) {
+        if (entry.empty()) continue;
+        std::error_code ec;
+        auto canonical = std::filesystem::weakly_canonical(entry, ec);
+        vm_->moduleLoader().addSearchPath(ec ? entry : canonical.string());
+      }
+    }
+
     // Add module search paths so `use "lexer"` etc. resolve at runtime.
     // Resolves the source-tree layout (<exe>/../modules) and, when that is
     // absent, the system-install layout (<prefix>/share/havel/modules).
@@ -349,7 +371,62 @@ public:
             delete payload;
             if (!vm_)
               return;
+            compiler::VM *vm_raw = vm_.get();
             try {
+              // Drop callbacks for intervals stopped / timeouts cancelled
+              // after their TIMER_FIRE event was queued. This handler WINS
+              // the onEvent slot in every HavelEngine-based mode (it is
+              // registered AFTER vm_->setEventQueue, overwriting the VM's
+              // own handler), so the c5ccbf0f timer_id guard in
+              // executePendingTimerCallbacks never runs here — without
+              // this check, queued fires executed their bodies after the
+              // script's stop()/cancel() had returned ("says interval
+              // stopped, but interval didnt stop"). The heap objects
+              // survive until GC sweeps them; their flags are the
+              // authoritative cancellation signal.
+              if (!is_timeout) {
+                // interval fire: payload.timer_id is the IntervalRef id
+                // (both fromClosure and fromCallbackId interval
+                // producers set it to the interval id)
+                auto *interval = vm_raw->getHeap().interval(fire.timer_id);
+                if (!interval || !interval->isRunning()) {
+                  ::havel::debug("[HavelEngine] dropping TIMER_FIRE for "
+                                 "stopped/removed interval id={}",
+                                 fire.timer_id);
+                  return;
+                }
+              } else {
+                auto *timeout = vm_raw->getHeap().timeout(fire.timer_id);
+                if (!timeout || timeout->isCancelled()) {
+                  ::havel::debug("[HavelEngine] dropping TIMER_FIRE for "
+                                 "cancelled/removed timeout id={}",
+                                 fire.timer_id);
+                  return;
+                }
+              }
+              // Per-callback work bound. When no total budget is
+              // configured (max_instructions_ == 0, the production-daemon
+              // default), a timer body could loop forever and wedge the
+              // whole pump — proven 2026-12-03: an interval body with an
+              // infinite loop hung the process (RC=124). Arm a default of
+              // 50M instructions for the callback scope (matching hvtest's
+              // default), restore after. When a limit IS configured
+              // (hvtest), leave it alone.
+              const uint64_t saved_max = vm_raw->maxInstructions();
+              const bool budget_owner = (saved_max == 0);
+              if (budget_owner) {
+                vm_raw->setMaxInstructions(50000000ULL);
+              }
+              struct BudgetRestore {
+                compiler::VM *vm;
+                uint64_t saved;
+                bool own;
+                ~BudgetRestore() {
+                  if (own) {
+                    vm->setMaxInstructions(saved);
+                  }
+                }
+              } budget_restore{vm_raw, saved_max, budget_owner};
               compiler::Value result = fire.has_callback_id
                                            ? vm_->invokeCallback(fire.callback_id, {})
                                            : vm_->callFunction(fire.closure, {});
@@ -1139,6 +1216,14 @@ public:
       const_cast<HostContext &>(*hostContext_).eventRuntime = nullptr;
     }
     if (vm_) {
+      // Flush queued tier-2 compiles WHILE the JIT is still attached.
+      // HAVEL_TIER2_FLUSH=1 asks for a shutdown drain, but ~VM() cannot do
+      // it: setJITCompiler(nullptr) below releases backend_, and
+      // drainPendingTier2Compiles returns at its !backend_ guard. Without
+      // this the queue a whole run spent filling is dropped uncompiled and
+      // tier2_compiled stays 0 on every run - the LLVM optimizing tier is
+      // then never exercised by anything, gate or run.
+      vm_->flushTier2Queue();
 #ifdef HAVEL_ENABLE_LLVM
       // Drop the backend view before the VM deletes the JIT it owns.
       backend_.reset();
@@ -1724,7 +1809,12 @@ private:
         if (std::getenv("HAVEL_TRACE_SCHED_STALL")) {
           static time_t s_last_stall_log = 0;
           time_t now_sec = ::time(nullptr);
-          if (now_sec != s_last_stall_log) {
+          // Gate on a genuine lost-wakeup shape (hasStallIndicator), not
+          // on pickNext-null alone: a fully-idle hotkey daemon parks every
+          // persistent goroutine in Suspended+HotkeyWait by design, and
+          // dumping that 200+ times a second trained everyone to ignore
+          // the signal the diagnostic exists to catch.
+          if (now_sec != s_last_stall_log && sched->hasStallIndicator()) {
             s_last_stall_log = now_sec;
             sched->dumpGoroutineStates("HavelEngine-pickNext-null stall");
           }
@@ -1818,8 +1908,7 @@ private:
             // Replace placeholder null with actual resume_value.
             // deliverResumeValue wraps channel-iterator resumes (Pending
             // marker) into the {first,second,done} object the loop expects.
-            if (g->wait_handle.type != compiler::Scheduler::AwaitableType::NONE &&
-                g->wait_handle.type != compiler::Scheduler::AwaitableType::SLEEP) {
+            if (g->wait_handle.awaiting_event()) {
               vm_->deliverResumeValue(g->wait_handle.type, g->wait_handle.resume_value,
                                       g->wait_handle.target_id, g->channel_iter_pending);
               g->wait_handle.clear();
@@ -1899,6 +1988,51 @@ private:
                 std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
           }
         }
+        // Record WHAT the goroutine is waiting for, not just that it is
+        // waiting. The wait_handle is the resume key: the completion path
+        // finds a joiner by matching wait_handle.target_id against the id
+        // of the goroutine that finished. Without this the waiter's
+        // wait_handle stayed NONE, no completion could ever match it, and
+        // the joiner stayed suspended forever.
+        //
+        // Mirrors the equivalent block in ExecutionEngine::processGoroutinesInline.
+        {
+          std::lock_guard wlock(g->wait_handle_mutex_);
+          switch (static_cast<compiler::SuspensionReason>(lastReason)) {
+          case compiler::SuspensionReason::THREAD_JOIN: {
+            uint32_t tid = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::THREAD_JOIN;
+            g->wait_handle.target_id = tid;
+            break;
+          }
+          case compiler::SuspensionReason::CHANNEL_RECV: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::CHANNEL_RECV;
+            g->wait_handle.target_id = ch_id;
+            break;
+          }
+          case compiler::SuspensionReason::CHANNEL_SEND: {
+            uint32_t ch_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::CHANNEL_SEND;
+            g->wait_handle.target_id = ch_id;
+            break;
+          }
+          case compiler::SuspensionReason::COROUTINE_WAIT: {
+            uint32_t co_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::COROUTINE;
+            g->wait_handle.target_id = co_id;
+            break;
+          }
+          case compiler::SuspensionReason::TIMER: {
+            uint32_t timer_id = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lastContext));
+            g->wait_handle.type = compiler::Scheduler::AwaitableType::TIMER_WAIT;
+            g->wait_handle.target_id = timer_id;
+            break;
+          }
+          default:
+            break;
+          }
+        }
         if (sched->current() == g) {
           sched->clearCurrent();
         }
@@ -1937,6 +2071,18 @@ private:
         if (g->update_callback_id != 0) {
           vm_->releaseCallback(g->update_callback_id);
           g->update_callback_id = 0;
+        }
+        // Publish the result and wake anyone parked on a join of this
+        // goroutine. Without this the joiner stayed suspended forever:
+        // nothing in the completion path ever unparked a THREAD_JOIN waiter.
+        //
+        // The goroutine's return value is the top of the VM operand stack:
+        // doReturn() pops it there and nothing else consumes it before this
+        // point.
+        {
+          compiler::Value result = vm_->stack.empty() ? compiler::Value::makeNull()
+                                                       : vm_->stack.back();
+          sched->publishCompletion(g, result);
         }
       } else {
         // Tick budget expired (or complex-opcode slow fallback): the

@@ -1,0 +1,42 @@
+// Pins: budget_exhaustion_at_park — a tick budget exhausting between a
+// fiber-suspending host call returning makePending(token) and the CALL
+// epilogue's park must NOT orphan the marker. 79ef216c: the fast-path
+// epilogue checked tickBudgetExhausted() BEFORE
+// parkIfPendingCallResult(), requeueing the goroutine with the Pending
+// marker as a live stack value — it leaked into captured state, every
+// later read threw "Length operator requires..." and interpolation
+// printed null/unknown-type.
+// what: goroutine loops on thread.join parks (each parks EXTERNAL)
+//   while the main script spins to keep the pump's tick budget near
+//   exhaustion; the joiner's counter must reach its target with no
+//   Length/interpolation errors.
+// expected: joiner-done polls>=20, PASS.
+// Before 79ef216c: polls froze, "Length operator" spam, unknown-type
+//   values.
+// Manual-run: scripts/tests/ is not auto-collected.
+//   havel --headless -m scripts/tests/scheduler/budget_exhaustion_at_park.hv
+polls = 0
+go fn joiner() {
+  loop {
+    t = thread.spawn(fn() {})
+    thread.join(t)
+    polls = polls + 1
+    if polls >= 20 { break }
+  }
+  fs.append("/tmp/sched_probe.log", "joiner-done polls=$polls\n")
+}
+go fn spinner() {
+  loop {
+    i = 0
+    while i < 20000 { i = i + 1 }
+    sleep(1)
+  }
+}
+sleep(6000)
+fs.append("/tmp/sched_probe.log", "final polls=$polls\n")
+if polls >= 20 {
+  fs.append("/tmp/sched_probe.log", "PASS budget_exhaustion_at_park\n")
+  exit(0)
+}
+fs.append("/tmp/sched_probe.log", "FAIL budget_exhaustion_at_park polls=$polls\n")
+exit(1)

@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <vector>
+#include <string>
 #include <sstream>
 
 namespace havel::parser {
@@ -188,6 +189,7 @@ inline int bp(BindingPower power) {
 class Parser {
 private:
   std::vector<Token> tokens;
+
   size_t position = 0;
 
   // Safety guards

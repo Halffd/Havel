@@ -9,41 +9,49 @@ set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 # -- build source identity ---------------------------------------------------
 # Stamps the binary with the exact git commit it was built from so
 # regression reports can name the commit ("havel --version" shows it).
-# Falls back to "unknown" outside a git checkout (e.g. tarball builds).
-execute_process(
-  COMMAND git rev-parse --short=12 HEAD
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-  OUTPUT_VARIABLE HAVEL_BUILD_COMMIT
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  ERROR_QUIET
-  RESULT_VARIABLE _git_commit_rc
-)
-if(NOT _git_commit_rc EQUAL 0)
-  set(HAVEL_BUILD_COMMIT "unknown")
-endif()
-execute_process(
-  COMMAND git rev-parse --abbrev-ref HEAD
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-  OUTPUT_VARIABLE HAVEL_BUILD_BRANCH
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  ERROR_QUIET
-  RESULT_VARIABLE _git_branch_rc
-)
-if(NOT _git_branch_rc EQUAL 0)
-  set(HAVEL_BUILD_BRANCH "unknown")
-endif()
-execute_process(
-  COMMAND git status --porcelain
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-  OUTPUT_VARIABLE _git_status_out
-  ERROR_QUIET
-  RESULT_VARIABLE _git_status_rc
-)
-if(_git_status_rc EQUAL 0 AND NOT _git_status_out STREQUAL "")
-  set(HAVEL_BUILD_DIRTY "dirty")
-else()
-  set(HAVEL_BUILD_DIRTY "clean")
-endif()
+#
+# These values are derived at BUILD time, not configure time. A configure-time
+# value is frozen into an object's command line, so an incremental rebuild
+# that follows new commits keeps advertising the commit CMake was last
+# CONFIGURED at - the "new code, old stamp" state recorded in
+# docs/known-issues/build-commit-stamp-is-configure-time-only.md.
+# BuildIdentity.generated.hpp is a real file dependency instead: Ninja
+# re-derives it whenever HEAD, the refs or the index move, and rebuilds only
+# the files that include it.
+#
+# A packager that builds from a source tarball (no git binary, no .git) can
+# pass -DHAVEL_BUILD_COMMIT=<sha> -DHAVEL_BUILD_BRANCH=<name>
+# -DHAVEL_BUILD_DIRTY=<state> to stamp the same identity. Those seeds are a
+# fallback, never an override, so a value left in CMakeCache by an earlier
+# configure cannot pin a live checkout forever - that is the staleness this
+# mechanism removes. "unknown" is reported only when nothing ever knew.
+set(HAVEL_BUILD_IDENTITY_HEADER
+    "${CMAKE_BINARY_DIR}/generated/BuildIdentity.generated.hpp")
+# Values substituted into the generator. Everything the generator needs is
+# passed explicitly: it runs as `cmake -P`, where CMAKE_SOURCE_DIR is the
+# working directory and would be wrong.
+set(HAVEL_GITPROBE_CMAKE
+    "${CMAKE_SOURCE_DIR}/cmake/GitProbe.cmake")
+set(HAVEL_SOURCE_DIR "${CMAKE_SOURCE_DIR}")
+configure_file(${CMAKE_SOURCE_DIR}/cmake/BuildIdentity.cmake.in
+               ${CMAKE_BINARY_DIR}/BuildIdentity.cmake @ONLY)
+# .git itself covers a linked worktree, whose .git is a pointer file.
+file(GLOB_RECURSE _HAVEL_GIT_IDENTITY_DEPS
+    "${CMAKE_SOURCE_DIR}/.git/HEAD"
+    "${CMAKE_SOURCE_DIR}/.git/index"
+    "${CMAKE_SOURCE_DIR}/.git/packed-refs"
+    "${CMAKE_SOURCE_DIR}/.git/refs/*"
+    "${CMAKE_SOURCE_DIR}/.git/worktrees/*/HEAD")
+add_custom_command(
+    OUTPUT ${HAVEL_BUILD_IDENTITY_HEADER}
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_BINARY_DIR}/BuildIdentity.cmake
+    DEPENDS ${CMAKE_BINARY_DIR}/BuildIdentity.cmake
+            ${CMAKE_SOURCE_DIR}/cmake/BuildIdentity.cmake.in
+            ${CMAKE_SOURCE_DIR}/cmake/GitProbe.cmake
+            ${_HAVEL_GIT_IDENTITY_DEPS}
+    COMMENT "Deriving build identity (commit, branch, dirty)")
+add_custom_target(gen_build_identity ALL
+    DEPENDS ${HAVEL_BUILD_IDENTITY_HEADER})
 include(FindPkgConfig)
 
 # ==============================================================================
@@ -162,8 +170,8 @@ option(UBSAN_UNREACHABLE "UBSAN: Check unreachable" ON)
 option(UBSAN_VLA_BOUND "UBSAN: Check VLA bound" ON)
 
 # UI Backend Options
-set(UI_BACKEND "QT" CACHE STRING "UI Backend to use (QT, GTK, IMGUI, AUTO)")
-set_property(CACHE UI_BACKEND PROPERTY STRINGS QT GTK IMGUI AUTO)
+set(UI_BACKEND "QT" CACHE STRING "UI Backend to use (QT, GTK, IMGUI, NATIVE, AUTO)")
+set_property(CACHE UI_BACKEND PROPERTY STRINGS QT GTK IMGUI NATIVE AUTO)
 option(ENABLE_GTK "Enable GTK4 native backend" OFF)
 option(ENABLE_IMGUI "Enable Dear ImGui native backend" OFF)
 option(ENABLE_QT "Enable Qt6 native backend (default)" ON)
@@ -545,6 +553,7 @@ endif()
 if(NOT WINDOWS)
 pkg_check_modules(WAYLAND REQUIRED wayland-client wayland-protocols)
 pkg_check_modules(XKBCOMMON REQUIRED xkbcommon)
+pkg_check_modules(FREETYPE REQUIRED freetype2)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
 # Protocol generation setup
@@ -569,6 +578,10 @@ endfunction()
 # Gamma control protocol (in-tree, wlroots)
 set(GAMMA_XML ${CMAKE_SOURCE_DIR}/protocols/wlr/wlr-gamma-control-unstable-v1.xml)
 generate_wayland_protocol(wlr-gamma-control-unstable-v1 ${GAMMA_XML})
+
+# XDG shell protocol (native UI windows)
+set(XDG_SHELL_XML ${PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml)
+generate_wayland_protocol(xdg-shell ${XDG_SHELL_XML})
 
 # XDG output protocol (system)
 set(XDG_XML ${PROTOCOLS_DIR}/unstable/xdg-output/xdg-output-unstable-v1.xml)
@@ -603,6 +616,8 @@ endif()
 # Create wayland protocols library
 set(ALL_PROTO_SOURCES
   ${PROTO_SOURCES}
+  ${GENERATED_PROTO_DIR}/xdg-shell-client-protocol.h
+  ${GENERATED_PROTO_DIR}/xdg-shell-protocol.c
   ${GENERATED_PROTO_DIR}/wlr-gamma-control-unstable-v1-client-protocol.h
   ${GENERATED_PROTO_DIR}/wlr-gamma-control-unstable-v1-protocol.c
   ${GENERATED_PROTO_DIR}/xdg-output-unstable-v1-client-protocol.h
@@ -875,6 +890,13 @@ list(APPEND CORE_SOURCES
 "src/host/module/bridges/ToolkitBridge.cpp"
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_HEADLESS)
+  list(APPEND CORE_SOURCES
+    "src/host/ui/NativeBackend.cpp"
+    "src/host/ui/WaylandClient.cpp")
+  add_compile_definitions(HAVE_NATIVE_UI_BACKEND)
+endif()
+
 # ScreenshotService/AltTabService: NOT Qt-dependent despite their old
 # placement (ScreenshotService.cpp includes only OpenCV + cstring;
 # AltTabService.cpp only <memory>). Both are referenced unconditionally by
@@ -899,7 +921,7 @@ list(APPEND CORE_SOURCES ${_CLIPBOARD_CORE_SOURCES})
 
 # GUI sources - only build when Qt UI backend is enabled
 # (all gui/* files unconditionally include qt.hpp)
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
   file(GLOB_RECURSE GUI_SOURCES "src/extensions/gui/*/*.cpp")
   # Qt half of UIBridge. Lives outside src/extensions/gui so the bridge tree
   # stays together, but compiled into havel_gui (optional) — never into
@@ -964,6 +986,7 @@ file(GLOB_RECURSE _STDLIB_MODULE_SOURCES "src/havel-lang/stdlib/*Module.cpp")
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StringModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FsModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StateModule.cpp"
+      "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FormatModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/MathModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BytecodeBuilderModule.cpp"
   )
@@ -1084,10 +1107,9 @@ endif()
 file(GLOB_RECURSE HOST_MODULES_SOURCES "src/modules/*.cpp")
 list(FILTER HOST_MODULES_SOURCES EXCLUDE REGEX ".*clipboardmgr.*")
 # Remove Qt-dependent modules when in-process Qt UI backend is disabled
-if(NOT ENABLE_QT_UI_BACKEND)
+if(NOT ENABLE_QT_UI_BACKEND OR NOT QT_BACKEND_AVAILABLE)
   file(GLOB_RECURSE _QT_MODULES
     # "src/modules/clipboardmgr/*.cpp"
-    "src/modules/ui/*.cpp"
     "src/modules/screenshot/*.cpp"
     "src/modules/clipboard/*.cpp"
     "src/modules/automation/PixelModule.cpp"
@@ -1105,9 +1127,6 @@ endif()
 # Explicitly add new modules (GLOB might not catch new files)
 
 list(APPEND HOST_MODULES_SOURCES "src/modules/mouse/MouseModule.cpp")
-if(ENABLE_QT_UI_BACKEND)
-  list(APPEND HOST_MODULES_SOURCES "src/modules/ui/UIModule.cpp")
-endif()
 
 # Test sources (conditional)
 set(TEST_SOURCES "")
@@ -1241,6 +1260,46 @@ else()
     message(STATUS "Leptonica:       ✗ NOT FOUND")
 endif()
 
+# ============================================================================
+# Serialization formats for the state/config modules (optional)
+#
+# TOML is the default format for persisted state, so toml++ is the preferred
+# dependency. Both are OPTIONAL: without them the state/config modules still
+# work in JSON and INI (INI is parsed natively), and a script that asks for a
+# format that is not compiled in gets an explicit error naming the format -
+# never a silent fallback to a different file format.
+# ============================================================================
+find_path(TOMLPLUSPLUS_INCLUDE_DIR NAMES toml++/toml.hpp)
+if(TOMLPLUSPLUS_INCLUDE_DIR)
+    set(HAVEL_WITH_TOML ON)
+    message(STATUS "toml++:          ✓ FOUND (${TOMLPLUSPLUS_INCLUDE_DIR})")
+else()
+    set(HAVEL_WITH_TOML OFF)
+    message(STATUS "toml++:          ✗ NOT FOUND (TOML states will error)")
+endif()
+
+find_package(yaml-cpp QUIET)
+if(yaml-cpp_FOUND)
+    set(HAVEL_WITH_YAML ON)
+    message(STATUS "yaml-cpp:        ✓ FOUND")
+else()
+    set(HAVEL_WITH_YAML OFF)
+    message(STATUS "yaml-cpp:        ✗ NOT FOUND (YAML states will error)")
+endif()
+
+# The state/format modules are compiled both into the core library and into
+# their .so plugin (ENABLE_MODULE_PLUGINS), so the format macros and toml++'s
+# include dir are global: a plugin that lacks HAVEL_WITH_TOML would offer only
+# JSON/INI while the core offers all four, and a script could not tell which
+# binary it ran in.
+if(HAVEL_WITH_TOML)
+    add_compile_definitions(HAVEL_WITH_TOML)
+    include_directories(SYSTEM ${TOMLPLUSPLUS_INCLUDE_DIR})
+endif()
+if(HAVEL_WITH_YAML)
+    add_compile_definitions(HAVEL_WITH_YAML)
+endif()
+
 # ==============================================================================
 # UI BACKEND LIBRARIES (DYNAMIC - Qt linked to main for core, extensions for additional UI)
 # ==============================================================================
@@ -1366,6 +1425,8 @@ elseif(UI_BACKEND STREQUAL "AUTO")
     set(UI_BACKEND "GTK")
   elseif(IMGUI_BACKEND_AVAILABLE)
     set(UI_BACKEND "IMGUI")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(UI_BACKEND "NATIVE")
   else()
     set(UI_BACKEND "HEADLESS")
     set(ENABLE_QT OFF)
@@ -1410,8 +1471,8 @@ endif()
 list(APPEND COMMON_LIBS
     OpenGL::GL
     ${WAYLAND_LIBRARIES}
+    ${FREETYPE_LIBRARIES}
     ${DBUS_LIBRARIES}
-    ${PIPEWIRE_LIBRARIES}
     ${ALSA_LIBRARIES}
     Threads::Threads
 )
@@ -1452,6 +1513,13 @@ endif()
 
 # Append backend libs to common libs
 list(APPEND COMMON_LIBS ${BACKEND_LIBS})
+
+# Serialization formats for the state/config modules (optional).
+# toml++ is header-only (TOML_HEADER_ONLY is not needed for the v3 API),
+# yaml-cpp needs linking.
+if(HAVEL_WITH_YAML)
+    list(APPEND COMMON_LIBS yaml-cpp)
+endif()
 
 # Qt-free view of COMMON_LIBS. The executable, havel_core's link interface and
 # the language archives (havel_runtime, havel_compiler, havel_lang_core) must
@@ -1862,6 +1930,11 @@ set_target_properties(havel_core PROPERTIES
     C_STANDARD 17
     C_STANDARD_REQUIRED ON
 )
+# The build-identity header must exist before anything compiles. It is an
+# OUTPUT of add_custom_command, so Ninja would order this anyway for files
+# that depend on it; the target dependency makes it unconditional for the
+# whole archive (and for a bare `ninja gen_build_identity`).
+add_dependencies(havel_core gen_build_identity)
 if(ENABLE_MODULE_PLUGINS)
     set_target_properties(havel_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
@@ -1934,7 +2007,7 @@ endforeach()
 if(NOT WINDOWS)
     string(APPEND _NATIVE_LINK_FLAGS " -lX11 -lXext -lXtst")
     string(APPEND _NATIVE_LINK_FLAGS " -lreadline")
-    string(APPEND _NATIVE_LINK_FLAGS " -lpipewire-0.3 -lasound")
+    string(APPEND _NATIVE_LINK_FLAGS " -lasound")
     string(APPEND _NATIVE_LINK_FLAGS " -ltesseract -lleptonica")
     string(APPEND _NATIVE_LINK_FLAGS " -lopencv_core -lopencv_imgproc -lopencv_imgcodecs")
 else()
@@ -1966,6 +2039,7 @@ target_include_directories(havel_core
         ${CMAKE_SOURCE_DIR}/src/include
     PRIVATE
         ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${FREETYPE_INCLUDE_DIRS}
 )
 if(ENABLE_HAVEL_LANG AND TARGET gen_module_globals)
   add_dependencies(havel_core gen_module_globals)
@@ -1973,7 +2047,7 @@ endif()
 if(ENABLE_HAVEL_LANG AND TARGET gen_host_function_names)
   add_dependencies(havel_core gen_host_function_names)
 endif()
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
   add_library(havel_gui STATIC ${GUI_SOURCES})
 endif()
 
@@ -1982,7 +2056,7 @@ set(_LIBS havel_core)
 if(NOT ENABLE_MODULE_PLUGINS)
 list(APPEND _LIBS havel_modules)
 endif()
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
 list(APPEND _LIBS havel_gui)
 endif()
 foreach(lib ${_LIBS})
@@ -1991,6 +2065,9 @@ target_include_directories(${lib} PRIVATE
     ${CMAKE_SOURCE_DIR}/src/include
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src/extensions
+    # BuildIdentity.generated.hpp (commit/branch/dirty stamp) is generated at
+    # build time, so it lives in the build tree rather than the source tree.
+    ${CMAKE_BINARY_DIR}/generated
     ${X11_INCLUDE_DIR}
     ${XI_INCLUDE_DIR}
 ${PIPEWIRE_INCLUDE_DIRS}
@@ -2017,11 +2094,17 @@ ${PIPEWIRE_INCLUDE_DIRS}
     ${UI_BACKEND_DEFS}
     UI_BACKEND=\"${UI_BACKEND}\"
     HAVEL_VERSION_STRING=\"${PROJECT_VERSION}\"
-    HAVEL_BUILD_COMMIT=\"${HAVEL_BUILD_COMMIT}\"
-    HAVEL_BUILD_BRANCH=\"${HAVEL_BUILD_BRANCH}\"
-    HAVEL_BUILD_DIRTY=\"${HAVEL_BUILD_DIRTY}\"
 )
 endforeach()
+
+# The only consumer of HAVEL_BUILD_COMMIT/BRANCH/DIRTY is
+# src/core/init/HavelLauncher.cpp, which includes the generated header rather
+# than taking them as compile definitions (see the build-identity block near
+# the top of this file). OBJECT_DEPENDS makes that object rebuild when the
+# identity changes, so the stamp cannot drift from the code it describes.
+set_source_files_properties(
+    src/core/init/HavelLauncher.cpp
+    PROPERTIES OBJECT_DEPENDS "${HAVEL_BUILD_IDENTITY_HEADER}")
 
 add_executable(havel
     src/main.cpp
@@ -2326,18 +2409,9 @@ enable_testing()
 # (it deliberately does not link Qt) and embedding-qt-invariant fails in
 # ctest. See scripts/ci/embedding-qt-audit.sh.
 add_executable(embedding_minimal tests/embedding/minimal_embed.cpp)
-# havel_core sits in the documented havel_core <-> havel_runtime symbol
-# cycle with the havel_runtime/havel_compiler archives (the same archives
-# havel_lang expands to). Without the group the single-pass archive scan
-# drops members pulled late (EventBridge/FileWatcher -> EventRuntime,
-# ExecutionEngine -> HotkeyActionWrapper) and the link fails with undefined
-# references. Link the concrete archives inside the group exactly like
-# havel-lsp does; havel_lang must not be wrapped because CMake expands an
-# INTERFACE library's transitive archives outside the group markers.
-target_link_libraries(embedding_minimal PRIVATE
-
-    ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
-)
+# Link exactly the public embedding target. This proves consumers do not need
+# to know the concrete archives or repeat the core<->runtime rescan group.
+target_link_libraries(embedding_minimal PRIVATE havel_lang)
 target_include_directories(embedding_minimal PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
@@ -2765,16 +2839,10 @@ $<$<BOOL:${READLINE_LIB}>:HAVE_READLINE>
 #   havel_compiler  the SDK. Lexer-driven frontend, parser, AST, semantic
 #                   passes, bytecode compilation, JIT backends, incremental
 #                   driver and developer tools.
-#   havel_lang      compatibility umbrella (INTERFACE) left in place for the
-#                   LSP/embedded/AOT paths that link a single language
-#                   archive. Executable consumers that group havel_core
-#                   together with the language archives list
-#                   havel_runtime havel_compiler directly: CMake appends an
-#                   interface library's expansion *after* a literal
-#                   ${HAVEL_LINK_GROUP_END}, so `havel_lang` inside a group left
-#                   runtime/compiler outside it and the core<->language
-#                   symbol cycle (EventListener -> ExecutionEngine and back)
-#                   failed to resolve at link time.
+#   havel_lang      the self-contained embedding target. Its interface carries
+#                   runtime + compiler + core in a consumer-side rescan group,
+#                   so a consumer can link this target without reproducing the
+#                   archives or their cyclic dependency order.
 #
 # The partition below is derived from the real source list, so a new file
 # cannot silently fall out of the build: anything that matches no runtime
@@ -2865,7 +2933,16 @@ if(ENABLE_HAVEL_LANG)
     target_link_libraries(havel_compiler PUBLIC havel_runtime)
 
     add_library(havel_lang INTERFACE)
-    target_link_libraries(havel_lang INTERFACE havel_runtime havel_compiler)
+    # Keep the complete embedding surface in one rescan group at the FINAL
+    # consumer's link step. Expanding plain interface libraries inside a
+    # literal --start-group leaves havel_core outside it and drops the
+    # core<->runtime cycle for embedders that link only havel_lang.
+    if(WINDOWS)
+        target_link_libraries(havel_lang INTERFACE havel_runtime havel_compiler havel_core)
+    else()
+        target_link_libraries(havel_lang INTERFACE
+            "$<LINK_GROUP:RESCAN,havel_runtime,havel_compiler,havel_core>")
+    endif()
 
     # -----------------------------------------------------------------------
     # havel_lang_core is the lean AOT "core profile" variant: the same sources
@@ -3046,6 +3123,19 @@ function(add_havel_module_plugin MODULE_NAME MODULE_SOURCE)
     C_STANDARD_REQUIRED ON
     POSITION_INDEPENDENT_CODE ON
     INTERPROCEDURAL_OPTIMIZATION OFF
+    # Plugins are dlopen'd, and glibc resolves a dlopen'd object's OWN
+    # dependencies from that object's RUNPATH - the executable's RUNPATH
+    # does not propagate to it. havel_mod_ffi needs libhavel_ffi_types.so,
+    # which lives in the build root and in <prefix>/lib, i.e. one and two
+    # levels above the plugin in every layout (build: <build>/modules;
+    # toolchain copy: <tc>/modules; install: <prefix>/lib/havel/modules).
+    # Without this, the plugin loads only where an ld.so cache entry or
+    # LD_LIBRARY_PATH happens to mask the gap (observed: a stale
+    # /usr/lib/libhavel_ffi_types.so from an earlier `build.sh install`
+    # made the build tree look healthy while a copied toolchain failed
+    # with "libhavel_ffi_types.so: cannot open shared object file").
+    BUILD_RPATH "$ORIGIN:$ORIGIN/.."
+    INSTALL_RPATH "$ORIGIN:$ORIGIN/..:$ORIGIN/../.."
   )
   target_compile_options(${MODULE_TARGET} PRIVATE ${HAVEL_NO_LTO_FLAG})
   target_link_options(${MODULE_TARGET} PRIVATE ${HAVEL_NO_LTO_FLAG})
@@ -3102,7 +3192,6 @@ add_havel_module_plugin(array        ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/A
 add_havel_module_plugin(bit          ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BitModule.cpp)
 add_havel_module_plugin(browser      ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BrowserModule.cpp)
 # add_havel_module_plugin(bytecodebuilder ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BytecodeBuilderModule.cpp)
-add_havel_module_plugin(fmt          ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FormatModule.cpp)
 add_havel_module_plugin(fs           ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FsModule.cpp)
 add_havel_module_plugin(http ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/HttpModule.cpp)
 # The http plugin is the only compilation unit that calls curl. The main
@@ -3201,6 +3290,7 @@ if(READLINE_LIB)
   target_compile_definitions(havel_mod_readline PRIVATE HAVE_READLINE)
 endif()
 add_havel_module_plugin(string       ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StringModule.cpp)
+add_havel_module_plugin(json_native  ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/JsonNativeModule.cpp)
 add_havel_module_plugin(state        ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StateModule.cpp)
 add_havel_module_plugin(sys          ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/SysModule.cpp)
 add_havel_module_plugin(time         ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/TimeModule.cpp)
@@ -3247,6 +3337,37 @@ target_sources(havel_mod_ffi PRIVATE
   ${CMAKE_SOURCE_DIR}/src/havel-lang/ffi/FFICall.cpp
 )
 target_link_libraries(havel_mod_ffi PRIVATE ${LIBFFI_LIBRARIES} havel_ffi_types)
+
+# -- native modding (.so/.dll patching with hot reload) ----------------------
+# The `mod` module gives scripts mod.load/reload/unload/hook/unhook. The
+# lifecycle manager and the x86-64 detour engine are separate translation
+# units (C), so the plugin is more than one source. -ldl is explicit: older
+# glibc keeps dlopen out of libc proper, and the plugin resolves its
+# dependencies from the main executable only for HAVEL's own symbols.
+add_havel_module_plugin(mod ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/ModModule.cpp)
+target_sources(havel_mod_mod PRIVATE
+  ${CMAKE_SOURCE_DIR}/src/modding/hook.c
+  ${CMAKE_SOURCE_DIR}/src/modding/ModManager.cpp)
+target_include_directories(havel_mod_mod PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(havel_mod_mod PRIVATE ${CMAKE_DL_LIBS})
+
+# Demo mod used by scripts/tests/modding/test_mod_hot_reload.hv and the host
+# lifecycle gate (scripts/ci/mod-lifecycle-test.sh). Built beside the module
+# plugins so a Havel test can locate it from the binary's directory, exactly
+# the way the other binary-relative tests do. Not installed.
+if(NOT WIN32)
+  add_library(havel_demo_mod MODULE ${CMAKE_SOURCE_DIR}/examples/mods/demo_mod.c)
+  set_target_properties(havel_demo_mod PROPERTIES
+    PREFIX "lib"
+    # libdemo_mod.so: the file's stem is the mod's name, per the SDK
+    # (havel_demo_mod.so would load as the mod name "havel_demo_mod")
+    OUTPUT_NAME "demo_mod"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/mods"
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(havel_demo_mod PRIVATE ${CMAKE_SOURCE_DIR}/include)
+endif()
 add_havel_module_plugin(filemanager  ${CMAKE_SOURCE_DIR}/src/modules/filesystem/FileManagerModule.cpp)
 add_havel_module_plugin(help         ${CMAKE_SOURCE_DIR}/src/modules/help/HelpModule.cpp)
 add_havel_module_plugin(image        ${CMAKE_SOURCE_DIR}/src/modules/image/ImageModule.cpp)
@@ -3281,6 +3402,7 @@ if(ENABLE_QT AND QT_BACKEND_AVAILABLE AND ENABLE_QT_UI_BACKEND)
   add_havel_module_plugin(file_automator_gui ${CMAKE_SOURCE_DIR}/src/modules/file_automator_gui/FileAutomatorGuiModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   add_havel_module_plugin(system_monitor_gui ${CMAKE_SOURCE_DIR}/src/modules/system_monitor_gui/SystemMonitorGuiModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   target_sources(havel_mod_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/host/ui/GuiThreadManager.cpp)
+  target_link_libraries(havel_mod_ui PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
   add_havel_module_plugin(clipboardmgr ${CMAKE_SOURCE_DIR}/src/modules/clipboardmgr/ClipboardMgrModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   get_target_property(_qt_core_inc Qt6::Core INTERFACE_INCLUDE_DIRECTORIES)
   get_target_property(_qt_gui_inc Qt6::Gui INTERFACE_INCLUDE_DIRECTORIES)
@@ -3653,6 +3775,33 @@ if(ENABLE_TESTS AND GTest_FOUND)
     )
     add_test(NAME io_key_parse_test COMMAND io_key_parse_test)
 
+    # evdev SYN_DROPPED resync - the hotkeys-stop-being-detected-under-
+    # load fix. The kernel drops a window of events when the per-device
+    # evdev buffer overflows (starved reader under high load) and marks
+    # it with EV_SYN/SYN_DROPPED; without a resync, tracked key state
+    # diverges from kernel truth and modifier-dependent hotkeys stop
+    # matching. Headless-safe: uses a private uinput keyboard, no X
+    # server, no real /dev/input grab.
+    add_executable(evdev_syndropped_resync_test
+        tests/evdev_syndropped_resync_ut.cpp
+    )
+    target_include_directories(evdev_syndropped_resync_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(evdev_syndropped_resync_test PRIVATE cxx_std_23)
+    target_link_libraries(evdev_syndropped_resync_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME evdev_syndropped_resync_test COMMAND evdev_syndropped_resync_test)
+
     # havel::ModifierMasks and IO::ParseModifiersAndFlags - ONE modifier bit
     # layout for every backend.
     #
@@ -3767,6 +3916,33 @@ if(ENABLE_TESTS AND GTest_FOUND)
         ${HAVEL_LINK_GROUP_END}
     )
     add_test(NAME io_x11_state_mask_test COMMAND io_x11_state_mask_test)
+
+    # havel::X11IOBackend::Cleanup - the exit-cleanup ordering guard. Exit
+    # cleanup runs DisplayManager::Close() (XCloseDisplay) BEFORE
+    # IO::cleanup() reaches the backend, which still held the freed Display*
+    # and died in XSync <- _XReply (coredump 3006494, REPL exit). The guard
+    # skips all X protocol traffic once DisplayManager no longer owns a
+    # display. The test runs that post-close state with a deliberately bogus
+    # Display*: the pre-fix code faults, the guarded code is a no-op.
+    add_executable(io_x11_exit_cleanup_order_test
+        tests/io_x11_exit_cleanup_order_ut.cpp
+    )
+    target_include_directories(io_x11_exit_cleanup_order_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(io_x11_exit_cleanup_order_test PRIVATE cxx_std_23)
+    target_link_libraries(io_x11_exit_cleanup_order_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME io_x11_exit_cleanup_order_test COMMAND io_x11_exit_cleanup_order_test)
 
     # havel::ShouldRetrySelectInput - the rule that decides whether the X11
     # adapter re-requests the root window event subscription. The X server
@@ -3997,6 +4173,32 @@ if(ENABLE_TESTS AND GTest_FOUND)
         ${HAVEL_LINK_GROUP_END}
     )
     add_test(NAME ui_backend_shutdown_test COMMAND ui_backend_shutdown_test)
+
+    # Direct Xlib UI backend. The fixture starts a private Xvfb so window
+    # creation, drawing, and injected widget events never touch the user's
+    # display or require Qt/GTK/ImGui.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_HEADLESS)
+        add_executable(native_backend_test
+            tests/native_backend_ut.cpp
+        )
+        target_compile_features(native_backend_test PRIVATE cxx_std_23)
+        target_include_directories(native_backend_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/src/havel-lang
+            ${CMAKE_SOURCE_DIR}/src/include
+            ${CMAKE_SOURCE_DIR}/include
+            ${X11_INCLUDE_DIR}
+        )
+        target_link_libraries(native_backend_test PRIVATE
+            GTest::gtest GTest::gtest_main
+            ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+            ${HAVEL_LINK_GROUP_BEGIN}
+            ${COMMON_LIBS}
+            $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+            ${HAVEL_LINK_GROUP_END}
+        )
+        add_test(NAME native_backend_test COMMAND native_backend_test)
+    endif()
 endif()
 
 # ==============================================================================

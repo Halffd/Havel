@@ -4,7 +4,7 @@
 //      without opening a real display.
 // Expected: a recording element sees native style keys, value and event name.
 
-exe = sys.argv()[0]
+exe = app.path
 if exe[0:1] != "/" { exe = sys.cwd() + "/" + exe }
 parts = exe.split("/")
 parts.pop()

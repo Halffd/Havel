@@ -46,6 +46,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <sstream>
 #include <cstdlib>
 #include <algorithm>
 #include <stdexcept>
@@ -224,6 +225,27 @@ public:
         }
       }
       vm_->moduleLoader().setStdlibPath(stdlibPath);
+    }
+
+    // HAVEL_MODULE_PATH: extra module search paths, colon-separated.
+    //
+    // Added BEFORE the built-in roots below, because the loader scans its
+    // search paths in insertion order and takes the first match: a user's
+    // mymod.hv in $HAVEL_MODULE_PATH shadows an identically named module in
+    // the installed stdlib rather than the reverse. Same rule Havel::initialize
+    // uses, so `havel run` and the app entry point agree.
+    //
+    // Entries are canonicalised when they resolve and used verbatim when they
+    // do not, so a path created after startup still works.
+    if (const char *envModulePath = std::getenv("HAVEL_MODULE_PATH")) {
+      std::stringstream mp(envModulePath);
+      std::string entry;
+      while (std::getline(mp, entry, ':')) {
+        if (entry.empty()) continue;
+        std::error_code ec;
+        auto canonical = std::filesystem::weakly_canonical(entry, ec);
+        vm_->moduleLoader().addSearchPath(ec ? entry : canonical.string());
+      }
     }
 
     // Add module search paths so `use "lexer"` etc. resolve at runtime.

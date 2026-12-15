@@ -1,6 +1,7 @@
 #include "core/init/Havel.hpp"
 #include "core/io/KeyMapModule.hpp"
 #include <cstdio>
+#include <sstream>
 #include "havel-lang/runtime/Modules.hpp"
 #include "havel-lang/runtime/events/EventRuntime.hpp"
 #include "havel-lang/runtime/concurrency/Scheduler.hpp"
@@ -240,6 +241,24 @@ void Havel::initialize(bool isStartup) {
       }
     }
     bytecodeVM->moduleLoader().setStdlibPath(stdlibPath);
+  }
+
+  // HAVEL_MODULE_PATH: extra module search paths, colon-separated. The loader
+  // scans its search paths in insertion order and takes the first match, so
+  // these are added BEFORE the built-in roots below: a user's mymod.hv in
+  // $HAVEL_MODULE_PATH shadows an identically named module in the installed
+  // stdlib rather than the reverse. Entries are canonicalised when they resolve
+  // and used verbatim when they do not, so a path that is created later still
+  // works.
+  if (const char *envModulePath = std::getenv("HAVEL_MODULE_PATH")) {
+    std::stringstream mp(envModulePath);
+    std::string entry;
+    while (std::getline(mp, entry, ':')) {
+      if (entry.empty()) continue;
+      std::error_code ec;
+      auto canonical = std::filesystem::weakly_canonical(entry, ec);
+      bytecodeVM->moduleLoader().addSearchPath(ec ? entry : canonical.string());
+    }
   }
 
   {

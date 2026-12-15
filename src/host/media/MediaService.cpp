@@ -4,6 +4,7 @@
 #include "MediaService.hpp"
 
 #include <dbus/dbus.h>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -13,6 +14,11 @@ namespace havel::host {
 
 struct MediaService::Impl {
   DBusConnection *connection = nullptr;
+  // Ownership handover between this object and the process-lifetime exit
+  // cleanup. Non-null once the cleanup is registered; exactly one of the two
+  // unrefs the connection. See the constructor for why the cleanup cannot
+  // reach through `this`.
+  std::shared_ptr<std::atomic<bool>> connection_owner_;
   std::string active_player;
 
   struct DBusMessageDeleter {
@@ -193,16 +199,31 @@ struct MediaService::Impl {
     // Static destruction order between translation units is unspecified,
     // so the destructor may run after this cleanup; the null guard is
     // what makes that safe.
+    //
+    // The cleanup must not reach through `this`: the MediaService is
+    // created on the stack per bridge call (MediaBridge.cpp), so it is
+    // destroyed at the end of that call while this process-lifetime
+    // cleanup is still registered. Calling through the stale `this` read
+    // freed memory (observed: heap-buffer-overflow in
+    // MediaService.cpp under ASAN, at process exit).
+    //
+    // Instead the cleanup takes the connection pointer by value, and the
+    // shared flag records whether the connection is still owned by this
+    // object. Exactly one of ~Impl and the exit cleanup unrefs it.
     static std::once_flag dbus_shutdown_once;
     std::call_once(dbus_shutdown_once, [this]() {
-      havel::registerExitCleanup([this]() {
-        if (connection) {
-          dbus_connection_set_exit_on_disconnect(connection, FALSE);
-          dbus_connection_unref(connection);
-          connection = nullptr;
+      auto conn = connection;
+      auto still_owned = std::make_shared<std::atomic<bool>>(true);
+      havel::registerExitCleanup([conn, still_owned]() {
+        if (conn && still_owned->exchange(false)) {
+          dbus_connection_set_exit_on_disconnect(conn, FALSE);
+          dbus_connection_unref(conn);
         }
         dbus_shutdown();
       });
+      // The cleanup now owns the connection; ~Impl must not unref it
+      // again. The flag is what both sides agree on.
+      connection_owner_ = still_owned;
     });
 
     find_active_player();
@@ -215,7 +236,12 @@ struct MediaService::Impl {
       // cache still flagged, and the cleanup's dbus_shutdown() would
       // _exit(1) again. Both orderings must be safe.
       dbus_connection_set_exit_on_disconnect(connection, FALSE);
-      dbus_connection_unref(connection);
+      // The exit cleanup owns the connection when it was registered (the
+      // flag is set); exactly one of the two must unref it.
+      bool owned_here = !connection_owner_ || connection_owner_->exchange(false);
+      if (owned_here) {
+        dbus_connection_unref(connection);
+      }
       connection = nullptr;
     }
   }

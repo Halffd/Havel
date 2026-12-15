@@ -5822,10 +5822,21 @@ Value VM::deepWrapModuleFunctions(
             // counting: it drives the periodic checkpoints that run GC, the
             // yield callback and the run-wide instruction limit, and resetting
             // it here would stop those from ever firing again.
+            //
+            // The restore is RAII, not a straight-line assignment: a Havel
+            // throw out of the wrapped body unwinds through the catch block
+            // below, and a rethrow there would otherwise leave
+            // fast_tick_budget_ == 0 for the rest of the process, disabling
+            // every later tick preemption (verified: a throwing module call
+            // followed by a busy loop never yielded).
             const uint64_t sync_saved_tick_budget = fast_tick_budget_;
             fast_tick_budget_ = 0;
+            struct SyncTickBudgetGuard {
+              VM *vm;
+              uint64_t saved;
+              ~SyncTickBudgetGuard() { vm->fast_tick_budget_ = saved; }
+            } sync_tick_budget_guard{this, sync_saved_tick_budget};
             runDispatchLoop(wrapped_frame_depth);
-            fast_tick_budget_ = sync_saved_tick_budget;
             module_wrapper_execution_depth_.fetch_sub(1);
             // The wrapped frame — not the current top frame — owns the
             // caller-map push so the caller scope is restored when it returns.
@@ -5865,6 +5876,15 @@ Value VM::deepWrapModuleFunctions(
             }
             globals_mirror_object_id_ = savedMirrorId;
             current_chunk = savedChunk;
+            // A throw out of the wrapped body means there is no
+            // wrapped-frame result to defer, so the suppression flag must be
+            // cleared here, not left to the next beginFastTick. It is otherwise
+            // sticky (consumed once, by an arbitrary later host call): the
+            // next unrelated host function then has its result push
+            // suppressed and the caller receives null - observed as
+            // "Attempted to call non-callable value of type null" on a plain
+            // local fn() call after a module call throws.
+            budget_unwind_no_result_ = false;
             throw;
           }
           if (stack.size() <= frame_stack_depth) {
@@ -6101,10 +6121,16 @@ Value VM::deepWrapModuleFunctions(
             // a caller whose ip already advanced past its CALL. Cutting it off
             // mid-body orphans the wrapped frame. See the comment there. Only
             // the budget is disarmed - the instruction counter keeps counting.
+            // The restore is RAII so a Havel throw out of the body cannot leave
+            // fast_tick_budget_ == 0 and disable later tick preemption.
             const uint64_t sync_saved_tick_budget = fast_tick_budget_;
             fast_tick_budget_ = 0;
+            struct SyncTickBudgetGuard {
+              VM *vm;
+              uint64_t saved;
+              ~SyncTickBudgetGuard() { vm->fast_tick_budget_ = saved; }
+            } sync_tick_budget_guard{this, sync_saved_tick_budget};
             runDispatchLoop(wrapped_frame_depth);
-            fast_tick_budget_ = sync_saved_tick_budget;
             module_wrapper_execution_depth_.fetch_sub(1);
             // Same rule as the $module_fn_ wrapper: only a real suspension unwinds.
             // The tick budget was disarmed around this dispatch, so
@@ -6137,6 +6163,10 @@ Value VM::deepWrapModuleFunctions(
             }
             globals_mirror_object_id_ = savedMirrorId;
             current_chunk = savedChunk;
+            // Same as the $module_fn_ twin: the deferred-result suppression
+            // flag is sticky and must not survive an unwind, or the next
+            // unrelated host call has its result push suppressed.
+            budget_unwind_no_result_ = false;
             throw;
           }
           if (stack.size() <= frame_stack_depth) {

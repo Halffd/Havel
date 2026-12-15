@@ -900,7 +900,14 @@ bool VM::execControlFlowOp(const Instruction &instruction) {
         auto fnIt = host_functions.find(resolved_name);
         if (fnIt != host_functions.end()) {
           Value result = fnIt->second(all_args);
-          pushStack(result);
+          if (budget_unwind_no_result_) {
+            // A module wrapper transferred a Havel throw to an outer handler.
+            // Match doCall/doTailCall: consume the placeholder suppression
+            // here instead of leaking it into the next unrelated host call.
+            budget_unwind_no_result_ = false;
+          } else {
+            pushStack(result);
+          }
           if (hot_func_cb_) {
             if (currentFrame().ip < currentFrame().function->type_feedback.size()) {
               currentFrame().function->type_feedback[currentFrame().ip].result_type_mask |=
@@ -1257,7 +1264,11 @@ bool VM::execControlFlowOp(const Instruction &instruction) {
           ::havel::debug("[CALL_METHOD] invoking host fn '{}' args={}", resolved_name,
                          all_args.size());
           Value result = fnIt->second(call_args);
-          pushStack(result);
+          if (budget_unwind_no_result_) {
+            budget_unwind_no_result_ = false;
+          } else {
+            pushStack(result);
+          }
           if (hot_func_cb_) {
             if (currentFrame().ip < currentFrame().function->type_feedback.size()) {
               currentFrame().function->type_feedback[currentFrame().ip].result_type_mask |=

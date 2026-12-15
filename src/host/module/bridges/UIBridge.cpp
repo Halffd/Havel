@@ -9,22 +9,18 @@
 
 namespace havel::compiler {
 
-static Value createWindowObject(
-    VM *vm, const HostContext *ctx, uint64_t windowId,
-    const std::string &title, const std::string &windowClass,
-    const std::string &exe, int pid, const std::string &cmdline);
-static void parseWindowSpec(const std::string &selector, std::string &type,
-                            std::string &value, bool &substring);
-static bool matchWindowSpec(const ::havel::host::WindowInfo &win,
-                            const std::string &type,
+static Value createWindowObject(VM *vm, const HostContext *ctx, uint64_t windowId,
+                                const std::string &title, const std::string &windowClass,
+                                const std::string &exe, int pid, const std::string &cmdline);
+static void parseWindowSpec(const std::string &selector, std::string &type, std::string &value,
+                            bool &substring);
+static bool matchWindowSpec(const ::havel::host::WindowInfo &win, const std::string &type,
                             const std::string &rawValue, bool substring);
-static uint64_t resolveWindowId(const Value &arg,
-                                ::havel::host::WindowService &winService,
-                                VM *vm);
+static uint64_t resolveWindowId(const Value &arg, ::havel::host::WindowService &winService, VM *vm);
 static bool motifGetBorderless(wID windowId, bool &borderless);
 static bool motifSetBorderless(wID windowId, bool enable);
-static Value _mkOrObject(VM *vm, const char *k, long v, const char *k1, long v1,
-                         const char *k2, long v2, const char *k3, long v3);
+static Value _mkOrObject(VM *vm, const char *k, long v, const char *k1, long v1, const char *k2,
+                         long v2, const char *k3, long v3);
 
 void UIBridge::install(PipelineOptions &options) {
   options.host_functions["window.active"] = [ctx = ctx_](const auto &args) {
@@ -45,9 +41,11 @@ void UIBridge::install(PipelineOptions &options) {
   };
   options.host_functions["window.isActive"] = [ctx = ctx_](const auto &args) {
     ::havel::host::WindowService ws(ctx->windowManager);
-    if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+    if (args.empty() || !ctx->windowManager)
+      return Value::makeBool(false);
     uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-    if (wid == 0) return Value::makeBool(false);
+    if (wid == 0)
+      return Value::makeBool(false);
     return Value::makeBool(wid == ws.getActiveWindow());
   };
   options.host_functions["window.sticky"] = [ctx = ctx_](const auto &args) {
@@ -104,68 +102,93 @@ void UIBridge::install(PipelineOptions &options) {
   options.host_functions["window.toggleMax"] = [ctx = ctx_](const auto &args) {
     return handleWindowToggleMax(args, ctx);
   };
-   options.host_functions["window.borderless"] = [ctx = ctx_](const auto &args) {
-     if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
-     ::havel::host::WindowService ws(ctx->windowManager);
-     uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-     if (wid == 0) return Value::makeBool(false);
-     bool enable = true;
-     if (args.size() >= 2) {
-       if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) enable = v->asBool();
-     }
-     Display *d = DisplayManager::GetDisplay();
-     if (!d) return Value::makeBool(false);
-     Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XFalse);
-     if (a == x11::XNone) return Value::makeBool(false);
-     unsigned long hints[5] = {2UL, 0UL, enable ? 0UL : 1UL, 0UL, 0UL};
-     int ok = XChangeProperty(d, static_cast<Window>(wid), a, a, 32, PropModeReplace,
-                              reinterpret_cast<unsigned char *>(hints), 5);
-     if (ok) XFlush(d);
-     return Value::makeBool(ok != 0);
-   };
-   options.host_functions["window.isBorderless"] = [ctx = ctx_](const auto &args) {
-     if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
-     ::havel::host::WindowService ws(ctx->windowManager);
-     uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-     if (wid == 0) return Value::makeBool(false);
-     Display *d = DisplayManager::GetDisplay();
-     if (!d) return Value::makeBool(false);
-     Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XTrue);
-     if (a == x11::XNone) return Value::makeBool(false);
-     Atom actual; int fmt; unsigned long n=0, ba=0; unsigned char *prop=nullptr;
-     if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 5, x11::XFalse, a,
-                            &actual, &fmt, &n, &ba, &prop) != x11::XSuccess || !prop)
-       return Value::makeBool(false);
-     long deco = (n >= 3) ? reinterpret_cast<long *>(prop)[2] : 1;
-     if (prop) XFree(prop);
-     return Value::makeBool(deco == 0);
-   };
-   options.host_functions["window.toggleBorderless"] = [ctx = ctx_](const auto &args) {
-     if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
-     ::havel::host::WindowService ws(ctx->windowManager);
-     uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-     if (wid == 0) return Value::makeBool(false);
-     Display *d = DisplayManager::GetDisplay();
-     if (!d) return Value::makeBool(false);
-     Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XFalse);
-     if (a == x11::XNone) return Value::makeBool(false);
-     Atom ar = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XTrue);
-     bool curBorderless = false;
-     if (ar != x11::XNone) {
-       Atom actual; int fmt; unsigned long n=0, ba=0; unsigned char *prop=nullptr;
-       if (XGetWindowProperty(d, static_cast<Window>(wid), ar, 0, 5, x11::XFalse, ar,
-                              &actual, &fmt, &n, &ba, &prop) == x11::XSuccess && prop && n>=3) {
-         curBorderless = (reinterpret_cast<long *>(prop)[2] == 0);
-       }
-       if (prop) XFree(prop);
-     }
-     bool wantOn = !curBorderless;
-     unsigned long hints[5] = {2UL, 0UL, wantOn ? 0UL : 1UL, 0UL, 0UL};
-     int ok = XChangeProperty(d, static_cast<Window>(wid), a, a, 32, PropModeReplace,
-                              reinterpret_cast<unsigned char *>(hints), 5);
-     if (ok) XFlush(d);
-     return Value::makeBool(ok != 0);
-   };
+  options.host_functions["window.borderless"] = [ctx = ctx_](const auto &args) {
+    if (args.empty() || !ctx->windowManager)
+      return Value::makeBool(false);
+    ::havel::host::WindowService ws(ctx->windowManager);
+    uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
+    if (wid == 0)
+      return Value::makeBool(false);
+    bool enable = true;
+    if (args.size() >= 2) {
+      if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+        enable = v->asBool();
+    }
+    Display *d = DisplayManager::GetDisplay();
+    if (!d)
+      return Value::makeBool(false);
+    Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XFalse);
+    if (a == x11::XNone)
+      return Value::makeBool(false);
+    unsigned long hints[5] = {2UL, 0UL, enable ? 0UL : 1UL, 0UL, 0UL};
+    int ok = XChangeProperty(d, static_cast<Window>(wid), a, a, 32, PropModeReplace,
+                             reinterpret_cast<unsigned char *>(hints), 5);
+    if (ok)
+      XFlush(d);
+    return Value::makeBool(ok != 0);
+  };
+  options.host_functions["window.isBorderless"] = [ctx = ctx_](const auto &args) {
+    if (args.empty() || !ctx->windowManager)
+      return Value::makeBool(false);
+    ::havel::host::WindowService ws(ctx->windowManager);
+    uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
+    if (wid == 0)
+      return Value::makeBool(false);
+    Display *d = DisplayManager::GetDisplay();
+    if (!d)
+      return Value::makeBool(false);
+    Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XTrue);
+    if (a == x11::XNone)
+      return Value::makeBool(false);
+    Atom actual;
+    int fmt;
+    unsigned long n = 0, ba = 0;
+    unsigned char *prop = nullptr;
+    if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 5, x11::XFalse, a, &actual, &fmt, &n,
+                           &ba, &prop) != x11::XSuccess ||
+        !prop)
+      return Value::makeBool(false);
+    long deco = (n >= 3) ? reinterpret_cast<long *>(prop)[2] : 1;
+    if (prop)
+      XFree(prop);
+    return Value::makeBool(deco == 0);
+  };
+  options.host_functions["window.toggleBorderless"] = [ctx = ctx_](const auto &args) {
+    if (args.empty() || !ctx->windowManager)
+      return Value::makeBool(false);
+    ::havel::host::WindowService ws(ctx->windowManager);
+    uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
+    if (wid == 0)
+      return Value::makeBool(false);
+    Display *d = DisplayManager::GetDisplay();
+    if (!d)
+      return Value::makeBool(false);
+    Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XFalse);
+    if (a == x11::XNone)
+      return Value::makeBool(false);
+    Atom ar = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XTrue);
+    bool curBorderless = false;
+    if (ar != x11::XNone) {
+      Atom actual;
+      int fmt;
+      unsigned long n = 0, ba = 0;
+      unsigned char *prop = nullptr;
+      if (XGetWindowProperty(d, static_cast<Window>(wid), ar, 0, 5, x11::XFalse, ar, &actual, &fmt,
+                             &n, &ba, &prop) == x11::XSuccess &&
+          prop && n >= 3) {
+        curBorderless = (reinterpret_cast<long *>(prop)[2] == 0);
+      }
+      if (prop)
+        XFree(prop);
+    }
+    bool wantOn = !curBorderless;
+    unsigned long hints[5] = {2UL, 0UL, wantOn ? 0UL : 1UL, 0UL, 0UL};
+    int ok = XChangeProperty(d, static_cast<Window>(wid), a, a, 32, PropModeReplace,
+                             reinterpret_cast<unsigned char *>(hints), 5);
+    if (ok)
+      XFlush(d);
+    return Value::makeBool(ok != 0);
+  };
   options.host_functions["window.moveToMonitor"] = [ctx = ctx_](const auto &args) {
     return handleWindowMoveToMonitor(args, ctx);
   };
@@ -177,85 +200,112 @@ void UIBridge::install(PipelineOptions &options) {
     return handleWindowMoveToNextMonitor(args, ctx);
   };
   options.host_functions["window.moveMonitorPrev"] = [ctx = ctx_](const auto &args) {
-    // spec has moveMonitorPrev; backend lacks a "prev" op - reuse next with wrapped index? just call next for now.
-    if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+    // spec has moveMonitorPrev; backend lacks a "prev" op - reuse next with wrapped index? just
+    // call next for now.
+    if (args.empty() || !ctx->windowManager)
+      return Value::makeBool(false);
     ::havel::host::WindowService ws(ctx->windowManager);
     uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
     if (wid == 0) {
       auto a = ws.getActiveWindowInfo();
-      if (!a.valid) return Value::makeBool(false);
+      if (!a.valid)
+        return Value::makeBool(false);
       wid = a.id;
     }
     auto mons = DisplayManager::GetMonitors();
-    if (mons.empty()) return Value::makeBool(false);
+    if (mons.empty())
+      return Value::makeBool(false);
     auto info = ws.getWindowInfo(wid);
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     int cur = 0;
     for (int i = 0; i < static_cast<int>(mons.size()); ++i) {
-      if (info.x >= mons[i].x && info.x < mons[i].x + mons[i].width &&
-          info.y >= mons[i].y && info.y < mons[i].y + mons[i].height) { cur = i; break; }
+      if (info.x >= mons[i].x && info.x < mons[i].x + mons[i].width && info.y >= mons[i].y &&
+          info.y < mons[i].y + mons[i].height) {
+        cur = i;
+        break;
+      }
     }
     int prev = (cur - 1 + static_cast<int>(mons.size())) % static_cast<int>(mons.size());
     return Value::makeBool(ws.moveWindowToMonitor(wid, prev));
   };
   options.host_functions["window.getCurrentMonitor"] = [ctx = ctx_](const auto &args) {
-    if (!ctx->windowManager) return Value::makeInt(0);
+    if (!ctx->windowManager)
+      return Value::makeInt(0);
     ::havel::host::WindowService ws(ctx->windowManager);
     uint64_t wid = 0;
     if (!args.empty())
       wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
     if (wid == 0) {
       auto a = ws.getActiveWindowInfo();
-      if (!a.valid) return Value::makeInt(0);
+      if (!a.valid)
+        return Value::makeInt(0);
       wid = a.id;
     }
     auto info = ws.getWindowInfo(wid);
-    if (!info.valid) return Value::makeInt(0);
+    if (!info.valid)
+      return Value::makeInt(0);
     auto mons = DisplayManager::GetMonitors();
     int idx = 0;
     for (const auto &m : mons) {
-      if (info.x >= m.x && info.x < m.x + m.width &&
-          info.y >= m.y && info.y < m.y + m.height) return Value::makeInt(idx);
+      if (info.x >= m.x && info.x < m.x + m.width && info.y >= m.y && info.y < m.y + m.height)
+        return Value::makeInt(idx);
       ++idx;
     }
     return Value::makeInt(0);
   };
-   options.host_functions["window.getMonitors"] = [ctx = ctx_](const auto &args) {
-     if (!ctx->vm) return Value::makeNull();
-     auto *vm = static_cast<VM *>(ctx->vm);
-     compiler::VMApi api(*vm);
-     auto mons = DisplayManager::GetMonitors();
-     auto arr = api.makeArray();
-     int idx = 0;
-     for (const auto &m : mons) {
-       auto obj = api.makeObject();
-       api.setField(obj, "index", Value::makeInt(idx));
-       api.setField(obj, "name", api.makeString(m.name));
-       api.setField(obj, "x", Value::makeInt(m.x));
-       api.setField(obj, "y", Value::makeInt(m.y));
-       api.setField(obj, "width", Value::makeInt(m.width));
-       api.setField(obj, "height", Value::makeInt(m.height));
-       api.setField(obj, "primary", Value::makeBool(m.isPrimary));
-       api.push(arr, obj);
-       ++idx;
-     }
-     return arr;
-   };
+  options.host_functions["window.getMonitors"] = [ctx = ctx_](const auto &args) {
+    if (!ctx->vm)
+      return Value::makeNull();
+    auto *vm = static_cast<VM *>(ctx->vm);
+    compiler::VMApi api(*vm);
+    auto mons = DisplayManager::GetMonitors();
+    auto arr = api.makeArray();
+    int idx = 0;
+    for (const auto &m : mons) {
+      auto obj = api.makeObject();
+      api.setField(obj, "index", Value::makeInt(idx));
+      api.setField(obj, "name", api.makeString(m.name));
+      api.setField(obj, "x", Value::makeInt(m.x));
+      api.setField(obj, "y", Value::makeInt(m.y));
+      api.setField(obj, "width", Value::makeInt(m.width));
+      api.setField(obj, "height", Value::makeInt(m.height));
+      api.setField(obj, "primary", Value::makeBool(m.isPrimary));
+      api.push(arr, obj);
+      ++idx;
+    }
+    return arr;
+  };
   options.host_functions["window.frameExtents"] = [ctx = ctx_](const auto &args) {
-    if (!ctx->windowManager || args.empty()) return Value::makeNull();
+    if (!ctx->windowManager || args.empty())
+      return Value::makeNull();
     ::havel::host::WindowService ws(ctx->windowManager);
     uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-    if (wid == 0) return Value::makeNull();
+    if (wid == 0)
+      return Value::makeNull();
     Display *d = DisplayManager::GetDisplay();
-    if (!d) return Value::makeNull();
+    if (!d)
+      return Value::makeNull();
     Atom a = XInternAtom(d, "_NET_FRAME_EXTENTS", x11::XTrue);
-    if (a == x11::XNone) return Value::makeNull();
-    Atom actual; int fmt; unsigned long n=0, ba=0; unsigned char *prop=nullptr;
-    if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 4, x11::XFalse,
-                           XA_CARDINAL, &actual, &fmt, &n, &ba, &prop) != x11::XSuccess || !prop) return Value::makeNull();
-    long l=0,t=0,r=0,b=0;
-    if (n>=4){ l=reinterpret_cast<long*>(prop)[0]; r=reinterpret_cast<long*>(prop)[1]; t=reinterpret_cast<long*>(prop)[2]; b=reinterpret_cast<long*>(prop)[3]; }
-    if (prop) XFree(prop);
+    if (a == x11::XNone)
+      return Value::makeNull();
+    Atom actual;
+    int fmt;
+    unsigned long n = 0, ba = 0;
+    unsigned char *prop = nullptr;
+    if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 4, x11::XFalse, XA_CARDINAL, &actual,
+                           &fmt, &n, &ba, &prop) != x11::XSuccess ||
+        !prop)
+      return Value::makeNull();
+    long l = 0, t = 0, r = 0, b = 0;
+    if (n >= 4) {
+      l = reinterpret_cast<long *>(prop)[0];
+      r = reinterpret_cast<long *>(prop)[1];
+      t = reinterpret_cast<long *>(prop)[2];
+      b = reinterpret_cast<long *>(prop)[3];
+    }
+    if (prop)
+      XFree(prop);
     auto *vm = static_cast<VM *>(ctx->vm);
     auto obj = vm->createHostObject();
     vm->setHostObjectField(obj, "left", Value::makeInt(l));
@@ -264,20 +314,27 @@ void UIBridge::install(PipelineOptions &options) {
     vm->setHostObjectField(obj, "bottom", Value::makeInt(b));
     return Value::makeObjectId(obj.id);
   };
-  options.host_functions["window.findByTitle"] =
-      [ctx = ctx_](const auto &args) { return handleWindowFindByTitle(args, ctx); };
-  options.host_functions["window.findByClass"] =
-      [ctx = ctx_](const auto &args) { return handleWindowFindByClass(args, ctx); };
-  options.host_functions["window.findByPid"] =
-      [ctx = ctx_](const auto &args) { return handleWindowFindByPid(args, ctx); };
-  options.host_functions["window.findAllBySpec"] =
-      [ctx = ctx_](const auto &args) { return handleWindowFindAllBySpec(args, ctx); };
-  options.host_functions["window.moveToDesktop"] =
-      [ctx = ctx_](const auto &args) { return handleWindowMoveToDesktop(args, ctx); };
-  options.host_functions["window.setOpacity"] =
-      [ctx = ctx_](const auto &args) { return handleWindowSetOpacity(args, ctx); };
-  options.host_functions["window.groupNames"] =
-      [ctx = ctx_](const auto &args) { return handleWindowGroupNames(args, ctx); };
+  options.host_functions["window.findByTitle"] = [ctx = ctx_](const auto &args) {
+    return handleWindowFindByTitle(args, ctx);
+  };
+  options.host_functions["window.findByClass"] = [ctx = ctx_](const auto &args) {
+    return handleWindowFindByClass(args, ctx);
+  };
+  options.host_functions["window.findByPid"] = [ctx = ctx_](const auto &args) {
+    return handleWindowFindByPid(args, ctx);
+  };
+  options.host_functions["window.findAllBySpec"] = [ctx = ctx_](const auto &args) {
+    return handleWindowFindAllBySpec(args, ctx);
+  };
+  options.host_functions["window.moveToDesktop"] = [ctx = ctx_](const auto &args) {
+    return handleWindowMoveToDesktop(args, ctx);
+  };
+  options.host_functions["window.setOpacity"] = [ctx = ctx_](const auto &args) {
+    return handleWindowSetOpacity(args, ctx);
+  };
+  options.host_functions["window.groupNames"] = [ctx = ctx_](const auto &args) {
+    return handleWindowGroupNames(args, ctx);
+  };
   options.host_functions["window.close"] = [ctx = ctx_](const auto &args) {
     return handleWindowClose(args, ctx);
   };
@@ -290,14 +347,12 @@ void UIBridge::install(PipelineOptions &options) {
   options.host_functions["window.moveRel"] = [ctx = ctx_](const auto &args) {
     return handleWindowMoveRel(args, ctx);
   };
-  options.host_functions["window.moveToMonitor"] =
-      [ctx = ctx_](const auto &args) {
-        return handleWindowMoveToMonitor(args, ctx);
-      };
-  options.host_functions["window.moveToNextMonitor"] =
-      [ctx = ctx_](const auto &args) {
-        return handleWindowMoveToNextMonitor(args, ctx);
-      };
+  options.host_functions["window.moveToMonitor"] = [ctx = ctx_](const auto &args) {
+    return handleWindowMoveToMonitor(args, ctx);
+  };
+  options.host_functions["window.moveToNextMonitor"] = [ctx = ctx_](const auto &args) {
+    return handleWindowMoveToNextMonitor(args, ctx);
+  };
   options.host_functions["window.focus"] = [ctx = ctx_](const auto &args) {
     return handleWindowFocus(args, ctx);
   };
@@ -395,16 +450,13 @@ void UIBridge::install(PipelineOptions &options) {
   options.host_functions["window.center"] = [ctx = ctx_](const auto &args) {
     return handleWindowCenter(args, ctx);
   };
-  options.host_functions["window.fullscreen"] = [ctx = ctx_](
-                                                   const auto &args) {
+  options.host_functions["window.fullscreen"] = [ctx = ctx_](const auto &args) {
     return handleWindowFullscreen(args, ctx);
   };
-  options.host_functions["window.moveResize"] = [ctx = ctx_](
-                                                    const auto &args) {
+  options.host_functions["window.moveResize"] = [ctx = ctx_](const auto &args) {
     return handleWindowMoveResize(args, ctx);
   };
-  options.host_functions["window.setAlwaysOnTop"] = [ctx = ctx_](
-                                                        const auto &args) {
+  options.host_functions["window.setAlwaysOnTop"] = [ctx = ctx_](const auto &args) {
     return handleWindowSetAlwaysOnTop(args, ctx);
   };
   options.host_functions["window.pos"] = [ctx = ctx_](const auto &args) {
@@ -470,22 +522,22 @@ void UIBridge::install(PipelineOptions &options) {
   options.host_functions["window.each"] = [ctx = ctx_](const auto &args) {
     return handleWindowEach(args, ctx);
   };
-options.host_functions["window.sort"] = [ctx = ctx_](const auto &args) {
+  options.host_functions["window.sort"] = [ctx = ctx_](const auto &args) {
     return handleWindowSort(args, ctx);
-};
-options.host_functions["window.map"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window.map"] = [ctx = ctx_](const auto &args) {
     return handleWindowMap(args, ctx);
-};
-options.host_functions["window.unmap"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window.unmap"] = [ctx = ctx_](const auto &args) {
     return handleWindowUnmap(args, ctx);
-};
-options.host_functions["window.pin"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window.pin"] = [ctx = ctx_](const auto &args) {
     return handleWindowPin(args, ctx);
-};
-options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
     return handleWindowWait(args, ctx);
-};
-// New object-method variants
+  };
+  // New object-method variants
   options.host_functions["window._restore"] = [ctx = ctx_](const auto &args) {
     return handleWindowRestoreObj(args, ctx);
   };
@@ -495,16 +547,13 @@ options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
   options.host_functions["window._center"] = [ctx = ctx_](const auto &args) {
     return handleWindowCenterObj(args, ctx);
   };
-  options.host_functions["window._fullscreen"] = [ctx = ctx_](
-                                                    const auto &args) {
+  options.host_functions["window._fullscreen"] = [ctx = ctx_](const auto &args) {
     return handleWindowFullscreenObj(args, ctx);
   };
-  options.host_functions["window._moveResize"] = [ctx = ctx_](
-                                                    const auto &args) {
+  options.host_functions["window._moveResize"] = [ctx = ctx_](const auto &args) {
     return handleWindowMoveResizeObj(args, ctx);
   };
-  options.host_functions["window._setAlwaysOnTop"] = [ctx = ctx_](
-                                                        const auto &args) {
+  options.host_functions["window._setAlwaysOnTop"] = [ctx = ctx_](const auto &args) {
     return handleWindowSetAlwaysOnTopObj(args, ctx);
   };
   options.host_functions["window._pos"] = [ctx = ctx_](const auto &args) {
@@ -571,10 +620,12 @@ options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
       wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
     if (wid == 0) {
       auto a = ws.getActiveWindowInfo();
-      if (a.valid) wid = a.id;
+      if (a.valid)
+        wid = a.id;
     }
     Display *d = DisplayManager::GetDisplay();
-    if (!d || wid == 0) return Value::makeBool(false);
+    if (!d || wid == 0)
+      return Value::makeBool(false);
     XRaiseWindow(d, static_cast<Window>(wid));
     XFlush(d);
     // No receiver injection through makeFunctionRef dispatches; just return bool.
@@ -589,10 +640,12 @@ options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
       wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
     if (wid == 0) {
       auto a = ws.getActiveWindowInfo();
-      if (a.valid) wid = a.id;
+      if (a.valid)
+        wid = a.id;
     }
     Display *d = DisplayManager::GetDisplay();
-    if (!d || wid == 0) return Value::makeBool(false);
+    if (!d || wid == 0)
+      return Value::makeBool(false);
     XLowerWindow(d, static_cast<Window>(wid));
     XFlush(d);
     return Value::makeBool(true);
@@ -602,18 +655,21 @@ options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
     return handleWindowMove(args, ctx);
   };
   options.host_functions["window._geometry"] = [ctx = ctx_](const auto &args) {
-    if (!ctx->windowManager || !ctx->vm) return Value::makeNull();
+    if (!ctx->windowManager || !ctx->vm)
+      return Value::makeNull();
     ::havel::host::WindowService ws(ctx->windowManager);
     uint64_t wid = 0;
     if (!args.empty())
       wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
     if (wid == 0) {
       auto a = ws.getActiveWindowInfo();
-      if (!a.valid) return Value::makeNull();
+      if (!a.valid)
+        return Value::makeNull();
       wid = a.id;
     }
     auto info = ws.getWindowInfo(wid);
-    if (!info.valid) return Value::makeNull();
+    if (!info.valid)
+      return Value::makeNull();
     auto *vm = static_cast<VM *>(ctx->vm);
     auto obj = vm->createHostObject();
     vm->setHostObjectField(obj, "x", Value::makeInt(info.x));
@@ -623,10 +679,12 @@ options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
     return Value::makeObjectId(obj.id);
   };
   options.host_functions["window._toggleFullscreen"] = [ctx = ctx_](const auto &args) {
-    if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+    if (args.empty() || !ctx->windowManager)
+      return Value::makeBool(false);
     ::havel::host::WindowService ws(ctx->windowManager);
     uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-    if (wid == 0) return Value::makeBool(false);
+    if (wid == 0)
+      return Value::makeBool(false);
     return Value::makeBool(ws.toggleFullscreen(wid));
   };
   options.host_functions["window._setOpacity"] = [ctx = ctx_](const auto &args) {
@@ -689,22 +747,22 @@ options.host_functions["window.wait"] = [ctx = ctx_](const auto &args) {
   options.host_functions["window._exe"] = [ctx = ctx_](const auto &args) {
     return handleWindowExeObj(args, ctx);
   };
-options.host_functions["window._pid"] = [ctx = ctx_](const auto &args) {
+  options.host_functions["window._pid"] = [ctx = ctx_](const auto &args) {
     return handleWindowPidObj(args, ctx);
-};
-options.host_functions["window._map"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window._map"] = [ctx = ctx_](const auto &args) {
     return handleWindowMapObj(args, ctx);
-};
-options.host_functions["window._unmap"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window._unmap"] = [ctx = ctx_](const auto &args) {
     return handleWindowUnmapObj(args, ctx);
-};
-options.host_functions["window._pin"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window._pin"] = [ctx = ctx_](const auto &args) {
     return handleWindowPinObj(args, ctx);
-};
-options.host_functions["window._wait"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["window._wait"] = [ctx = ctx_](const auto &args) {
     return handleWindowWaitObj(args, ctx);
-};
-// Group operations
+  };
+  // Group operations
   options.host_functions["group.add"] = [ctx = ctx_](const auto &args) {
     return handleGroupAdd(args, ctx);
   };
@@ -717,33 +775,32 @@ options.host_functions["window._wait"] = [ctx = ctx_](const auto &args) {
   options.host_functions["group.list"] = [ctx = ctx_](const auto &args) {
     return handleGroupList(args, ctx);
   };
-options.host_functions["group.find"] = [ctx = ctx_](const auto &args) {
+  options.host_functions["group.find"] = [ctx = ctx_](const auto &args) {
     return handleGroupFind(args, ctx);
-};
-options.host_functions["group.findBy"] = [ctx = ctx_](const auto &args) {
+  };
+  options.host_functions["group.findBy"] = [ctx = ctx_](const auto &args) {
     return handleGroupFindBy(args, ctx);
-};
+  };
   // The Qt bridge owns every host function that needs a Qt class:
   // clipboard.*, io.getClipboard and gui.notify. The host selects it
   // explicitly at startup (see BridgeSelection), so this call site stays
   // Qt-free and the core never references QClipboard or GUIManager.
   if (auto installQtBridge = ::havel::qtBridgeInstaller())
     installQtBridge(options, ctx_);
-    options.host_functions["screenshot.full"] = [ctx = ctx_](const auto &args) {
+  options.host_functions["screenshot.full"] = [ctx = ctx_](const auto &args) {
     return handleScreenshotFull(args, ctx);
   };
-  options.host_functions["screenshot.monitor"] = [ctx =
-                                                      ctx_](const auto &args) {
+  options.host_functions["screenshot.monitor"] = [ctx = ctx_](const auto &args) {
     return handleScreenshotMonitor(args, ctx);
   };
 }
 
 // Helper: Create window object with data fields
 // Methods are shared static functions that take window ID as first argument
-static Value createWindowObject(
-    VM *vm, const HostContext *ctx, uint64_t windowId,
-    const std::string &title = "", const std::string &windowClass = "",
-    const std::string &exe = "", int pid = 0, const std::string &cmdline = "") {
+static Value createWindowObject(VM *vm, const HostContext *ctx, uint64_t windowId,
+                                const std::string &title = "", const std::string &windowClass = "",
+                                const std::string &exe = "", int pid = 0,
+                                const std::string &cmdline = "") {
   if (!vm || !ctx || !ctx->windowManager) {
     return Value::makeNull();
   }
@@ -820,10 +877,7 @@ static Value createWindowObject(
   return Value::makeObjectId(obj.asObjectId());
 }
 
-
-Value
-UIBridge::handleWindowGetActive(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowGetActive(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager || !ctx->vm) {
     return Value::makeNull();
@@ -848,15 +902,12 @@ UIBridge::handleWindowGetActive(const std::vector<Value> &args,
         if (!info || !info->valid) {
           return Value::makeNull();
         }
-        return createWindowObject(vm, ctx, info->id, info->title,
-                                  info->windowClass, info->exe, info->pid,
-                                  info->cmdline);
+        return createWindowObject(vm, ctx, info->id, info->title, info->windowClass, info->exe,
+                                  info->pid, info->cmdline);
       });
 }
 
-
-Value UIBridge::handleWindowCmd(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowCmd(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager) {
     return Value::makeNull();
   }
@@ -876,15 +927,10 @@ Value UIBridge::handleWindowCmd(const std::vector<Value> &args,
 }
 
 // Forward declaration - defined below
-static uint64_t resolveWindowId(const Value &arg,
-                                ::havel::host::WindowService &winService,
-                                VM *vm);
-
+static uint64_t resolveWindowId(const Value &arg, ::havel::host::WindowService &winService, VM *vm);
 
 // Shared window object methods - take object as first argument, extract id
-Value
-UIBridge::handleWindowCloseObj(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleWindowCloseObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -894,10 +940,7 @@ UIBridge::handleWindowCloseObj(const std::vector<Value> &args,
   return Value::makeBool(winService.closeWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowHideObj(const std::vector<Value> &args,
-                              const HostContext *ctx) {
+Value UIBridge::handleWindowHideObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -907,10 +950,7 @@ UIBridge::handleWindowHideObj(const std::vector<Value> &args,
   return Value::makeBool(winService.hideWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowShowObj(const std::vector<Value> &args,
-                              const HostContext *ctx) {
+Value UIBridge::handleWindowShowObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -920,10 +960,7 @@ UIBridge::handleWindowShowObj(const std::vector<Value> &args,
   return Value::makeBool(winService.showWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowFocusObj(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleWindowFocusObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -933,10 +970,7 @@ UIBridge::handleWindowFocusObj(const std::vector<Value> &args,
   return Value(winService.focusWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowMinObj(const std::vector<Value> &args,
-                             const HostContext *ctx) {
+Value UIBridge::handleWindowMinObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -946,10 +980,7 @@ UIBridge::handleWindowMinObj(const std::vector<Value> &args,
   return Value(winService.minimizeWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowMaxObj(const std::vector<Value> &args,
-                             const HostContext *ctx) {
+Value UIBridge::handleWindowMaxObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -959,19 +990,13 @@ UIBridge::handleWindowMaxObj(const std::vector<Value> &args,
   return Value(winService.maximizeWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowResizeObj(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowResizeObj(const std::vector<Value> &args, const HostContext *ctx) {
   // Object method form: obj is args[0]; remaining args follow the module-level
   // resize() signature (w, h [, relative]).
   return handleWindowResize(args, ctx);
 }
 
-
-Value
-UIBridge::handleWindowMoveObj(const std::vector<Value> &args,
-                              const HostContext *ctx) {
+Value UIBridge::handleWindowMoveObj(const std::vector<Value> &args, const HostContext *ctx) {
   // Object method form: obj is args[0]; remaining args follow the module-level
   // move() signature (x, y [, speed] [, relative]).
   return handleWindowMove(args, ctx);
@@ -982,8 +1007,8 @@ UIBridge::handleWindowMoveObj(const std::vector<Value> &args,
 //   "title foo" / "class bar" / "cmd baz" / "exe qux" -> substring match
 //   "pid 1234" / "id 5678"                            -> exact match
 //   bare string                                       -> title substring
-static void parseWindowSpec(const std::string &selector, std::string &type,
-                            std::string &value, bool &substring) {
+static void parseWindowSpec(const std::string &selector, std::string &type, std::string &value,
+                            bool &substring) {
   type = "title";
   value = selector;
   substring = true;
@@ -992,8 +1017,7 @@ static void parseWindowSpec(const std::string &selector, std::string &type,
     return;
   std::string prefix = selector.substr(0, spacePos);
   std::string rest = selector.substr(spacePos + 1);
-  if (prefix == "title" || prefix == "class" || prefix == "cmd" ||
-      prefix == "exe") {
+  if (prefix == "title" || prefix == "class" || prefix == "cmd" || prefix == "exe") {
     type = prefix;
     value = rest;
   } else if (prefix == "pid" || prefix == "id") {
@@ -1003,8 +1027,7 @@ static void parseWindowSpec(const std::string &selector, std::string &type,
   }
 }
 
-static bool matchWindowSpec(const ::havel::host::WindowInfo &win,
-                            const std::string &type,
+static bool matchWindowSpec(const ::havel::host::WindowInfo &win, const std::string &type,
                             const std::string &rawValue, bool substring) {
   if (type == "title" || type == "class" || type == "cmd" || type == "exe") {
     std::string hay = type == "title"   ? win.title
@@ -1033,9 +1056,7 @@ static bool matchWindowSpec(const ::havel::host::WindowInfo &win,
   return false;
 }
 
-
-Value UIBridge::handleWindowFind(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
+Value UIBridge::handleWindowFind(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager || !ctx->vm) {
     return Value::makeNull();
   }
@@ -1054,16 +1075,14 @@ Value UIBridge::handleWindowFind(const std::vector<Value> &args,
   ::havel::host::WindowService winService(ctx->windowManager);
   for (const auto &win : winService.getAllWindows()) {
     if (matchWindowSpec(win, type, value, substring)) {
-      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass,
-                                win.exe, win.pid, win.cmdline);
+      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                win.cmdline);
     }
   }
   return Value::makeNull();
 }
 
-
-Value UIBridge::handleWindowActiveId(const std::vector<Value> &args,
-                                     const HostContext *ctx) {
+Value UIBridge::handleWindowActiveId(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager)
     return Value::makeInt(0);
@@ -1074,10 +1093,8 @@ Value UIBridge::handleWindowActiveId(const std::vector<Value> &args,
   return Value::makeInt(static_cast<int64_t>(info.id));
 }
 
-
 // Exact-match finders mirroring window.hv findByTitle/findByClass/findByPid
-Value UIBridge::handleWindowFindByTitle(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowFindByTitle(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -1090,15 +1107,13 @@ Value UIBridge::handleWindowFindByTitle(const std::vector<Value> &args,
   ::havel::host::WindowService winService(ctx->windowManager);
   for (const auto &win : winService.getAllWindows()) {
     if (win.title == name)
-      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass,
-                                win.exe, win.pid, win.cmdline);
+      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                win.cmdline);
   }
   return Value::makeNull();
 }
 
-
-Value UIBridge::handleWindowFindByClass(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowFindByClass(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -1111,35 +1126,30 @@ Value UIBridge::handleWindowFindByClass(const std::vector<Value> &args,
   ::havel::host::WindowService winService(ctx->windowManager);
   for (const auto &win : winService.getAllWindows()) {
     if (win.windowClass == name)
-      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass,
-                                win.exe, win.pid, win.cmdline);
+      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                win.cmdline);
   }
   return Value::makeNull();
 }
 
-
-Value UIBridge::handleWindowFindByPid(const std::vector<Value> &args,
-                                      const HostContext *ctx) {
+Value UIBridge::handleWindowFindByPid(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   if (!args[0].isInt() && !args[0].isDouble())
     return Value::makeNull();
-  int64_t want = args[0].isInt() ? args[0].asInt()
-                                 : static_cast<int64_t>(args[0].asDouble());
+  int64_t want = args[0].isInt() ? args[0].asInt() : static_cast<int64_t>(args[0].asDouble());
   auto *vm = static_cast<VM *>(ctx->vm);
 
   ::havel::host::WindowService winService(ctx->windowManager);
   for (const auto &win : winService.getAllWindows()) {
     if (win.pid == want)
-      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass,
-                                win.exe, win.pid, win.cmdline);
+      return createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                win.cmdline);
   }
   return Value::makeNull();
 }
 
-
-Value UIBridge::handleWindowFindAllBySpec(const std::vector<Value> &args,
-                                          const HostContext *ctx) {
+Value UIBridge::handleWindowFindAllBySpec(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -1160,23 +1170,19 @@ Value UIBridge::handleWindowFindAllBySpec(const std::vector<Value> &args,
   for (const auto &win : winService.getAllWindows()) {
     if (!matchWindowSpec(win, type, value, substring))
       continue;
-    auto winObj =
-        createWindowObject(vm, ctx, win.id, win.title, win.windowClass,
-                           win.exe, win.pid, win.cmdline);
+    auto winObj = createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                     win.cmdline);
     vm->pushHostArrayValue(arr, winObj);
   }
   return Value::makeArrayId(arr.id);
 }
 
-
 // window.moveToDesktop(target, desktopNum) -> backend workspace move
-Value UIBridge::handleWindowMoveToDesktop(const std::vector<Value> &args,
-                                          const HostContext *ctx) {
+Value UIBridge::handleWindowMoveToDesktop(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
-  uint64_t wid =
-      resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
+  uint64_t wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0)
     return Value::makeBool(false);
   int64_t desk = 0;
@@ -1189,15 +1195,12 @@ Value UIBridge::handleWindowMoveToDesktop(const std::vector<Value> &args,
   return Value::makeBool(winService.moveWindowToWorkspace(wid, desk));
 }
 
-
 // window.setOpacity(target, value) where value is 0.0..1.0 like window.hv
-Value UIBridge::handleWindowSetOpacity(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
+Value UIBridge::handleWindowSetOpacity(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
-  uint64_t wid =
-      resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
+  uint64_t wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0)
     return Value::makeBool(false);
   double opacity = 1.0;
@@ -1212,13 +1215,10 @@ Value UIBridge::handleWindowSetOpacity(const std::vector<Value> &args,
   if (opacity > 1.0)
     opacity = 1.0;
   return Value::makeBool(
-      ctx->windowManager->getBackend().setWindowOpacity(wid,
-                                                        static_cast<float>(opacity)));
+      ctx->windowManager->getBackend().setWindowOpacity(wid, static_cast<float>(opacity)));
 }
 
-
-Value UIBridge::handleWindowGroupNames(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
+Value UIBridge::handleWindowGroupNames(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
@@ -1234,8 +1234,7 @@ Value UIBridge::handleWindowGroupNames(const std::vector<Value> &args,
 }
 
 // Helper: resolve window argument (ID, object with id field, or selector string) to window ID
-static uint64_t resolveWindowId(const Value &arg,
-                                ::havel::host::WindowService &winService,
+static uint64_t resolveWindowId(const Value &arg, ::havel::host::WindowService &winService,
                                 VM *vm = nullptr) {
   uint64_t wid = 0;
 
@@ -1279,10 +1278,7 @@ static uint64_t resolveWindowId(const Value &arg,
   return wid;
 }
 
-
-Value
-UIBridge::handleWindowClose(const std::vector<Value> &args,
-                            const HostContext *ctx) {
+Value UIBridge::handleWindowClose(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -1291,7 +1287,8 @@ UIBridge::handleWindowClose(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
@@ -1299,10 +1296,7 @@ UIBridge::handleWindowClose(const std::vector<Value> &args,
   return Value(winService.closeWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowResize(const std::vector<Value> &args,
-                              const HostContext *ctx) {
+Value UIBridge::handleWindowResize(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1318,12 +1312,13 @@ UIBridge::handleWindowResize(const std::vector<Value> &args,
   int relIdx = winIdIdx + 1;
   if (sawObject) {
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
-    winIdIdx = -1; // already have the target from the object argument
+    winIdIdx = -1;     // already have the target from the object argument
     relIdx = hIdx + 1; // obj.resize(w, h, relative)
   }
   if (wid == 0) {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (args.size() < static_cast<size_t>(hIdx + 1))
@@ -1340,7 +1335,8 @@ UIBridge::handleWindowResize(const std::vector<Value> &args,
     h = static_cast<int>(v->asInt());
   if (winIdIdx >= 0 && args.size() > static_cast<size_t>(winIdIdx)) {
     uint64_t cand = resolveWindowId(args[winIdIdx], winService, static_cast<VM *>(ctx->vm));
-    if (cand != 0) wid = cand;
+    if (cand != 0)
+      wid = cand;
   }
   if (args.size() > static_cast<size_t>(relIdx)) {
     if (auto *v = (args[relIdx].isBool() ? &args[relIdx] : nullptr))
@@ -1348,17 +1344,15 @@ UIBridge::handleWindowResize(const std::vector<Value> &args,
   }
   if (relative) {
     auto cur = winService.getWindowInfo(wid);
-    if (!cur.valid) return Value::makeBool(false);
+    if (!cur.valid)
+      return Value::makeBool(false);
     w += cur.width;
     h += cur.height;
   }
   return Value(winService.resizeWindow(wid, w, h));
 }
 
-
-Value
-UIBridge::handleWindowMoveToMonitor(const std::vector<Value> &args,
-                                    const HostContext *ctx) {
+Value UIBridge::handleWindowMoveToMonitor(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1374,47 +1368,52 @@ UIBridge::handleWindowMoveToMonitor(const std::vector<Value> &args,
   return Value(winService.moveWindowToMonitor(wid, monitor));
 }
 
-
-Value
-UIBridge::handleWindowMoveToNextMonitor(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowMoveToNextMonitor(const std::vector<Value> &args,
+                                              const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   bool follow = true;
   if (!args.empty()) {
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
     if (args.size() >= 2) {
-      if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) follow = v->asBool();
+      if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+        follow = v->asBool();
     }
   }
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   auto info = ws.getWindowInfo(wid);
-  if (!info.valid) return Value::makeBool(false);
+  if (!info.valid)
+    return Value::makeBool(false);
   auto mons = DisplayManager::GetMonitors();
   const int n = static_cast<int>(mons.size());
-  if (n == 0) return Value::makeBool(false);
+  if (n == 0)
+    return Value::makeBool(false);
   int cur = 0;
   for (int i = 0; i < n; ++i) {
     auto &m = mons[i];
-    if (info.x >= m.x && info.x < m.x + m.width &&
-        info.y >= m.y && info.y < m.y + m.height) { cur = i; break; }
+    if (info.x >= m.x && info.x < m.x + m.width && info.y >= m.y && info.y < m.y + m.height) {
+      cur = i;
+      break;
+    }
   }
   int next = (cur + 1) % n;
   bool ok = ws.moveWindowToMonitor(wid, next);
-  if (ok && follow) ws.focusWindow(wid);
+  if (ok && follow)
+    ws.focusWindow(wid);
   return Value::makeBool(ok);
 }
 
 // -- EWMH spec helpers (module-level aliases used by snapshot object methods) --
 
-
 Value UIBridge::handleWindowMoveMonitorNext(const std::vector<Value> &args,
-                                             const HostContext *ctx) {
+                                            const HostContext *ctx) {
   // object method: winObj.moveMonitorNext(follow = true)
   return handleWindowMoveToNextMonitor(args, ctx);
 }
@@ -1423,12 +1422,18 @@ Value UIBridge::handleWindowMoveMonitorNext(const std::vector<Value> &args,
 
 static bool motifGetBorderless(wID windowId, bool &borderless) {
   Display *d = DisplayManager::GetDisplay();
-  if (!d) return false;
+  if (!d)
+    return false;
   Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XTrue);
-  if (a == x11::XNone) return false;
-  Atom actual; int fmt; unsigned long n = 0, ba = 0; unsigned char *prop = nullptr;
-  if (XGetWindowProperty(d, static_cast<Window>(windowId), a, 0, 5, x11::XFalse,
-                         a, &actual, &fmt, &n, &ba, &prop) != x11::XSuccess || !prop)
+  if (a == x11::XNone)
+    return false;
+  Atom actual;
+  int fmt;
+  unsigned long n = 0, ba = 0;
+  unsigned char *prop = nullptr;
+  if (XGetWindowProperty(d, static_cast<Window>(windowId), a, 0, 5, x11::XFalse, a, &actual, &fmt,
+                         &n, &ba, &prop) != x11::XSuccess ||
+      !prop)
     return false;
   long deco = (n >= 3) ? reinterpret_cast<long *>(prop)[2] : 1;
   XFree(prop);
@@ -1438,66 +1443,71 @@ static bool motifGetBorderless(wID windowId, bool &borderless) {
 
 static bool motifSetBorderless(wID windowId, bool enable) {
   Display *d = DisplayManager::GetDisplay();
-  if (!d) return false;
+  if (!d)
+    return false;
   Atom a = XInternAtom(d, "_MOTIF_WM_HINTS", x11::XFalse);
-  if (a == x11::XNone) return false;
+  if (a == x11::XNone)
+    return false;
   unsigned long hints[5] = {2UL, 0UL, enable ? 0UL : 1UL, 0UL, 0UL};
-  int ok = XChangeProperty(d, static_cast<Window>(windowId), a, a, 32,
-                           PropModeReplace,
+  int ok = XChangeProperty(d, static_cast<Window>(windowId), a, a, 32, PropModeReplace,
                            reinterpret_cast<unsigned char *>(hints), 5);
-  if (ok) XFlush(d);
+  if (ok)
+    XFlush(d);
   return ok != 0;
 }
 
-
-Value UIBridge::handleWindowBorderlessObj(const std::vector<Value> &args,
-                                          const HostContext *ctx) {
+Value UIBridge::handleWindowBorderlessObj(const std::vector<Value> &args, const HostContext *ctx) {
   // object method: winObj.borderless(enable = true)
-  if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+  if (args.empty() || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   bool enable = true;
   if (args.size() >= 2) {
-    if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) enable = v->asBool();
+    if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+      enable = v->asBool();
   }
   return Value::makeBool(motifSetBorderless(wid, enable));
 }
 
-
-Value UIBridge::handleWindowIsBorderless(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
+Value UIBridge::handleWindowIsBorderless(const std::vector<Value> &args, const HostContext *ctx) {
   // object method: winObj.isBorderless()
-  if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+  if (args.empty() || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   bool borderless = false;
-  if (!motifGetBorderless(wid, borderless)) return Value::makeBool(false);
+  if (!motifGetBorderless(wid, borderless))
+    return Value::makeBool(false);
   return Value::makeBool(borderless);
 }
-
 
 Value UIBridge::handleWindowToggleBorderless(const std::vector<Value> &args,
                                              const HostContext *ctx) {
   // object method: winObj.toggleBorderless()
-  if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+  if (args.empty() || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   bool borderless = false;
   motifGetBorderless(wid, borderless);
   return Value::makeBool(motifSetBorderless(wid, !borderless));
 }
 
-
-Value UIBridge::handleWindowMoveMonitorObj(const std::vector<Value> &args,
-                                           const HostContext *ctx) {
+Value UIBridge::handleWindowMoveMonitorObj(const std::vector<Value> &args, const HostContext *ctx) {
   // object method: winObj.moveMonitor(i, follow = true)
-  if (args.size() < 2 || !ctx->windowManager) return Value::makeBool(false);
+  if (args.size() < 2 || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   int monitor = 0;
   bool follow = true;
   if (auto *v = (args[1].isInt() ? &args[1] : nullptr))
@@ -1505,80 +1515,90 @@ Value UIBridge::handleWindowMoveMonitorObj(const std::vector<Value> &args,
   else if (auto *v2 = (args[1].isDouble() ? &args[1] : nullptr))
     monitor = static_cast<int>(v2->asDouble());
   if (args.size() >= 3) {
-    if (auto *v = (args[2].isBool() ? &args[2] : nullptr)) follow = v->asBool();
+    if (auto *v = (args[2].isBool() ? &args[2] : nullptr))
+      follow = v->asBool();
   }
   bool ok = ws.moveWindowToMonitor(wid, monitor);
-  if (ok && follow) ws.focusWindow(wid);
+  if (ok && follow)
+    ws.focusWindow(wid);
   return Value::makeBool(ok);
 }
-
 
 Value UIBridge::handleWindowMoveMonitorPrev(const std::vector<Value> &args,
                                             const HostContext *ctx) {
   // object method: winObj.moveMonitorPrev(follow = true)
-  if (!ctx->windowManager) return Value::makeBool(false);
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   bool follow = true;
   if (!args.empty()) {
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
     if (args.size() >= 2) {
-      if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) follow = v->asBool();
+      if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+        follow = v->asBool();
     }
   }
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   auto info = ws.getWindowInfo(wid);
-  if (!info.valid) return Value::makeBool(false);
+  if (!info.valid)
+    return Value::makeBool(false);
   auto mons = DisplayManager::GetMonitors();
   const int n = static_cast<int>(mons.size());
-  if (n == 0) return Value::makeBool(false);
+  if (n == 0)
+    return Value::makeBool(false);
   int cur = 0;
   for (int i = 0; i < n; ++i) {
     auto &m = mons[i];
-    if (info.x >= m.x && info.x < m.x + m.width &&
-        info.y >= m.y && info.y < m.y + m.height) { cur = i; break; }
+    if (info.x >= m.x && info.x < m.x + m.width && info.y >= m.y && info.y < m.y + m.height) {
+      cur = i;
+      break;
+    }
   }
   int prev = (cur - 1 + n) % n;
   bool ok = ws.moveWindowToMonitor(wid, prev);
-  if (ok && follow) ws.focusWindow(wid);
+  if (ok && follow)
+    ws.focusWindow(wid);
   return Value::makeBool(ok);
 }
-
 
 Value UIBridge::handleWindowGetCurrentMonitor(const std::vector<Value> &args,
                                               const HostContext *ctx) {
   // object method: winObj.getCurrentMonitor() -> monitor index
-  if (!ctx->windowManager) return Value::makeInt(0);
+  if (!ctx->windowManager)
+    return Value::makeInt(0);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeInt(0);
+    if (!a.valid)
+      return Value::makeInt(0);
     wid = a.id;
   }
   auto info = ws.getWindowInfo(wid);
-  if (!info.valid) return Value::makeInt(0);
+  if (!info.valid)
+    return Value::makeInt(0);
   auto mons = DisplayManager::GetMonitors();
   int idx = 0;
   for (const auto &m : mons) {
-    if (info.x >= m.x && info.x < m.x + m.width &&
-        info.y >= m.y && info.y < m.y + m.height) return Value::makeInt(idx);
+    if (info.x >= m.x && info.x < m.x + m.width && info.y >= m.y && info.y < m.y + m.height)
+      return Value::makeInt(idx);
     ++idx;
   }
   return Value::makeInt(0);
 }
 
-
-Value UIBridge::handleWindowGetMonitors(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowGetMonitors(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
-  if (!ctx->vm) return Value::makeNull();
+  if (!ctx->vm)
+    return Value::makeNull();
   auto *vm = static_cast<VM *>(ctx->vm);
   auto mons = DisplayManager::GetMonitors();
   auto arr = vm->createHostArray();
@@ -1600,19 +1620,17 @@ Value UIBridge::handleWindowGetMonitors(const std::vector<Value> &args,
   return Value::makeArrayId(arr.id);
 }
 
-static Value _mkOrObject(VM *vm, const char *k, long v, const char *k1, long v1,
-                         const char *k2, long v2, const char *k3, long v3) {
+static Value _mkOrObject(VM *vm, const char *k, long v, const char *k1, long v1, const char *k2,
+                         long v2, const char *k3, long v3) {
   auto obj = vm->createHostObject();
-  vm->setHostObjectField(obj, k,  Value::makeInt(v));
+  vm->setHostObjectField(obj, k, Value::makeInt(v));
   vm->setHostObjectField(obj, k1, Value::makeInt(v1));
   vm->setHostObjectField(obj, k2, Value::makeInt(v2));
   vm->setHostObjectField(obj, k3, Value::makeInt(v3));
   return Value::makeObjectId(obj.id);
 }
 
-
-Value UIBridge::handleWindowFrameExtents(const std::vector<Value> &args,
-                                          const HostContext *ctx) {
+Value UIBridge::handleWindowFrameExtents(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeNull();
   ::havel::host::WindowService ws(ctx->windowManager);
@@ -1621,51 +1639,70 @@ Value UIBridge::handleWindowFrameExtents(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeNull();
+    if (!a.valid)
+      return Value::makeNull();
     wid = a.id;
   }
   Display *d = DisplayManager::GetDisplay();
-  if (!d) return Value::makeNull();
-  Atom a = XInternAtom(d, "_NET_FRAME_EXTENTS", x11::XTrue);
-  if (a == x11::XNone) return Value::makeNull();
-  Atom actual; int fmt; unsigned long n=0, ba=0; unsigned char *prop=nullptr;
-  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 4, x11::XFalse,
-                         XA_CARDINAL, &actual, &fmt, &n, &ba, &prop) != x11::XSuccess || !prop)
+  if (!d)
     return Value::makeNull();
-  long l=0,r=0,t=0,b=0;
-  if (n>=4){ l=reinterpret_cast<long*>(prop)[0]; r=reinterpret_cast<long*>(prop)[1];
-             t=reinterpret_cast<long*>(prop)[2]; b=reinterpret_cast<long*>(prop)[3]; }
-  if (prop) XFree(prop);
+  Atom a = XInternAtom(d, "_NET_FRAME_EXTENTS", x11::XTrue);
+  if (a == x11::XNone)
+    return Value::makeNull();
+  Atom actual;
+  int fmt;
+  unsigned long n = 0, ba = 0;
+  unsigned char *prop = nullptr;
+  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 4, x11::XFalse, XA_CARDINAL, &actual,
+                         &fmt, &n, &ba, &prop) != x11::XSuccess ||
+      !prop)
+    return Value::makeNull();
+  long l = 0, r = 0, t = 0, b = 0;
+  if (n >= 4) {
+    l = reinterpret_cast<long *>(prop)[0];
+    r = reinterpret_cast<long *>(prop)[1];
+    t = reinterpret_cast<long *>(prop)[2];
+    b = reinterpret_cast<long *>(prop)[3];
+  }
+  if (prop)
+    XFree(prop);
   auto *vm = static_cast<VM *>(ctx->vm);
   return _mkOrObject(vm, "left", l, "right", r, "top", t, "bottom", b);
 }
 
-
-Value UIBridge::handleWindowType(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeNull();
+Value UIBridge::handleWindowType(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeNull();
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeNull();
+    if (!a.valid)
+      return Value::makeNull();
     wid = a.id;
   }
   Display *d = DisplayManager::GetDisplay();
-  if (!d) return Value::makeNull();
+  if (!d)
+    return Value::makeNull();
   Atom a = XInternAtom(d, "_NET_WM_WINDOW_TYPE", x11::XTrue);
-  if (a == x11::XNone) return Value::makeNull();
-  Atom actual; int fmt; unsigned long n=0, ba=0; unsigned char *prop=nullptr;
-  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 8, x11::XFalse,
-                         XA_ATOM, &actual, &fmt, &n, &ba, &prop) != x11::XSuccess || !prop || n == 0)
+  if (a == x11::XNone)
+    return Value::makeNull();
+  Atom actual;
+  int fmt;
+  unsigned long n = 0, ba = 0;
+  unsigned char *prop = nullptr;
+  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 8, x11::XFalse, XA_ATOM, &actual, &fmt,
+                         &n, &ba, &prop) != x11::XSuccess ||
+      !prop || n == 0)
     return Value::makeNull();
   // first atom is the primary type
   Atom typeAtom = reinterpret_cast<Atom *>(prop)[0];
   char *name = XGetAtomName(d, typeAtom);
   std::string result = name ? name : "";
-  if (name) XFree(name);
+  if (name)
+    XFree(name);
   XFree(prop);
   if (result.rfind("_NET_WM_WINDOW_TYPE_", 0) == 0)
     result = result.substr(20); // strip prefix for spec cleanliness
@@ -1675,43 +1712,49 @@ Value UIBridge::handleWindowType(const std::vector<Value> &args,
   return api.makeString(result);
 }
 
-
-Value UIBridge::handleWindowStates(const std::vector<Value> &args,
-                                    const HostContext *ctx) {
-  if (!ctx->windowManager || !ctx->vm) return Value::makeNull();
+Value UIBridge::handleWindowStates(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager || !ctx->vm)
+    return Value::makeNull();
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeNull();
+    if (!a.valid)
+      return Value::makeNull();
     wid = a.id;
   }
   auto *vm = static_cast<VM *>(ctx->vm);
   Display *d = DisplayManager::GetDisplay();
-  if (!d) return Value::makeNull();
+  if (!d)
+    return Value::makeNull();
   Atom a = XInternAtom(d, "_NET_WM_STATE", x11::XTrue);
-  if (a == x11::XNone) return Value::makeNull();
-  Atom actual; int fmt; unsigned long n=0, ba=0; unsigned char *prop=nullptr;
-  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 64, x11::XFalse,
-                         XA_ATOM, &actual, &fmt, &n, &ba, &prop) != x11::XSuccess || !prop)
+  if (a == x11::XNone)
+    return Value::makeNull();
+  Atom actual;
+  int fmt;
+  unsigned long n = 0, ba = 0;
+  unsigned char *prop = nullptr;
+  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 64, x11::XFalse, XA_ATOM, &actual, &fmt,
+                         &n, &ba, &prop) != x11::XSuccess ||
+      !prop)
     return Value::makeNull();
   auto arr = vm->createHostArray();
   auto arrG = vm->makeRoot(Value::makeArrayId(arr.id));
   for (unsigned long i = 0; i < n; ++i) {
     Atom at = reinterpret_cast<Atom *>(prop)[i];
     char *nm = XGetAtomName(d, at);
-    compiler::VMApi api(*vm); vm->pushHostArrayValue(arr, nm ? api.makeString(nm) : api.makeString(""));
-    if (nm) XFree(nm);
+    compiler::VMApi api(*vm);
+    vm->pushHostArrayValue(arr, nm ? api.makeString(nm) : api.makeString(""));
+    if (nm)
+      XFree(nm);
   }
   XFree(prop);
   return Value::makeArrayId(arr.id);
 }
 
-
-Value UIBridge::handleWindowMove(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowMove(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1730,16 +1773,21 @@ Value UIBridge::handleWindowMove(const std::vector<Value> &args,
   int relIdx = winIdIdx + 1;
   if (sawObject) {
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
-    winIdIdx = -1; // already have the target from the object argument
+    winIdIdx = -1;         // already have the target from the object argument
     relIdx = speedIdx + 1; // obj.move(x, y, speed, relative)
   } else if (args.size() >= 3 && !args[2].isInt() && !args[2].isDouble()) {
     // args[2] is not a number => can't be speed => first arg is winId
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
-    xIdx = 1; yIdx = 2; speedIdx = 3; winIdIdx = -1; relIdx = 4;
+    xIdx = 1;
+    yIdx = 2;
+    speedIdx = 3;
+    winIdIdx = -1;
+    relIdx = 4;
   }
   if (wid == 0) {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (args.size() < static_cast<size_t>(yIdx + 1))
@@ -1759,7 +1807,8 @@ Value UIBridge::handleWindowMove(const std::vector<Value> &args,
   }
   if (winIdIdx >= 0 && args.size() > static_cast<size_t>(winIdIdx)) {
     uint64_t cand = resolveWindowId(args[winIdIdx], winService, static_cast<VM *>(ctx->vm));
-    if (cand != 0) wid = cand;
+    if (cand != 0)
+      wid = cand;
   }
   if (args.size() > static_cast<size_t>(relIdx)) {
     if (auto *v = (args[relIdx].isBool() ? &args[relIdx] : nullptr))
@@ -1768,13 +1817,13 @@ Value UIBridge::handleWindowMove(const std::vector<Value> &args,
   (void)speed; // animation speed hint - not implemented in X11 backend yet
   if (relative) {
     auto cur = winService.getWindowInfo(wid);
-    if (!cur.valid) return Value::makeBool(false);
+    if (!cur.valid)
+      return Value::makeBool(false);
     x += cur.x;
     y += cur.y;
   }
   return Value(winService.moveWindow(wid, x, y));
 }
-
 
 Value UIBridge::handleWindowMoveRel(const std::vector<Value> &args, const HostContext *ctx) {
   // Supported signatures:
@@ -1835,10 +1884,7 @@ Value UIBridge::handleWindowMoveRel(const std::vector<Value> &args, const HostCo
       winService.moveResizeWindow(wid, cur.x + dx, cur.y + dy, cur.width + dw, cur.height + dh));
 }
 
-
-Value
-UIBridge::handleWindowFocus(const std::vector<Value> &args,
-                             const HostContext *ctx) {
+Value UIBridge::handleWindowFocus(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1850,7 +1896,8 @@ UIBridge::handleWindowFocus(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
@@ -1860,10 +1907,7 @@ UIBridge::handleWindowFocus(const std::vector<Value> &args,
   return (ok && sawObj) ? args[0] : Value::makeBool(ok);
 }
 
-
-Value
-UIBridge::handleWindowMinimize(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowMinimize(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1873,7 +1917,8 @@ UIBridge::handleWindowMinimize(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
@@ -1881,10 +1926,7 @@ UIBridge::handleWindowMinimize(const std::vector<Value> &args,
   return Value(winService.minimizeWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowMaximize(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowMaximize(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1894,7 +1936,8 @@ UIBridge::handleWindowMaximize(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
@@ -1902,9 +1945,7 @@ UIBridge::handleWindowMaximize(const std::vector<Value> &args,
   return Value(winService.maximizeWindow(wid));
 }
 
-
-Value UIBridge::handleWindowHide(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowHide(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1914,7 +1955,8 @@ Value UIBridge::handleWindowHide(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
@@ -1922,9 +1964,7 @@ Value UIBridge::handleWindowHide(const std::vector<Value> &args,
   return Value::makeBool(winService.hideWindow(wid));
 }
 
-
-Value UIBridge::handleWindowShow(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowShow(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -1934,7 +1974,8 @@ Value UIBridge::handleWindowShow(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
@@ -1942,10 +1983,8 @@ Value UIBridge::handleWindowShow(const std::vector<Value> &args,
   return Value::makeBool(winService.showWindow(wid));
 }
 
-
 // Window query functions implementation
-Value UIBridge::handleWindowAny(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowAny(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm) {
     return Value::makeBool(false);
   }
@@ -1994,10 +2033,7 @@ Value UIBridge::handleWindowAny(const std::vector<Value> &args,
   return Value::makeBool(result);
 }
 
-
-Value
-UIBridge::handleWindowCount(const std::vector<Value> &args,
-                            const HostContext *ctx) {
+Value UIBridge::handleWindowCount(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm) {
     return Value::makeInt(static_cast<int64_t>(0));
   }
@@ -2051,10 +2087,7 @@ UIBridge::handleWindowCount(const std::vector<Value> &args,
   return Value::makeInt(static_cast<int64_t>(count));
 }
 
-
-Value
-UIBridge::handleWindowFilter(const std::vector<Value> &args,
-                             const HostContext *ctx) {
+Value UIBridge::handleWindowFilter(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm) {
     return Value::makeNull();
   }
@@ -2083,35 +2116,33 @@ UIBridge::handleWindowFilter(const std::vector<Value> &args,
   ::havel::host::WindowService winService(ctx->windowManager);
 
   // Use filterWindows with predicate
-  auto matchingWindows =
-      winService.filterWindows([&](const ::havel::host::WindowInfo &win) {
-        if (type == "title") {
-          return win.title.find(value) != std::string::npos;
-        } else if (type == "class") {
-          return win.windowClass.find(value) != std::string::npos;
-        } else if (type == "exe") {
-          return win.exe.find(value) != std::string::npos;
-        } else if (type == "pid") {
-          try {
-            int pid = std::stoi(value);
-            return win.pid == pid;
-          } catch (...) {
-            return false;
-          }
-        } else if (type == "cmd") {
-          return win.cmdline.find(value) != std::string::npos;
-        }
+  auto matchingWindows = winService.filterWindows([&](const ::havel::host::WindowInfo &win) {
+    if (type == "title") {
+      return win.title.find(value) != std::string::npos;
+    } else if (type == "class") {
+      return win.windowClass.find(value) != std::string::npos;
+    } else if (type == "exe") {
+      return win.exe.find(value) != std::string::npos;
+    } else if (type == "pid") {
+      try {
+        int pid = std::stoi(value);
+        return win.pid == pid;
+      } catch (...) {
         return false;
-      });
+      }
+    } else if (type == "cmd") {
+      return win.cmdline.find(value) != std::string::npos;
+    }
+    return false;
+  });
 
   // Create array of window objects
   auto *vm = static_cast<VM *>(ctx->vm);
   auto arr = vm->createHostArray();
   auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
   for (const auto &win : matchingWindows) {
-    auto winObj =
-        createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe,
-                           win.pid, win.cmdline);
+    auto winObj = createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                     win.cmdline);
     vm->pushHostArrayValue(arr, winObj);
   }
 
@@ -2122,10 +2153,7 @@ UIBridge::handleWindowFilter(const std::vector<Value> &args,
 // Additional window operations
 // ============================================================================
 
-
-Value
-UIBridge::handleWindowRestore(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowRestore(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2134,7 +2162,8 @@ UIBridge::handleWindowRestore(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
@@ -2142,9 +2171,7 @@ UIBridge::handleWindowRestore(const std::vector<Value> &args,
   return Value::makeBool(winService.restoreWindow(wid));
 }
 
-
-Value UIBridge::handleWindowSnap(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowSnap(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2155,12 +2182,14 @@ Value UIBridge::handleWindowSnap(const std::vector<Value> &args,
     posIdx = 1;
   } else if (!args.empty()) {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
     posIdx = 0;
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
     posIdx = -1;
   }
@@ -2174,10 +2203,7 @@ Value UIBridge::handleWindowSnap(const std::vector<Value> &args,
   return Value::makeBool(winService.snapWindow(wid, position));
 }
 
-
-Value
-UIBridge::handleWindowCenter(const std::vector<Value> &args,
-                              const HostContext *ctx) {
+Value UIBridge::handleWindowCenter(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2186,14 +2212,14 @@ UIBridge::handleWindowCenter(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
   }
   if (wid == 0)
     return Value::makeBool(false);
   return Value::makeBool(winService.centerWindow(wid));
 }
-
 
 Value UIBridge::handleWindowFullscreen(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
@@ -2225,9 +2251,7 @@ Value UIBridge::handleWindowFullscreen(const std::vector<Value> &args, const Hos
   return Value::makeBool(winService.setFullscreen(wid, enable));
 }
 
-
-Value UIBridge::handleWindowMoveResize(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowMoveResize(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2236,12 +2260,19 @@ Value UIBridge::handleWindowMoveResize(const std::vector<Value> &args,
   // 5 args = wid + x,y,w,h; 4 args = x,y,w,h on active window
   if (args.size() >= 5 && args[0].isObjectId()) {
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
-    xIdx = 1; yIdx = 2; wIdx = 3; hIdx = 4;
+    xIdx = 1;
+    yIdx = 2;
+    wIdx = 3;
+    hIdx = 4;
   } else if (args.size() >= 4) {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
-    xIdx = 0; yIdx = 1; wIdx = 2; hIdx = 3;
+    xIdx = 0;
+    yIdx = 1;
+    wIdx = 2;
+    hIdx = 3;
   } else {
     return Value::makeBool(false);
   }
@@ -2259,10 +2290,7 @@ Value UIBridge::handleWindowMoveResize(const std::vector<Value> &args,
   return Value::makeBool(winService.moveResizeWindow(wid, x, y, w, h));
 }
 
-
-Value
-UIBridge::handleWindowSetAlwaysOnTop(const std::vector<Value> &args,
-                                      const HostContext *ctx) {
+Value UIBridge::handleWindowSetAlwaysOnTop(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2273,7 +2301,8 @@ UIBridge::handleWindowSetAlwaysOnTop(const std::vector<Value> &args,
     valIdx = 1;
   } else {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeBool(false);
+    if (!info.valid)
+      return Value::makeBool(false);
     wid = info.id;
     valIdx = 0;
   }
@@ -2289,9 +2318,7 @@ UIBridge::handleWindowSetAlwaysOnTop(const std::vector<Value> &args,
   return Value::makeBool(winService.setAlwaysOnTop(wid, onTop));
 }
 
-
-Value UIBridge::handleWindowPos(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowPos(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2304,15 +2331,18 @@ Value UIBridge::handleWindowPos(const std::vector<Value> &args,
   uint64_t wid = 0;
   if (!args.empty() && args[0].isObjectId()) {
     wid = resolveWindowId(args[0], winService, vm);
-    if (args.size() >= 2 && args[1].isBool()) relative = args[1].asBool();
+    if (args.size() >= 2 && args[1].isBool())
+      relative = args[1].asBool();
   } else {
-    if (!args.empty() && args[0].isBool()) relative = args[0].asBool();
+    if (!args.empty() && args[0].isBool())
+      relative = args[0].asBool();
     if (args.size() >= 2)
       wid = resolveWindowId(args[1], winService, vm);
   }
   if (wid == 0) {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeNull();
+    if (!info.valid)
+      return Value::makeNull();
     wid = info.id;
   }
   auto info = winService.getWindowInfo(wid);
@@ -2323,7 +2353,10 @@ Value UIBridge::handleWindowPos(const std::vector<Value> &args,
   int x = info.x, y = info.y;
   if (!relative) {
     auto abs = winService.getWindowAbsolutePosition(wid);
-    if (abs.valid) { x = abs.x; y = abs.y; }
+    if (abs.valid) {
+      x = abs.x;
+      y = abs.y;
+    }
   }
   auto obj = vm->createHostObject();
   vm->setHostObjectField(obj, "x", Value::makeInt(x));
@@ -2331,9 +2364,7 @@ Value UIBridge::handleWindowPos(const std::vector<Value> &args,
   return Value::makeObjectId(obj.id);
 }
 
-
-Value UIBridge::handleWindowList(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
+Value UIBridge::handleWindowList(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
@@ -2343,17 +2374,14 @@ Value UIBridge::handleWindowList(const std::vector<Value> &args,
   auto arr = vm->createHostArray();
   auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
   for (const auto &win : windows) {
-    auto winObj = createWindowObject(vm, ctx, win.id, win.title,
-        win.windowClass, win.exe, win.pid,
-        win.cmdline);
+    auto winObj = createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                     win.cmdline);
     vm->pushHostArrayValue(arr, winObj);
   }
   return Value::makeArrayId(arr.id);
 }
 
-
-Value UIBridge::handleWindowParent(const std::vector<Value> &args,
-                                   const HostContext *ctx) {
+Value UIBridge::handleWindowParent(const std::vector<Value> &args, const HostContext *ctx) {
   // Type-stable inert default: no window manager (headless sandbox) must
   // return the same value as an unknown id with a backend present (0),
   // so callers never see null from an id-typed getter. Matches the
@@ -2376,9 +2404,7 @@ Value UIBridge::handleWindowParent(const std::vector<Value> &args,
   return Value::makeInt(static_cast<int64_t>(winService.getWindowParent(wid)));
 }
 
-
-Value UIBridge::handleWindowChildren(const std::vector<Value> &args,
-                                     const HostContext *ctx) {
+Value UIBridge::handleWindowChildren(const std::vector<Value> &args, const HostContext *ctx) {
   // Type-stable inert default: no window manager (headless sandbox) must
   // return an empty array, same as an unknown id with a backend present.
   // Building the array needs the VM, so a missing VM still degrades to
@@ -2407,15 +2433,12 @@ Value UIBridge::handleWindowChildren(const std::vector<Value> &args,
   auto arr = vm->createHostArray();
   auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
   for (uint64_t child : children) {
-    vm->pushHostArrayValue(arr,
-                           Value::makeInt(static_cast<int64_t>(child)));
+    vm->pushHostArrayValue(arr, Value::makeInt(static_cast<int64_t>(child)));
   }
   return Value::makeArrayId(arr.id);
 }
 
-
-Value UIBridge::handleWindowProperties(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
+Value UIBridge::handleWindowProperties(const std::vector<Value> &args, const HostContext *ctx) {
   // Type-stable inert default: no window manager (headless sandbox) must
   // return an empty object, same as an unknown id with a backend present.
   // Building the object needs the VM, so a missing VM still degrades to
@@ -2450,9 +2473,7 @@ Value UIBridge::handleWindowProperties(const std::vector<Value> &args,
   return Value::makeObjectId(obj.id);
 }
 
-
-Value UIBridge::handleWindowIcon(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
+Value UIBridge::handleWindowIcon(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeInt(0);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2472,16 +2493,13 @@ Value UIBridge::handleWindowIcon(const std::vector<Value> &args,
     return Value::makeInt(0); // no icon on this window; 0 = no image handle
   // Handles are only valid inside the registry's ImageService (the same
   // instance image.load/image.width use), not a temporary one.
-  auto svc = ::havel::host::ServiceRegistry::instance()
-                 .get<::havel::host::ImageService>();
+  auto svc = ::havel::host::ServiceRegistry::instance().get<::havel::host::ImageService>();
   if (!svc)
     return Value::makeInt(0);
   return Value::makeInt(svc->fromRGBA(rgba, width, height));
 }
 
-
-Value UIBridge::handleWindowScreenshot(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
+Value UIBridge::handleWindowScreenshot(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeInt(0);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2501,16 +2519,13 @@ Value UIBridge::handleWindowScreenshot(const std::vector<Value> &args,
     return Value::makeInt(0);
   // Handles are only valid inside the registry's ImageService (the same
   // instance image.load/image.width use), not a temporary one.
-  auto svc = ::havel::host::ServiceRegistry::instance()
-                 .get<::havel::host::ImageService>();
+  auto svc = ::havel::host::ServiceRegistry::instance().get<::havel::host::ImageService>();
   if (!svc)
     return Value::makeInt(0);
   return Value::makeInt(svc->fromRGBA(rgba, width, height));
 }
 
-
-Value UIBridge::handleWindowTitle(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowTitle(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2520,7 +2535,8 @@ Value UIBridge::handleWindowTitle(const std::vector<Value> &args,
   }
   if (wid == 0) {
     auto activeInfo = winService.getActiveWindowInfo();
-    if (!activeInfo.valid) return Value::makeNull();
+    if (!activeInfo.valid)
+      return Value::makeNull();
     wid = activeInfo.id;
   }
   auto info = winService.getWindowInfo(wid);
@@ -2531,9 +2547,7 @@ Value UIBridge::handleWindowTitle(const std::vector<Value> &args,
   return Value::makeStringId(ref.id);
 }
 
-
-Value UIBridge::handleWindowClass(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowClass(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2543,7 +2557,8 @@ Value UIBridge::handleWindowClass(const std::vector<Value> &args,
   }
   if (wid == 0) {
     auto activeInfo = winService.getActiveWindowInfo();
-    if (!activeInfo.valid) return Value::makeNull();
+    if (!activeInfo.valid)
+      return Value::makeNull();
     wid = activeInfo.id;
   }
   auto info = winService.getWindowInfo(wid);
@@ -2554,9 +2569,7 @@ Value UIBridge::handleWindowClass(const std::vector<Value> &args,
   return Value::makeStringId(ref.id);
 }
 
-
-Value UIBridge::handleWindowExe(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowExe(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2566,7 +2579,8 @@ Value UIBridge::handleWindowExe(const std::vector<Value> &args,
   }
   if (wid == 0) {
     auto activeInfo = winService.getActiveWindowInfo();
-    if (!activeInfo.valid) return Value::makeNull();
+    if (!activeInfo.valid)
+      return Value::makeNull();
     wid = activeInfo.id;
   }
   auto info = winService.getWindowInfo(wid);
@@ -2577,9 +2591,7 @@ Value UIBridge::handleWindowExe(const std::vector<Value> &args,
   return Value::makeStringId(ref.id);
 }
 
-
-Value UIBridge::handleWindowPid(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowPid(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeInt(0);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2589,7 +2601,8 @@ Value UIBridge::handleWindowPid(const std::vector<Value> &args,
   }
   if (wid == 0) {
     auto activeInfo = winService.getActiveWindowInfo();
-    if (!activeInfo.valid) return Value::makeInt(0);
+    if (!activeInfo.valid)
+      return Value::makeInt(0);
     wid = activeInfo.id;
   }
   auto info = winService.getWindowInfo(wid);
@@ -2598,9 +2611,7 @@ Value UIBridge::handleWindowPid(const std::vector<Value> &args,
   return Value::makeInt(static_cast<int64_t>(info.pid));
 }
 
-
-Value UIBridge::handleWindowId(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleWindowId(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeInt(0);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2608,9 +2619,7 @@ Value UIBridge::handleWindowId(const std::vector<Value> &args,
   return Value::makeInt(static_cast<int64_t>(wid));
 }
 
-
-Value UIBridge::handleWindowArea(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
+Value UIBridge::handleWindowArea(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2629,28 +2638,23 @@ Value UIBridge::handleWindowArea(const std::vector<Value> &args,
   return Value::makeObjectId(obj.id);
 }
 
-
-Value UIBridge::handleWindowEach(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
+Value UIBridge::handleWindowEach(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
-return Value::makeNull();
-::havel::host::WindowService winService(ctx->windowManager);
-auto windows = winService.getAllWindows();
-auto *vm = static_cast<VM *>(ctx->vm);
-auto arr = vm->createHostArray();
-auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
-for (const auto &win : windows) {
-    auto winObj = createWindowObject(vm, ctx, win.id, win.title,
-        win.windowClass, win.exe, win.pid,
-        win.cmdline);
+    return Value::makeNull();
+  ::havel::host::WindowService winService(ctx->windowManager);
+  auto windows = winService.getAllWindows();
+  auto *vm = static_cast<VM *>(ctx->vm);
+  auto arr = vm->createHostArray();
+  auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
+  for (const auto &win : windows) {
+    auto winObj = createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                     win.cmdline);
     vm->pushHostArrayValue(arr, winObj);
-}
-return Value::makeArrayId(arr.id);
+  }
+  return Value::makeArrayId(arr.id);
 }
 
-
-Value UIBridge::handleWindowSort(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
+Value UIBridge::handleWindowSort(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2663,8 +2667,7 @@ Value UIBridge::handleWindowSort(const std::vector<Value> &args,
       field = str;
   }
   std::sort(windows.begin(), windows.end(),
-            [&field](const ::havel::host::WindowInfo &a,
-                      const ::havel::host::WindowInfo &b) {
+            [&field](const ::havel::host::WindowInfo &a, const ::havel::host::WindowInfo &b) {
               if (field == "title")
                 return a.title < b.title;
               if (field == "class")
@@ -2676,13 +2679,12 @@ Value UIBridge::handleWindowSort(const std::vector<Value> &args,
               if (field == "id")
                 return a.id < b.id;
               return a.title < b.title;
-});
+            });
   auto arr = vm->createHostArray();
   auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
   for (const auto &win : windows) {
-    auto winObj = createWindowObject(vm, ctx, win.id, win.title,
-        win.windowClass, win.exe, win.pid,
-        win.cmdline);
+    auto winObj = createWindowObject(vm, ctx, win.id, win.title, win.windowClass, win.exe, win.pid,
+                                     win.cmdline);
     vm->pushHostArrayValue(arr, winObj);
   }
   return Value::makeArrayId(arr.id);
@@ -2692,10 +2694,7 @@ Value UIBridge::handleWindowSort(const std::vector<Value> &args,
 // Object-method variants for new operations
 // ============================================================================
 
-
-Value
-UIBridge::handleWindowRestoreObj(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
+Value UIBridge::handleWindowRestoreObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2705,9 +2704,7 @@ UIBridge::handleWindowRestoreObj(const std::vector<Value> &args,
   return Value::makeBool(winService.restoreWindow(wid));
 }
 
-
-Value UIBridge::handleWindowSnapObj(const std::vector<Value> &args,
-                                    const HostContext *ctx) {
+Value UIBridge::handleWindowSnapObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2720,10 +2717,7 @@ Value UIBridge::handleWindowSnapObj(const std::vector<Value> &args,
   return Value::makeBool(winService.snapWindow(wid, position));
 }
 
-
-Value
-UIBridge::handleWindowCenterObj(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowCenterObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2733,10 +2727,7 @@ UIBridge::handleWindowCenterObj(const std::vector<Value> &args,
   return Value::makeBool(winService.centerWindow(wid));
 }
 
-
-Value
-UIBridge::handleWindowFullscreenObj(const std::vector<Value> &args,
-                                    const HostContext *ctx) {
+Value UIBridge::handleWindowFullscreenObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2746,10 +2737,7 @@ UIBridge::handleWindowFullscreenObj(const std::vector<Value> &args,
   return Value::makeBool(winService.toggleFullscreen(wid));
 }
 
-
-Value
-UIBridge::handleWindowMoveResizeObj(const std::vector<Value> &args,
-                                    const HostContext *ctx) {
+Value UIBridge::handleWindowMoveResizeObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 5 || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2768,10 +2756,8 @@ UIBridge::handleWindowMoveResizeObj(const std::vector<Value> &args,
   return Value::makeBool(winService.moveResizeWindow(wid, x, y, w, h));
 }
 
-
-Value
-UIBridge::handleWindowSetAlwaysOnTopObj(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowSetAlwaysOnTopObj(const std::vector<Value> &args,
+                                              const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2786,15 +2772,11 @@ UIBridge::handleWindowSetAlwaysOnTopObj(const std::vector<Value> &args,
   return Value::makeBool(winService.setAlwaysOnTop(wid, onTop));
 }
 
-
-Value UIBridge::handleWindowPosObj(const std::vector<Value> &args,
-                                   const HostContext *ctx) {
+Value UIBridge::handleWindowPosObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowPos(args, ctx);
 }
 
-
-Value UIBridge::handleWindowSizeObj(const std::vector<Value> &args,
-                                    const HostContext *ctx) {
+Value UIBridge::handleWindowSizeObj(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2804,7 +2786,8 @@ Value UIBridge::handleWindowSizeObj(const std::vector<Value> &args,
   }
   if (wid == 0) {
     auto info = winService.getActiveWindowInfo();
-    if (!info.valid) return Value::makeNull();
+    if (!info.valid)
+      return Value::makeNull();
     wid = info.id;
   }
   auto info = winService.getWindowInfo(wid);
@@ -2819,16 +2802,12 @@ Value UIBridge::handleWindowSizeObj(const std::vector<Value> &args,
   return Value::makeObjectId(obj.id);
 }
 
-
-Value UIBridge::handleWindowSetSizeObj(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
+Value UIBridge::handleWindowSetSizeObj(const std::vector<Value> &args, const HostContext *ctx) {
   // obj.setSize(w, h) - forward to module-level resize (w, h)
   return handleWindowResize(args, ctx);
 }
 
-
-Value UIBridge::handleWindowIsMaximized(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowIsMaximized(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || !ctx->vm)
     return Value::makeNull();
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2837,7 +2816,8 @@ Value UIBridge::handleWindowIsMaximized(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto active = winService.getActiveWindowInfo();
-    if (!active.valid) return Value::makeNull();
+    if (!active.valid)
+      return Value::makeNull();
     wid = active.id;
   }
   auto info = winService.getWindowInfo(wid);
@@ -2852,9 +2832,7 @@ Value UIBridge::handleWindowIsMaximized(const std::vector<Value> &args,
   return Value::makeObjectId(obj.id);
 }
 
-
-Value UIBridge::handleWindowIsMinimized(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleWindowIsMinimized(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2863,16 +2841,15 @@ Value UIBridge::handleWindowIsMinimized(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto active = winService.getActiveWindowInfo();
-    if (!active.valid) return Value::makeBool(false);
+    if (!active.valid)
+      return Value::makeBool(false);
     wid = active.id;
   }
   auto info = winService.getWindowInfo(wid);
   return Value::makeBool(info.valid && info.minimized);
 }
 
-
-Value UIBridge::handleWindowIsFullscreen(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
+Value UIBridge::handleWindowIsFullscreen(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -2881,60 +2858,62 @@ Value UIBridge::handleWindowIsFullscreen(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto active = winService.getActiveWindowInfo();
-    if (!active.valid) return Value::makeBool(false);
+    if (!active.valid)
+      return Value::makeBool(false);
     wid = active.id;
   }
   auto info = winService.getWindowInfo(wid);
   return Value::makeBool(info.valid && info.fullscreen);
 }
 
-
-Value UIBridge::handleWindowUnmax(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowUnmax(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto active = winService.getActiveWindowInfo();
-    if (!active.valid) return Value::makeBool(false);
+    if (!active.valid)
+      return Value::makeBool(false);
     wid = active.id;
   }
   return Value(winService.restoreWindow(wid));
 }
 
-
-Value UIBridge::handleWindowToggleMax(const std::vector<Value> &args,
-                                      const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowToggleMax(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto active = winService.getActiveWindowInfo();
-    if (!active.valid) return Value::makeBool(false);
+    if (!active.valid)
+      return Value::makeBool(false);
     wid = active.id;
   }
   auto info = winService.getWindowInfo(wid);
-  if (!info.valid) return Value::makeBool(false);
+  if (!info.valid)
+    return Value::makeBool(false);
   if (info.maximized)
     return Value(winService.restoreWindow(wid));
   return Value(winService.maximizeWindow(wid));
 }
 
-
-Value UIBridge::handleWindowUnmin(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowUnmin(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], winService, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto active = winService.getActiveWindowInfo();
-    if (!active.valid) return Value::makeBool(false);
+    if (!active.valid)
+      return Value::makeBool(false);
     wid = active.id;
   }
   return Value(winService.showWindow(wid));
@@ -2944,80 +2923,86 @@ Value UIBridge::handleWindowUnmin(const std::vector<Value> &args,
 // Workspace / desktop module-level helpers
 // ---------------------------------------------------------------------------
 
-
-Value UIBridge::handleWindowCurrentDesktop(const std::vector<Value> &args,
-                                            const HostContext *ctx) {
+Value UIBridge::handleWindowCurrentDesktop(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
-  if (!ctx->windowManager) return Value::makeInt(-1);
+  if (!ctx->windowManager)
+    return Value::makeInt(-1);
   return Value::makeInt(ctx->windowManager->getBackend().getCurrentWorkspace());
 }
 
-
-Value UIBridge::handleWindowDesktopCount(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
+Value UIBridge::handleWindowDesktopCount(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
-  if (!ctx->windowManager) return Value::makeInt(0);
+  if (!ctx->windowManager)
+    return Value::makeInt(0);
   auto ws = ctx->windowManager->getBackend().getWorkspaces();
   return Value::makeInt(static_cast<int64_t>(ws.size()));
 }
 
-
-Value UIBridge::handleWindowDesktopName(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
-  if (!ctx->windowManager || !ctx->vm) return Value::makeNull();
+Value UIBridge::handleWindowDesktopName(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager || !ctx->vm)
+    return Value::makeNull();
   int idx = -1;
-  if (!args.empty() && args[0].isInt()) idx = static_cast<int>(args[0].asInt());
+  if (!args.empty() && args[0].isInt())
+    idx = static_cast<int>(args[0].asInt());
   auto ws = ctx->windowManager->getBackend().getWorkspaces();
-  if (idx < 0 || idx >= static_cast<int>(ws.size())) return Value::makeNull();
+  if (idx < 0 || idx >= static_cast<int>(ws.size()))
+    return Value::makeNull();
   compiler::VMApi api(*static_cast<VM *>(ctx->vm));
   return api.makeString(ws[idx].name);
 }
 
-
-Value UIBridge::handleWindowViewport(const std::vector<Value> &args,
-                                      const HostContext *ctx) {
+Value UIBridge::handleWindowViewport(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
-  if (!ctx->vm) return Value::makeNull();
+  if (!ctx->vm)
+    return Value::makeNull();
   compiler::VMApi api(*static_cast<VM *>(ctx->vm));
   Display *d = DisplayManager::GetDisplay();
-  if (!d) return Value::makeNull();
-  Atom a = XInternAtom(d, "_NET_DESKTOP_VIEWPORT", x11::XTrue);
-  if (a == x11::XNone) return Value::makeNull();
-  Atom actual; int fmt; unsigned long n=0, ba=0; unsigned char *prop=nullptr;
-  if (XGetWindowProperty(d, DefaultRootWindow(d), a, 0, 2, x11::XFalse,
-                         XA_CARDINAL, &actual, &fmt, &n, &ba, &prop) != x11::XSuccess || !prop)
+  if (!d)
     return Value::makeNull();
-  long vx=0, vy=0;
-  if (n>=2){ vx=reinterpret_cast<long*>(prop)[0]; vy=reinterpret_cast<long*>(prop)[1]; }
-  if (prop) XFree(prop);
+  Atom a = XInternAtom(d, "_NET_DESKTOP_VIEWPORT", x11::XTrue);
+  if (a == x11::XNone)
+    return Value::makeNull();
+  Atom actual;
+  int fmt;
+  unsigned long n = 0, ba = 0;
+  unsigned char *prop = nullptr;
+  if (XGetWindowProperty(d, DefaultRootWindow(d), a, 0, 2, x11::XFalse, XA_CARDINAL, &actual, &fmt,
+                         &n, &ba, &prop) != x11::XSuccess ||
+      !prop)
+    return Value::makeNull();
+  long vx = 0, vy = 0;
+  if (n >= 2) {
+    vx = reinterpret_cast<long *>(prop)[0];
+    vy = reinterpret_cast<long *>(prop)[1];
+  }
+  if (prop)
+    XFree(prop);
   auto obj = api.makeObject();
   api.setField(obj, "x", Value::makeInt(vx));
   api.setField(obj, "y", Value::makeInt(vy));
   return obj;
 }
 
-
-Value UIBridge::handleWindowSwitchDesktop(const std::vector<Value> &args,
-                                           const HostContext *ctx) {
+Value UIBridge::handleWindowSwitchDesktop(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || args.empty() || !args[0].isInt())
     return Value::makeBool(false);
   return Value::makeBool(
       ctx->windowManager->getBackend().switchToWorkspace(static_cast<int>(args[0].asInt())));
 }
 
-
-
-Value UIBridge::handleWindowSticky(const std::vector<Value> &args,
-                                     const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowSticky(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   bool on = true;
   // Calls from obj-method style `_w.sticky(on)` => args[0] = bool trigger
   // Calls like `_w.sticky()` (no args) => default true
   if (args.size() >= 1) {
-    if (auto *v = (args[0].isBool() ? &args[0] : nullptr)) on = v->asBool();
-    else if (auto *v = (args[0].isInt() ? &args[0] : nullptr)) on = (v->asInt() != 0);
+    if (auto *v = (args[0].isBool() ? &args[0] : nullptr))
+      on = v->asBool();
+    else if (auto *v = (args[0].isInt() ? &args[0] : nullptr))
+      on = (v->asInt() != 0);
   }
   // Only positional arg = explicit windowId/object; never passed when called as obj method
   if (args.size() >= 2)
@@ -3026,158 +3011,170 @@ Value UIBridge::handleWindowSticky(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   bool ok = ws.setSticky(wid, on);
   // Chainable when called with window object as receiver
-  if (!args.empty() && args[0].isObjectId()) return args[0];
+  if (!args.empty() && args[0].isObjectId())
+    return args[0];
   return Value::makeBool(ok);
-
 }
-Value UIBridge::handleWindowIsSticky(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowIsSticky(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   return Value::makeBool(ws.isSticky(wid));
-
 }
-Value UIBridge::handleWindowShade(const std::vector<Value> &args,
-                                     const HostContext *ctx) {
-  if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowShade(const std::vector<Value> &args, const HostContext *ctx) {
+  if (args.empty() || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   bool on = true;
   if (args.size() >= 2) {
-    if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) on = v->asBool();
-    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr)) on = (v->asInt() != 0);
+    if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+      on = v->asBool();
+    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr))
+      on = (v->asInt() != 0);
   }
   bool ok = ws.setShaded(wid, on);
-  if (args[0].isObjectId()) return args[0];
+  if (args[0].isObjectId())
+    return args[0];
   return Value::makeBool(ok);
-
 }
-Value UIBridge::handleWindowIsShaded(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowIsShaded(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   return Value::makeBool(ws.isShaded(wid));
-
 }
-Value UIBridge::handleWindowSkipTaskbar(const std::vector<Value> &args,
-                                           const HostContext *ctx) {
-  if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowSkipTaskbar(const std::vector<Value> &args, const HostContext *ctx) {
+  if (args.empty() || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   bool on = true;
   if (args.size() >= 2) {
-    if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) on = v->asBool();
-    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr)) on = (v->asInt() != 0);
+    if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+      on = v->asBool();
+    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr))
+      on = (v->asInt() != 0);
   }
   bool ok = ws.setSkipTaskbar(wid, on);
-  if (args[0].isObjectId()) return args[0];
+  if (args[0].isObjectId())
+    return args[0];
   return Value::makeBool(ok);
-
 }
-Value UIBridge::handleWindowIsSkipTaskbar(const std::vector<Value> &args,
-                                            const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowIsSkipTaskbar(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   return Value::makeBool(ws.isSkipTaskbar(wid));
-
 }
-Value UIBridge::handleWindowSkipPager(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
-  if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowSkipPager(const std::vector<Value> &args, const HostContext *ctx) {
+  if (args.empty() || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   bool on = true;
   if (args.size() >= 2) {
-    if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) on = v->asBool();
-    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr)) on = (v->asInt() != 0);
+    if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+      on = v->asBool();
+    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr))
+      on = (v->asInt() != 0);
   }
   bool ok = ws.setSkipPager(wid, on);
-  if (args[0].isObjectId()) return args[0];
+  if (args[0].isObjectId())
+    return args[0];
   return Value::makeBool(ok);
-
 }
-Value UIBridge::handleWindowIsSkipPager(const std::vector<Value> &args,
-                                          const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowIsSkipPager(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   return Value::makeBool(ws.isSkipPager(wid));
 }
 
-
-Value UIBridge::handleWindowAlwaysOnTop(const std::vector<Value> &args,
-                                          const HostContext *ctx) {
-  if (args.empty() || !ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowAlwaysOnTop(const std::vector<Value> &args, const HostContext *ctx) {
+  if (args.empty() || !ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   bool on = true;
   if (args.size() >= 2) {
-    if (auto *v = (args[1].isBool() ? &args[1] : nullptr)) on = v->asBool();
-    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr)) on = (v->asInt() != 0);
+    if (auto *v = (args[1].isBool() ? &args[1] : nullptr))
+      on = v->asBool();
+    else if (auto *v = (args[1].isInt() ? &args[1] : nullptr))
+      on = (v->asInt() != 0);
   }
   bool ok = ws.setAlwaysOnTop(wid, on);
-  if (args[0].isObjectId()) return args[0];
+  if (args[0].isObjectId())
+    return args[0];
   return Value::makeBool(ok);
-
 }
-Value UIBridge::handleWindowIsAlwaysOnTop(const std::vector<Value> &args,
-                                            const HostContext *ctx) {
-  if (!ctx->windowManager) return Value::makeBool(false);
+Value UIBridge::handleWindowIsAlwaysOnTop(const std::vector<Value> &args, const HostContext *ctx) {
+  if (!ctx->windowManager)
+    return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = 0;
   if (!args.empty())
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeBool(false);
+    if (!a.valid)
+      return Value::makeBool(false);
     wid = a.id;
   }
   return Value::makeBool(ws.alwaysOnTop(wid));
 }
 
-
-Value UIBridge::handleWindowGetOpacity(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
+Value UIBridge::handleWindowGetOpacity(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeDouble(1.0);
   ::havel::host::WindowService ws(ctx->windowManager);
@@ -3186,25 +3183,25 @@ Value UIBridge::handleWindowGetOpacity(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto a = ws.getActiveWindowInfo();
-    if (!a.valid) return Value::makeDouble(1.0);
+    if (!a.valid)
+      return Value::makeDouble(1.0);
     wid = a.id;
   }
   double op = 1.0;
-  if (!ws.getOpacity(wid, op)) return Value::makeDouble(1.0);
+  if (!ws.getOpacity(wid, op))
+    return Value::makeDouble(1.0);
   return Value::makeDouble(op);
 }
 
-
-Value UIBridge::handleWindowTerminate(const std::vector<Value> &args,
-                                      const HostContext *ctx) {
+Value UIBridge::handleWindowTerminate(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || args.empty())
     return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   return Value::makeBool(ws.terminate(wid));
 }
-
 
 Value UIBridge::handleWindowStickyToDesktop(const std::vector<Value> &args,
                                             const HostContext *ctx) {
@@ -3212,13 +3209,12 @@ Value UIBridge::handleWindowStickyToDesktop(const std::vector<Value> &args,
     return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   return Value::makeBool(ws.setOnAllDesktops(wid));
 }
 
-
-Value UIBridge::handleWindowGetDesktop(const std::vector<Value> &args,
-                                       const HostContext *ctx) {
+Value UIBridge::handleWindowGetDesktop(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager)
     return Value::makeInt(-1);
   ::havel::host::WindowService ws(ctx->windowManager);
@@ -3227,69 +3223,58 @@ Value UIBridge::handleWindowGetDesktop(const std::vector<Value> &args,
     wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
   if (wid == 0) {
     auto active = ws.getActiveWindowInfo();
-    if (!active.valid) return Value::makeInt(-1);
+    if (!active.valid)
+      return Value::makeInt(-1);
     wid = active.id;
   }
   Display *d = DisplayManager::GetDisplay();
-  if (!d) return Value::makeInt(-1);
+  if (!d)
+    return Value::makeInt(-1);
   Atom a = XInternAtom(d, "_NET_WM_DESKTOP", x11::XTrue);
-  if (a == x11::XNone) return Value::makeInt(-1);
+  if (a == x11::XNone)
+    return Value::makeInt(-1);
   Atom actual;
   int fmt;
   unsigned long n = 0, ba = 0;
   unsigned char *prop = nullptr;
-  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 1, x11::XFalse,
-                         XA_CARDINAL, &actual, &fmt, &n, &ba, &prop) != x11::XSuccess)
+  if (XGetWindowProperty(d, static_cast<Window>(wid), a, 0, 1, x11::XFalse, XA_CARDINAL, &actual,
+                         &fmt, &n, &ba, &prop) != x11::XSuccess)
     return Value::makeInt(-1);
   long dsk = -1;
-  if (prop && n >= 1) dsk = static_cast<long>(*reinterpret_cast<unsigned long *>(prop));
-  if (prop) XFree(prop);
+  if (prop && n >= 1)
+    dsk = static_cast<long>(*reinterpret_cast<unsigned long *>(prop));
+  if (prop)
+    XFree(prop);
   return Value::makeInt(dsk);
 }
 
-
-Value UIBridge::handleWindowExists(const std::vector<Value> &args,
-                                   const HostContext *ctx) {
+Value UIBridge::handleWindowExists(const std::vector<Value> &args, const HostContext *ctx) {
   if (!ctx->windowManager || args.empty())
     return Value::makeBool(false);
   ::havel::host::WindowService ws(ctx->windowManager);
   uint64_t wid = resolveWindowId(args[0], ws, static_cast<VM *>(ctx->vm));
-  if (wid == 0) return Value::makeBool(false);
+  if (wid == 0)
+    return Value::makeBool(false);
   return Value::makeBool(ws.getWindowInfo(wid).valid);
 }
 
-
-
-
-
-Value
-UIBridge::handleWindowTitleObj(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleWindowTitleObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowTitle(args, ctx);
 }
 
-
-Value
-UIBridge::handleWindowClassObj(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleWindowClassObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowClass(args, ctx);
 }
 
-
-Value UIBridge::handleWindowExeObj(const std::vector<Value> &args,
-                                   const HostContext *ctx) {
+Value UIBridge::handleWindowExeObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowExe(args, ctx);
 }
 
-
-Value UIBridge::handleWindowPidObj(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowPidObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowPid(args, ctx);
 }
 
-
-Value UIBridge::handleWindowMap(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowMap(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -3299,9 +3284,7 @@ Value UIBridge::handleWindowMap(const std::vector<Value> &args,
   return Value::makeBool(winService.showWindow(wid));
 }
 
-
-Value UIBridge::handleWindowUnmap(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowUnmap(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -3311,9 +3294,7 @@ Value UIBridge::handleWindowUnmap(const std::vector<Value> &args,
   return Value::makeBool(winService.hideWindow(wid));
 }
 
-
-Value UIBridge::handleWindowPin(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleWindowPin(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->windowManager)
     return Value::makeBool(false);
   ::havel::host::WindowService winService(ctx->windowManager);
@@ -3336,9 +3317,7 @@ Value UIBridge::handleWindowPin(const std::vector<Value> &args,
   return Value::makeBool(winService.setAlwaysOnTop(wid, onTop));
 }
 
-
-Value UIBridge::handleWindowWait(const std::vector<Value> &args,
-                                 const HostContext *ctx) {
+Value UIBridge::handleWindowWait(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager)
     return Value::makeBool(false);
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -3350,7 +3329,8 @@ Value UIBridge::handleWindowWait(const std::vector<Value> &args,
   std::string state = "show";
   if (args[1].isStringId()) {
     auto s = vm->toString(args[1]);
-    if (!s.empty()) state = s;
+    if (!s.empty())
+      state = s;
   }
   int timeoutMs = 5000;
   if (args.size() >= 3 && args[2].isInt())
@@ -3364,8 +3344,7 @@ Value UIBridge::handleWindowWait(const std::vector<Value> &args,
   return api.runBlocking(
       [wm, wid, waitVisible, timeoutMs]() -> compiler::AsyncCxxResult {
         ::havel::host::WindowService svc(wm);
-        auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(timeoutMs);
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         while (std::chrono::steady_clock::now() < deadline) {
           auto info = svc.getWindowInfo(wid);
           if (info.valid) {
@@ -3390,27 +3369,19 @@ Value UIBridge::handleWindowWait(const std::vector<Value> &args,
       });
 }
 
-
-Value UIBridge::handleWindowMapObj(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowMapObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowMap(args, ctx);
 }
 
-
-Value UIBridge::handleWindowUnmapObj(const std::vector<Value> &args,
-                                    const HostContext *ctx) {
+Value UIBridge::handleWindowUnmapObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowUnmap(args, ctx);
 }
 
-
-Value UIBridge::handleWindowPinObj(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleWindowPinObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowPin(args, ctx);
 }
 
-
-Value UIBridge::handleWindowWaitObj(const std::vector<Value> &args,
-                                   const HostContext *ctx) {
+Value UIBridge::handleWindowWaitObj(const std::vector<Value> &args, const HostContext *ctx) {
   return handleWindowWait(args, ctx);
 }
 
@@ -3423,9 +3394,7 @@ static std::unordered_map<std::string, std::vector<uint64_t>> &getGroupStore() {
   return groups;
 }
 
-
-Value UIBridge::handleGroupAdd(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleGroupAdd(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->vm)
     return Value::makeBool(false);
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -3451,9 +3420,7 @@ Value UIBridge::handleGroupAdd(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value UIBridge::handleGroupRemove(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleGroupRemove(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->vm)
     return Value::makeBool(false);
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -3483,9 +3450,7 @@ Value UIBridge::handleGroupRemove(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value UIBridge::handleGroupGet(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleGroupGet(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.empty() || !ctx->vm)
     return Value::makeNull();
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -3503,31 +3468,26 @@ Value UIBridge::handleGroupGet(const std::vector<Value> &args,
   return Value::makeArrayId(arr.id);
 }
 
-
-Value UIBridge::handleGroupList(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleGroupList(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->vm)
     return Value::makeNull();
   auto *vm = static_cast<VM *>(ctx->vm);
-auto &groups = getGroupStore();
-auto arr = vm->createHostArray();
-auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
+  auto &groups = getGroupStore();
+  auto arr = vm->createHostArray();
+  auto arrGuard = vm->makeRoot(Value::makeArrayId(arr.id));
   for (const auto &[name, members] : groups) {
     auto obj = vm->createHostObject();
     auto objGuard = vm->makeRoot(Value::makeObjectId(obj.id));
     auto nameRef = vm->createRuntimeString(name);
     vm->setHostObjectField(obj, "name", Value::makeStringId(nameRef.id));
-    vm->setHostObjectField(obj, "count",
-                           Value::makeInt(static_cast<int64_t>(members.size())));
+    vm->setHostObjectField(obj, "count", Value::makeInt(static_cast<int64_t>(members.size())));
     vm->pushHostArrayValue(arr, Value::makeObjectId(obj.id));
   }
   return Value::makeArrayId(arr.id);
 }
 
-
-Value UIBridge::handleGroupFind(const std::vector<Value> &args,
-                                const HostContext *ctx) {
+Value UIBridge::handleGroupFind(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->vm || !ctx->windowManager)
     return Value::makeInt(0);
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -3541,12 +3501,8 @@ Value UIBridge::handleGroupFind(const std::vector<Value> &args,
     return Value::makeInt(0);
   ::havel::host::WindowService winService(ctx->windowManager);
   size_t spacePos = selector.find(' ');
-  std::string type = (spacePos != std::string::npos)
-                         ? selector.substr(0, spacePos)
-                         : "title";
-  std::string value = (spacePos != std::string::npos)
-                          ? selector.substr(spacePos + 1)
-                          : selector;
+  std::string type = (spacePos != std::string::npos) ? selector.substr(0, spacePos) : "title";
+  std::string value = (spacePos != std::string::npos) ? selector.substr(spacePos + 1) : selector;
   for (auto wid : it->second) {
     auto info = winService.getWindowInfo(wid);
     if (!info.valid)
@@ -3565,16 +3521,13 @@ Value UIBridge::handleGroupFind(const std::vector<Value> &args,
       }
     }
     if (match)
-      return createWindowObject(vm, ctx, info.id, info.title,
-                                info.windowClass, info.exe, info.pid,
+      return createWindowObject(vm, ctx, info.id, info.title, info.windowClass, info.exe, info.pid,
                                 info.cmdline);
   }
   return Value::makeInt(0);
 }
 
-
-Value UIBridge::handleGroupFindBy(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleGroupFindBy(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 3 || !ctx->vm || !ctx->windowManager)
     return Value::makeInt(0);
   auto *vm = static_cast<VM *>(ctx->vm);
@@ -3611,38 +3564,29 @@ Value UIBridge::handleGroupFindBy(const std::vector<Value> &args,
       }
     }
     if (match)
-      return createWindowObject(vm, ctx, info.id, info.title,
-                                info.windowClass, info.exe, info.pid,
+      return createWindowObject(vm, ctx, info.id, info.title, info.windowClass, info.exe, info.pid,
                                 info.cmdline);
   }
   return Value::makeInt(0);
 }
 
-
-
-
-Value
-UIBridge::handleScreenshotFull(const std::vector<Value> &args,
-                               const HostContext *ctx) {
+Value UIBridge::handleScreenshotFull(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   (void)ctx;
-  auto& service = ::havel::host::ScreenshotService::getInstance();
+  auto &service = ::havel::host::ScreenshotService::getInstance();
   auto result = service.captureFullDesktop();
   (void)result;
   return Value::makeNull();
 }
 
-
-Value
-UIBridge::handleScreenshotMonitor(const std::vector<Value> &args,
-                                  const HostContext *ctx) {
+Value UIBridge::handleScreenshotMonitor(const std::vector<Value> &args, const HostContext *ctx) {
   (void)ctx;
   int monitor = 0;
   if (!args.empty()) {
     if (auto *v = (args[0].isInt() ? &args[0] : nullptr))
       monitor = static_cast<int>(v->asInt());
   }
-  auto& service = ::havel::host::ScreenshotService::getInstance();
+  auto &service = ::havel::host::ScreenshotService::getInstance();
   auto result = service.captureMonitor(monitor);
   (void)result;
   return Value::makeNull();
@@ -3657,16 +3601,12 @@ UIBridge::handleScreenshotMonitor(const std::vector<Value> &args,
 // ============================================================================
 
 // Active window namespace implementations
-Value UIBridge::handleActiveGet(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleActiveGet(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   return handleWindowGetActive(args, ctx);
 }
 
-
-Value
-UIBridge::handleActiveTitle(const std::vector<Value> &args,
-                            const HostContext *ctx) {
+Value UIBridge::handleActiveTitle(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeNull();
@@ -3680,10 +3620,7 @@ UIBridge::handleActiveTitle(const std::vector<Value> &args,
   return Value::makeStringId(ref.id);
 }
 
-
-Value
-UIBridge::handleActiveClass(const std::vector<Value> &args,
-                            const HostContext *ctx) {
+Value UIBridge::handleActiveClass(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeNull();
@@ -3697,9 +3634,7 @@ UIBridge::handleActiveClass(const std::vector<Value> &args,
   return Value::makeStringId(ref.id);
 }
 
-
-Value UIBridge::handleActiveExe(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleActiveExe(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeNull();
@@ -3713,9 +3648,7 @@ Value UIBridge::handleActiveExe(const std::vector<Value> &args,
   return Value::makeStringId(ref.id);
 }
 
-
-Value UIBridge::handleActivePid(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleActivePid(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeInt(static_cast<int64_t>(0));
@@ -3728,10 +3661,7 @@ Value UIBridge::handleActivePid(const std::vector<Value> &args,
   return Value::makeInt(static_cast<int64_t>(info.pid));
 }
 
-
-Value
-UIBridge::handleActiveClose(const std::vector<Value> &args,
-                            const HostContext *ctx) {
+Value UIBridge::handleActiveClose(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeBool(false);
@@ -3745,9 +3675,7 @@ UIBridge::handleActiveClose(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value UIBridge::handleActiveMin(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleActiveMin(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeBool(false);
@@ -3761,9 +3689,7 @@ Value UIBridge::handleActiveMin(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value UIBridge::handleActiveMax(const std::vector<Value> &args,
-                                        const HostContext *ctx) {
+Value UIBridge::handleActiveMax(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeBool(false);
@@ -3777,9 +3703,7 @@ Value UIBridge::handleActiveMax(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value UIBridge::handleActiveHide(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
+Value UIBridge::handleActiveHide(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeBool(false);
@@ -3793,9 +3717,7 @@ Value UIBridge::handleActiveHide(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value UIBridge::handleActiveShow(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
+Value UIBridge::handleActiveShow(const std::vector<Value> &args, const HostContext *ctx) {
   (void)args;
   if (!ctx->windowManager) {
     return Value::makeBool(false);
@@ -3809,9 +3731,7 @@ Value UIBridge::handleActiveShow(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value UIBridge::handleActiveMove(const std::vector<Value> &args,
-                                         const HostContext *ctx) {
+Value UIBridge::handleActiveMove(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager) {
     return Value::makeBool(false);
   }
@@ -3830,10 +3750,7 @@ Value UIBridge::handleActiveMove(const std::vector<Value> &args,
   return Value::makeBool(true);
 }
 
-
-Value
-UIBridge::handleActiveResize(const std::vector<Value> &args,
-                             const HostContext *ctx) {
+Value UIBridge::handleActiveResize(const std::vector<Value> &args, const HostContext *ctx) {
   if (args.size() < 2 || !ctx->windowManager) {
     return Value::makeBool(false);
   }

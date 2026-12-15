@@ -2966,6 +2966,16 @@ std::vector<Token> Lexer::tokenize() {
         }
       }
 
+      if (c == '~' &&
+          (peek() == '(' || (peek() != 0 && std::isdigit(static_cast<unsigned char>(peek()))))) {
+        // `~(` or `~2` is bitwise-not applied to a grouped expression or
+        // number; hotkey names are not bare `(` or digits.
+        currentTokens.push_back(makeToken("~", TokenType::Tilde));
+        if (debug_lexer) {
+          havel::debug("LEX: {}", currentTokens.back().toString());
+        }
+        continue;
+      }
       if (c == '!' && peek() == '(' && !isHotkeyBinding) {
         // `!(` is logical negation of a grouped expression, not a hotkey token.
         // Hotkey modifiers are followed by a key name (F1, Esc, ...); a '(' can

@@ -4,6 +4,7 @@
 #include "MediaService.hpp"
 
 #include <dbus/dbus.h>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -13,6 +14,9 @@ namespace havel::host {
 
 struct MediaService::Impl {
   DBusConnection *connection = nullptr;
+  // Non-null once the process-lifetime cleanup is registered. Exactly one
+  // of ~Impl and that cleanup unrefs the connection.
+  std::shared_ptr<std::atomic<bool>> connection_owner_;
   std::string active_player;
 
   struct DBusMessageDeleter {
@@ -195,14 +199,18 @@ struct MediaService::Impl {
     // what makes that safe.
     static std::once_flag dbus_shutdown_once;
     std::call_once(dbus_shutdown_once, [this]() {
-      havel::registerExitCleanup([this]() {
-        if (connection) {
-          dbus_connection_set_exit_on_disconnect(connection, FALSE);
-          dbus_connection_unref(connection);
-          connection = nullptr;
+      auto conn = connection;
+      auto still_owned = std::make_shared<std::atomic<bool>>(true);
+      havel::registerExitCleanup([conn, still_owned]() {
+        if (conn && still_owned->exchange(false)) {
+          dbus_connection_set_exit_on_disconnect(conn, FALSE);
+          dbus_connection_unref(conn);
         }
         dbus_shutdown();
       });
+      // The process-lifetime cleanup and this destructor agree on ownership
+      // through the flag; neither side needs to dereference a dead Impl.
+      connection_owner_ = still_owned;
     });
 
     find_active_player();
@@ -215,7 +223,9 @@ struct MediaService::Impl {
       // cache still flagged, and the cleanup's dbus_shutdown() would
       // _exit(1) again. Both orderings must be safe.
       dbus_connection_set_exit_on_disconnect(connection, FALSE);
-      dbus_connection_unref(connection);
+      if (!connection_owner_ || connection_owner_->exchange(false)) {
+        dbus_connection_unref(connection);
+      }
       connection = nullptr;
     }
   }

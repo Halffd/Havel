@@ -21,6 +21,7 @@ use protocols
 use display
 use ffi
 use process
+use compositor
  use time
 
 // ============================================================
@@ -56,6 +57,13 @@ fn _tend(label, t0) {
 // Tunable via HAVEL_WINDOW_ACTIVE_TTL (milliseconds, default 16).
 // Set to 0 to disable the cache (every call hits X).
 _active_ttl = 16
+
+// Backend detection (once, module scope): inside havel-wm the class's
+// methods resolve against compositor state via the wm.* primitives
+// (compositor.detect() == "havel-wm" <=> the WM set HAVEL_WM=1 before
+// evaluating any script). Outside, the X11 FFI path below is used.
+_wmBackend = compositor.detect() == "havel-wm"
+
 try {
     _env_ttl = shell.getenv("HAVEL_WINDOW_ACTIVE_TTL")
     if _env_ttl != null && _env_ttl != "" {
@@ -161,15 +169,41 @@ class Window {
 
 	fn valid() {
 		if @id == 0 { return false }
+		if _wm() {
+			return _wmState() != null
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		_attrs = x11.getWindowAttributes(_d, @id)
 		_attrs != null
 	}
 
+	// ---- havel-wm backend (signed decision (a)): the class's methods
+	// resolve against compositor state via the wm.* primitives when
+	// running inside havel-wm; the X11 FFI path below stays for
+	// standalone use (dual-backend, display.isWayland + HAVEL_WM). ----
+
+	fn _wm() { _wmBackend }
+
+	fn _wmList() { wm.list() }
+
+	fn _wmEntry() {
+		for _w in _wmList() {
+			if _w.id == @id { return _w }
+		}
+		null
+	}
+
+	fn _wmState() { wm.state(@id) }
+
 	// ---- Properties (getters) ----
 
 	fn title() {
+		if _wm() {
+			_e = _wmEntry()
+			if _e != null { return _e.title }
+			return ""
+		}
 		_d = _dpy()
 		if _d == 0 { return "" }
 		_name = protocols.getStringProp(_d, @id, protocols.netWmName())
@@ -178,6 +212,11 @@ class Window {
 	}
 
 	fn className() {
+		if _wm() {
+			_e = _wmEntry()
+			if _e != null { return _e.app_id }
+			return ""
+		}
 		_d = _dpy()
 		if _d == 0 { return "" }
 		_hint = x11.getClassHint(_d, @id)
@@ -248,6 +287,17 @@ class Window {
 	// ---- Geometry ----
 
 	fn geometry(id = 0) {
+		_id = id != 0 ? id : @id
+		if _wm() {
+			_e = _wmEntry()
+			if _e != null {
+				return {x: _e.x, y: _e.y, width: _e.width, height: _e.height, border: 0, depth: 0}
+			}
+			return null
+		}
+		@_x11Geometry(_id)
+	}
+	fn _x11Geometry(id = 0) {
 		_id = id != 0 ? id : @id
 		_d = _dpy()
 		if _d == 0 || _id == 0 { return null }
@@ -350,6 +400,10 @@ class Window {
 	}
 
 	fn isMinimized() {
+		if _wm() {
+			_s = _wmState()
+			return _s != null && _s.minimized
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.hasState(_d, @id, protocols.netWmStateHidden())
@@ -357,6 +411,11 @@ class Window {
 
 	fn isMaximized() {
 		// Returns {horizontal, vertical, any} per EWMH _NET_WM_STATE.
+		if _wm() {
+			_s = _wmState()
+			_m = _s != null && _s.maximized
+			return {horizontal: _m, vertical: _m, any: _m}
+		}
 		_d = _dpy()
 		if _d == 0 { return {horizontal: false, vertical: false, any: false} }
 		_h = protocols.hasState(_d, @id, protocols.netWmStateMaximizedHorz())
@@ -365,12 +424,22 @@ class Window {
 	}
 
 	fn isFullscreen() {
+		if _wm() {
+			_s = _wmState()
+			return _s != null && _s.fullscreen
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.hasState(_d, @id, protocols.netWmStateFullscreen())
 	}
 
 	fn isHidden() {
+		if _wm() {
+			// The compositor's minimize hides the scene node; there is no
+			// separate unmapped state visible to scripts.
+			_s = _wmState()
+			return _s != null && _s.minimized
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		_attrs = x11.getWindowAttributes(_d, @id)
@@ -421,6 +490,10 @@ class Window {
 	// ---- Focus / activation ----
 
 	fn activate() {
+		if _wm() {
+			wm.focus(@id)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.sendActiveMessage(_d, @id, protocols.SOURCE_APPLICATION)
@@ -450,6 +523,10 @@ class Window {
 	// ---- Visibility ----
 
 	fn close() {
+		if _wm() {
+			wm.close(@id)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.sendCloseMessage(_d, @id)
@@ -465,6 +542,10 @@ class Window {
 	}
 
 	fn minimize() {
+		if _wm() {
+			wm.minimize(@id, true)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		_screen = x11.defaultScreen(_d)
@@ -474,6 +555,10 @@ class Window {
 	}
 
 	fn maximize() {
+		if _wm() {
+			wm.maximize(@id, true)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.sendStateMessage(_d, @id, protocols.STATE_ADD,
@@ -482,6 +567,12 @@ class Window {
 	}
 
 	fn restore() {
+		if _wm() {
+			// Covers both un-minimize and un-maximize: the compositor's
+			// restore clears both states (CoreWindowManager::restoreWindow).
+			wm.restore(@id)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.sendStateMessage(_d, @id, protocols.STATE_REMOVE,
@@ -514,6 +605,20 @@ class Window {
 	// relative = true: move by delta (dx, dy) from current position
 	fn move(x, y, speed = 0.0, winId = 0, relative = false) {
 		_target = winId != 0 ? winId : @id
+		if _wm() {
+			if _target == 0 { return @ }
+			if relative {
+				_e = null
+				for _w in _wmList() {
+					if _w.id == _target { _e = _w }
+				}
+				if _e == null { return @ }
+				x += _e.x
+				y += _e.y
+			}
+			wm.move(_target, x, y)
+			return @
+		}
 		_d = _dpy()
 		if (_d == 0 || _target == 0) { return @ }
 
@@ -539,6 +644,17 @@ class Window {
 	// relative = true: resize by delta (dw, dh) from current size
 	fn resize(w, h, winId = 0, relative = false) {
 		_target = winId != 0 ? winId : @id
+		if _wm() {
+			if _target == 0 { return @ }
+			if relative {
+				_g = @geometry(_target)
+				if (_g == null) { return @ }
+				w += _g.width
+				h += _g.height
+			}
+			wm.resize(_target, w, h)
+			return @
+		}
 		_d = _dpy()
 		if (_d == 0 || _target == 0) { return @ }
 
@@ -558,6 +674,11 @@ class Window {
 	}
 
 	fn moveResize(x, y, w, h) {
+		if _wm() {
+			wm.move(@id, x, y)
+			wm.resize(@id, w, h)
+			return @
+		}
 		_d = _dpy()
 		if _d == 0 { return @ }
 		_r = _root()
@@ -689,6 +810,10 @@ class Window {
 	}
 
 	fn fullscreen(enable = true) {
+		if _wm() {
+			wm.setFullscreen(@id, enable)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		_cur = @isFullscreen()
@@ -703,7 +828,11 @@ class Window {
 		true
 	}
 
-	fn alwaysOnTop() {
+	fn alwaysOnTop(enable = true) {
+		if _wm() {
+			wm.setAlwaysOnTop(@id, enable)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.sendStateMessage(_d, @id, protocols.STATE_ADD,
@@ -752,6 +881,10 @@ class Window {
 	// ---- Opacity ----
 
 	fn opacity(value) {
+		if _wm() {
+			wm.setOpacity(@id, value)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		_cardinal = int(value * 4294967295.0)
@@ -863,6 +996,10 @@ class Window {
 	fn min() { @minimize() }
 	fn unmin() {
 		// Restore from minimized: map + activate
+		if _wm() {
+			wm.restore(@id)
+			return @
+		}
 		_d = _dpy()
 		if _d == 0 { return @ }
 		x11.mapWindow(_d, @id)
@@ -1579,7 +1716,82 @@ fn groupNames() {
 // Wayland compositor window interfaces
 // ============================================================
 
-use compositor
+// havel-wm — the compositor's own wm.* primitives (signed decision (a),
+// 2026-12-08): the interface talks to the running compositor in-process,
+// no shell/IPC round trips. Available whenever HAVEL_WM is set (the WM
+// sets it before its VM starts).
+class HavelWindowInterface {
+	fn _list() { wm.list() }
+	fn _find(id) {
+		for _w in _list() {
+			if _w.id == id { return _w }
+		}
+		null
+	}
+	fn _focusedEntry() {
+		for _w in _list() {
+			if _w.focused { return _w }
+		}
+		null
+	}
+	fn activeIdImpl() {
+		_w = _focusedEntry()
+		if _w != null { _w.id } else { 0 }
+	}
+	fn activeTitle() {
+		_w = _focusedEntry()
+		if _w != null { _w.title } else { "" }
+	}
+	fn activeClass() {
+		_w = _focusedEntry()
+		if _w != null { _w.app_id } else { "" }
+	}
+	fn list() {
+		_out = []
+		for _w in _list() {
+			_out.push({id: _w.id, name: _w.title, app_id: _w.app_id, pid: 0,
+			           workspace: _w.workspace, focused: _w.focused,
+			           minimized: _w.minimized, maximized: _w.maximized,
+			           fullscreen: _w.fullscreen, floating: _w.floating,
+			           opacity: _w.opacity, x: _w.x, y: _w.y,
+			           width: _w.width, height: _w.height})
+		}
+		_out
+	}
+	fn activate(id) { wm.focus(id); true }
+	fn close(id) { wm.close(id); true }
+	fn minimize(id) { wm.minimize(id, true); true }
+	fn maximize(id) { wm.maximize(id, true); true }
+	fn focus(id) { wm.focus(id); true }
+	fn moveToDesktop(id, d) { wm.moveToWorkspace(id, d); true }
+	fn desktops() {
+		_out = []
+		for _ws in get_workspaces() {
+			_out.push(_ws.name)
+		}
+		_out
+	}
+	fn currentDesktop() {
+		for _ws in get_workspaces() {
+			if _ws.active { return _ws.id }
+		}
+		-1
+	}
+	fn compositorName() { "havel-wm" }
+	fn restore(id) { wm.restore(id); true }
+	fn setFloating(id, enable) { wm.setFloating(id, enable); true }
+	fn setOpacity(id, alpha) { wm.setOpacity(id, alpha); true }
+	fn setFullscreen(id, enable) { wm.setFullscreen(id, enable); true }
+	fn setAlwaysOnTop(id, enable) { wm.setAlwaysOnTop(id, enable); true }
+	fn geometryOf(id) {
+		_w = _find(id)
+		if _w != null {
+			return {x: _w.x, y: _w.y, width: _w.width, height: _w.height}
+		}
+		{x: 0, y: 0, width: 0, height: 0}
+	}
+	fn stateOf(id) { wm.state(id) }
+}
 
 // Safe fallback — never crashes, always logs
 class FallbackWindowInterface {
@@ -1772,7 +1984,9 @@ _wlInterface = null
 fn getInterface() {
 	if _wlInterface != null { return _wlInterface }
 	_c = compositor.detect()
-	if _c == "hyprland" {
+	if _c == "havel-wm" {
+		_wlInterface = HavelWindowInterface()
+	} else if _c == "hyprland" {
 		_wlInterface = HyprlandWindowInterface()
 	} else if _c == "sway" {
 		_wlInterface = SwayWindowInterface()

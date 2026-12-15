@@ -1,0 +1,117 @@
+// eval() must resolve the CALLING SCRIPT's own functions.
+//
+// Background: eval exists to run code in the caller's context. It did not.
+// The eval host function compiled the evaluated source through
+// ModuleCompilerHook::compileSource with NO PipelineOptions, so
+// SourceModuleCompilerHook::compileFullPipeline built options with
+// vm_override == nullptr. The semantic analyzer's knownGlobals is populated
+// from the VM's live registrations ONLY when vm_override is set
+// (src/havel-lang/compiler/core/Pipeline.cpp), so with a null VM the
+// analyzer knew the static stdlib names and nothing else. Every script-level
+// function was therefore an "Unresolved identifier":
+//
+//   fn scriptLevelFn(x) { "from-script:" + x }
+//   eval("scriptLevelFn(7)")
+//   -> eval(): SemanticError: Unresolved identifier 'scriptLevelFn' at 1:1
+//
+// The runtime could have resolved it - LOAD_GLOBAL walks the ambient map,
+// the host-function globals, the module base layer and the pushed
+// globals_stack_ frames, and the caller's script map is on that stack while
+// a module function runs. Only the COMPILE-time name check was wrong, so
+// the fix is to compile against the live VM and to give the analyzer the
+// same visibility chain the runtime uses.
+//
+// app.eval() is the namespaced entry point the AHK->Havel bot port needs
+// (app.eval('Create("Hero")') must find the bot script's top-level Create).
+// It is a separate host function rather than a module-local wrapper: a
+// module can define its own `fn eval(code)`, and that local definition
+// shadows the global host function for every call inside the module.
+
+fails = 0
+check = fn(name, cond) {
+    if cond {
+        print("PASS: " + name)
+    } else {
+        print("FAIL: " + name)
+        fails = fails + 1
+    }
+}
+
+// A top-level function in the CALLING script.
+fn scriptLevelFn(x) {
+    "from-script:" + x
+}
+
+// Another one, to prove the resolution is not a single-name accident.
+fn otherScriptFn() {
+    "other"
+}
+
+// (1) eval at the script's top level can call the script's own function.
+r = eval("scriptLevelFn(7)")
+check("eval calls the calling script's function", r == "from-script:7")
+
+// (2) app.eval is the same evaluation under the app namespace.
+use app
+check("app.eval is exposed on the app namespace", app.eval != nil)
+ar = app.eval("scriptLevelFn(9)")
+check("app.eval calls the calling script's function", ar == "from-script:9")
+
+// (3) The value survives the collection that runs inside the nested
+//     execution - a heap result must not be swept while it is the return
+//     value.
+s = app.eval("\"a string result\"")
+check("app.eval returns a string result", s == "a string result")
+
+// (4) A function DEFINED by the evaluated source is a statement, so it
+//     lands in globals. It must be a closure pinned to the eval chunk, and
+//     it must survive the restore of the caller's context.
+app.eval("fn evalDefined(x) { x * 3 }")
+use bc
+defined = bc.get_global("evalDefined")
+check("an eval-defined function is present in globals", defined != nil)
+check("an eval-defined function is callable", defined != nil && defined(4) == 12)
+
+// (5) The calling script continues after the eval.
+check("the calling script continues after app.eval", true)
+after = scriptLevelFn(11)
+check("the calling script's function still works", after == "from-script:11")
+
+// (6) The evaluated code can still reach the host functions.
+hr = app.eval("1 + 2")
+check("app.eval evaluates an expression", hr == 3)
+
+// (7) An unresolved name in the evaluated source is still an error, not a
+//     silent null: the fix widened the VISIBLE name set, it did not turn
+//     strict resolution off.
+havel_bin = sys.env("HAVEL_BINARY")
+if !havel_bin || havel_bin == "" {
+    cwd = sys.cwd()
+    candidates = ["${cwd}/build-debug/havel", "${cwd}/build-release/havel",
+                  "${cwd}/build-nollvm/havel", "${cwd}/havel"]
+    havel_bin = ""
+    for c in candidates {
+        if fs.exists(c) {
+            havel_bin = c
+            break
+        }
+    }
+}
+if havel_bin != "" {
+    fixture = "/tmp/havel_eval_scope_error_fixture.hv"
+    fs.write(fixture, "print(\"BEFORE\")\neval(\"no_such_identifier_xyz\")\nprint(\"AFTER\")\n")
+    res = process.run("\"${havel_bin}\" --headless --run --minimal \"${fixture}\" 2>&1")
+    out = res.stdout
+    check("an unresolved name in eval is still reported", out.find("no_such_identifier_xyz") >= 0)
+    check("the error is not swallowed into a silent stop", out.find("AFTER") < 0)
+    if fs.exists(fixture) {
+        fs.delete(fixture)
+    }
+} else {
+    print("SKIP: eval error-reporting check (no havel binary found)")
+}
+
+print(fails == 0 ? "ALL PASS" : "FAILURES: " + str(fails))
+if fails > 0 {
+    exit(1)
+}

@@ -2857,6 +2857,33 @@ bool isNamespaceObjectGlobal(uint32_t obj_id) const {
   // Get all globals (for module export collection)
   const std::unordered_map<std::string, Value> &getAllGlobals() const { return globals; }
 
+  // Every global name a script-level READ can currently reach.
+  //
+  // getAllGlobals() returns only the AMBIENT map. During a module call the
+  // ambient is the module's sandbox, and the calling script's own globals
+  // live on globals_stack_ (pushed by installModuleGlobals). The runtime
+  // resolves names through the full chain - ambient, host-function globals,
+  // the module base layer, then the pushed frames innermost-first - so the
+  // compiler's name resolution must see the same set, or code compiled at
+  // runtime (eval) reports the caller's own functions as unresolved
+  // identifiers while the runtime would have resolved them.
+  //
+  // This walks the same chain findGlobalValueByName does.
+  void collectVisibleGlobalNames(std::unordered_set<std::string> &out) const {
+    for (const auto &entry : globals)
+      out.insert(entry.first);
+    for (const auto &entry : host_function_globals_)
+      out.insert(entry.first);
+    if (baseModuleGlobals_) {
+      for (const auto &entry : *baseModuleGlobals_)
+        out.insert(entry.first);
+    }
+    for (const auto &frame : globals_stack_) {
+      for (const auto &entry : frame.first)
+        out.insert(entry.first);
+    }
+  }
+
   // Get _G as object (for module exports)
   Value getGlobalObject() { return globals["_G"]; }
 

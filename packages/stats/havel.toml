@@ -1,0 +1,7 @@
+[package]
+name = "stats"
+version = "1.0.0"
+description = "Descriptive statistics over plain arrays: mean, variance, quantiles, correlation, confidence intervals"
+license = "MIT"
+
+[dependencies]

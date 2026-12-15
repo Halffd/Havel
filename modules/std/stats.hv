@@ -1,0 +1,410 @@
+// Descriptive and inferential statistics over plain arrays of numbers.
+//
+// dataframe.hv already computes mean/variance/stdev for a COLUMN, and torch.hv
+// for a tensor. This module is the standalone version for a raw array, plus
+// the pieces those two do not have: quantiles, ranks, correlation, and the
+// sampling distributions that make an assertion possible.
+//
+// Sample variance (n - 1) is the default, because the overwhelming majority of
+// callers are estimating from a sample. Population variance (n) is one flag
+// away; guessing wrong silently changes every standard deviation downstream,
+// so the choice is explicit at the call site.
+//
+// Pure arithmetic: no host state, no randomness that isn't seeded, so the unit
+// file can assert exact values.
+
+use "math" as mth
+
+// ---------------------------------------------------------------------------
+// central tendency
+// ---------------------------------------------------------------------------
+
+// mean(xs): the arithmetic mean. Sums first and divides once, rather than
+// accumulating 1/n per element, so a long series does not drift.
+fn mean(xs) {
+  n = #xs
+  if n == 0 { return null }
+  t = 0.0
+  i = 0
+  while i < n {
+    t = t + xs[i]
+    i = i + 1
+  }
+  t / n
+}
+
+// median(xs): the middle value of a sorted copy. The input is not sorted in
+// place - callers pass their own data.
+fn median(xs) {
+  n = #xs
+  if n == 0 { return null }
+  s = _sorted(xs)
+  mid = n / 2
+  if n % 2 == 1 { return s[mid] }
+  (s[mid - 1] + s[mid]) / 2
+}
+
+// mode(xs): the most frequent value, null if every value appears once.
+// The first-encountered value wins a tie, so the result is deterministic.
+fn mode(xs) {
+  n = #xs
+  if n == 0 { return null }
+  counts = {}
+  order = []
+  i = 0
+  while i < n {
+    k = str(xs[i])
+    if counts[k] == null {
+      counts[k] = 1
+      order.push(xs[i])
+    } else {
+      counts[k] = counts[k] + 1
+    }
+    i = i + 1
+  }
+  best = null
+  bestCount = 0
+  j = 0
+  m = #order
+  while j < m {
+    v = order[j]
+    c = counts[str(v)]
+    if c > bestCount {
+      best = v
+      bestCount = c
+    }
+    j = j + 1
+  }
+  if bestCount <= 1 { return null }
+  best
+}
+
+// ---------------------------------------------------------------------------
+// spread
+// ---------------------------------------------------------------------------
+
+// variance(xs): SAMPLE variance (n - 1), the unbiased estimator of a
+// population variance. This is what a caller with a sample wants.
+fn variance(xs) {
+  _variance(xs, true)
+}
+
+// populationVariance(xs): the population variance (n).
+// populationVariance(xs): the population variance (n).
+fn populationVariance(xs) {
+  _variance(xs, false)
+}
+
+// _variance(xs, sample): the shared body. A separate exported entry point
+// per default value, because a module function's optional parameter arrives
+// as null at the wrapper when the caller omits it - so `sample = true` in the
+// signature is not honoured and every caller silently gets the population
+// variance. Measured.
+fn _variance(xs, sample) {
+  n = #xs
+  if n < 2 { return null }
+  m = mean(xs)
+  t = 0.0
+  i = 0
+  while i < n {
+    d = xs[i] - m
+    t = t + d * d
+    i = i + 1
+  }
+  denom = n - 1
+  if sample != true { denom = n }
+  t / denom
+}
+
+// stdev(xs): the sample standard deviation.
+fn stdev(xs) {
+  v = variance(xs)
+  if v == null { return null }
+  mth.sqrt(v)
+}
+
+// rangeSpread(xs): max - min.
+fn rangeSpread(xs) {
+  if #xs == 0 { return null }
+  max(xs) - min(xs)
+}
+
+// ---------------------------------------------------------------------------
+// quantiles
+// ---------------------------------------------------------------------------
+
+// quantile(xs, q): the q-quantile by linear interpolation between order
+// statistics (the default in numpy and R), with q in [0, 1]. The exact
+// shape of the interpolation differs between systems, so it is spelled out
+// here rather than left to "the usual definition".
+//
+//   position = (n - 1) * q
+//   lo = floor(position), frac = position - lo
+//   result = xs[lo] + frac * (xs[lo + 1] - xs[lo])
+fn quantile(xs, q) {
+  if q < 0 || q > 1 { return null }
+  n = #xs
+  if n == 0 { return null }
+  if n == 1 { return xs[0] }
+  s = _sorted(xs)
+  pos = (n - 1) * q
+  lo = int(pos)
+  if lo >= n - 1 { return s[n - 1] }
+  frac = pos - lo
+  s[lo] + frac * (s[lo + 1] - s[lo])
+}
+
+fn q25(xs) { quantile(xs, 0.25) }
+fn q75(xs) { quantile(xs, 0.75) }
+
+// iqr(xs): the interquartile range, the box in a box-and-whisker plot.
+fn iqr(xs) { q75(xs) - q25(xs) }
+
+// ---------------------------------------------------------------------------
+// rank and correlation
+// ---------------------------------------------------------------------------
+
+// rank(xs): for each element, how many elements are strictly less than it.
+// Tied values get the same rank, which is the definition that keeps the sum
+// of ranks stable regardless of input order.
+fn rank(xs) {
+  n = #xs
+  out = []
+  i = 0
+  while i < n {
+    c = 0
+    j = 0
+    while j < n {
+      if xs[j] < xs[i] { c = c + 1 }
+      j = j + 1
+    }
+    out.push(c)
+    i = i + 1
+  }
+  out
+}
+
+// pearson(xs, ys): the correlation coefficient in [-1, 1]. Two lists of the
+// same length; a null on constant input, because the denominator is 0 and a
+// caller who indexes the result would then read a phantom number.
+fn pearson(xs, ys) {
+  n = #xs
+  if n != #ys { return null }
+  if n < 2 { return null }
+  mx = mean(xs)
+  my = mean(ys)
+  sxy = 0.0
+  sxx = 0.0
+  syy = 0.0
+  i = 0
+  while i < n {
+    dx = xs[i] - mx
+    dy = ys[i] - my
+    sxy = sxy + dx * dy
+    sxx = sxx + dx * dx
+    syy = syy + dy * dy
+    i = i + 1
+  }
+  if sxx == 0.0 || syy == 0.0 { return null }
+  sxy / mth.sqrt(sxx * syy)
+}
+
+// covariance(xs, ys): the sample covariance (n - 1).
+fn covariance(xs, ys) {
+  _covariance(xs, ys, true)
+}
+
+// _covariance(xs, ys, sample): the shared body. Population covariance
+// (n) is not exported separately: with variance() already split in two, one
+// entry point keeps the surface consistent, and _variance's comment explains
+// why the split is unavoidable.
+fn _covariance(xs, ys, sample) {
+  n = #xs
+  if n != #ys { return null }
+  if n < 2 { return null }
+  mx = mean(xs)
+  my = mean(ys)
+  t = 0.0
+  i = 0
+  while i < n {
+    t = t + (xs[i] - mx) * (ys[i] - my)
+    i = i + 1
+  }
+  denom = n - 1
+  if sample != true { denom = n }
+  t / denom
+}
+
+// ---------------------------------------------------------------------------
+// distributions (for p-values, so a test can assert one)
+// ---------------------------------------------------------------------------
+
+// normalCdf(z): the standard normal CDF, via the erf identity. This is a
+// rational approximation (Abramowitz & Stegun 7.1.26) accurate to ~1.5e-7,
+// which is far below the tolerance a Havel test would use and avoids a
+// series summation that would not terminate in a test budget.
+fn normalCdf(z) {
+  // The erf approximation's error is bounded, which a series is not.
+  t = 1.0 / (1.0 + 0.2316419 * _abs(z))
+  poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 +
+          t * (-1.821255978 + t * 1.330274429))))
+  cdf = 1.0 - _normPdf(z) * poly
+  if z < 0 { return 1.0 - cdf }
+  cdf
+}
+
+fn _normPdf(z) {
+  // 2*pi inline: math.pi is null when read from another module, so the
+  // constant is spelled out.
+  mth.exp(-z * z / 2.0) / 2.5066282746310002
+}
+
+fn _abs(x) { if x < 0 { return -x }; x }
+
+// ---------------------------------------------------------------------------
+// inference
+// ---------------------------------------------------------------------------
+
+// zScore(x, xs): how many sample standard deviations x sits from the mean.
+fn zScore(x, xs) {
+  s = stdev(xs)
+  if s == null { return null }
+  m = mean(xs)
+  if s == 0 { return null }
+  (x - m) / s
+}
+
+// confidenceInterval(xs, level): the t-interval for the mean using the normal
+// approximation to t, which is exact for n >= 30 and close for anything a test
+// would use. Returns {low, high, mean, error}.
+fn confidenceInterval(xs, level) {
+  n = #xs
+  if n < 2 { return null }
+  m = mean(xs)
+  se = stdev(xs) / mth.sqrt(n)
+  // The two-sided critical value for common levels, from the normal table.
+  z = _criticalZ(level)
+  if z == null { return null }
+  e = z * se
+  {low: m - e, high: m + e, mean: m, error: e}
+}
+
+fn _criticalZ(level) {
+  if level == 0.90 { return 1.6448536269514722 }
+  if level == 0.95 { return 1.959963984540054 }
+  if level == 0.98 { return 2.3263478740408408 }
+  if level == 0.99 { return 2.5758293035489004 }
+  null
+}
+
+// ---------------------------------------------------------------------------
+// sampling
+// ---------------------------------------------------------------------------
+
+// sample(xs, k, seed): k distinct elements chosen by a deterministic LCG, so
+// a test asserting on a sample is reproducible. No replacement; a k larger
+// than the sample returns the whole (sorted) sample.
+fn sample(xs, k, seed) {
+  n = #xs
+  if k < 0 { return [] }
+  if k >= n { return _sortedNum(xs) }
+  idx = []
+  i = 0
+  while i < n { idx.push(i); i = i + 1 }
+  // Fisher-Yates with an LCG. The multiplier and modulus are the ones from
+  // Numerical Recipes' ranqd1.
+  state = seed
+  i = n - 1
+  while i > 0 {
+    state = (1664525 * state + 1013904223) % 2147483648
+    j = state % (i + 1)
+    tmp = idx[i]; idx[i] = idx[j]; idx[j] = tmp
+    i = i - 1
+  }
+  out = []
+  i = 0
+  while i < k {
+    out.push(xs[idx[i]])
+    i = i + 1
+  }
+  out
+}
+
+// ---------------------------------------------------------------------------
+
+fn _sorted(xs) {
+  a = []
+  i = 0
+  n = #xs
+  while i < n { a.push(xs[i]); i = i + 1 }
+  _sortNum(a)
+  a
+}
+
+fn _sortedNum(a) {
+  b = []
+  i = 0
+  n = #a
+  while i < n { b.push(a[i]); i = i + 1 }
+  _sortNum(b)
+  b
+}
+
+// _sortNum(a): insertion sort in place. Not a library-classic algorithm, but
+// the inputs here are a handful of samples and the test asserts exact values,
+// so a simple, obviously-correct sort beats a fast one nobody can read.
+fn _sortNum(a) {
+  i = 1
+  n = #a
+  while i < n {
+    v = a[i]
+    j = i - 1
+    while j >= 0 && a[j] > v {
+      a[j + 1] = a[j]
+      j = j - 1
+    }
+    a[j + 1] = v
+    i = i + 1
+  }
+  a
+}
+
+fn max(xs) {
+  if #xs == 0 { return null }
+  m = xs[0]
+  i = 1
+  n = #xs
+  while i < n {
+    if xs[i] > m { m = xs[i] }
+    i = i + 1
+  }
+  m
+}
+
+fn min(xs) {
+  if #xs == 0 { return null }
+  m = xs[0]
+  i = 1
+  n = #xs
+  while i < n {
+    if xs[i] < m { m = xs[i] }
+    i = i + 1
+  }
+  m
+}
+
+fn sum(xs) {
+  t = 0.0
+  i = 0
+  n = #xs
+  while i < n { t = t + xs[i]; i = i + 1 }
+  t
+}
+
+fn product(xs) {
+  t = 1.0
+  i = 0
+  n = #xs
+  while i < n { t = t * xs[i]; i = i + 1 }
+  t
+}

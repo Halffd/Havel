@@ -979,8 +979,22 @@ void WaylandClient::injectPointerMotion(uint32_t id, int x, int y) {
 
 void WaylandClient::injectPointerButton(uint32_t id, uint32_t button,
                                         bool pressed) {
+  uint32_t wireButton = 0;
+  switch (button) {
+  case 1:
+    wireButton = BTN_LEFT;
+    break;
+  case 2:
+    wireButton = BTN_MIDDLE;
+    break;
+  case 3:
+    wireButton = BTN_RIGHT;
+    break;
+  default:
+    return;
+  }
   impl_->dispatchPointerButton(
-      id, impl_->pointerX, impl_->pointerY, button,
+      id, impl_->pointerX, impl_->pointerY, wireButton,
       pressed ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
 }
 

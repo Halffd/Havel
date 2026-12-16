@@ -3371,6 +3371,58 @@ static void test_sleep_interleaved_with_normal_goroutine() {
   sched.clearCurrent();
 }
 
+static void test_external_resume_value_survives_gc() {
+  // Regression: between resumeExternalWithValue() stashing the result and
+  // the next dispatch swapping it onto the fiber stack, wait_handle.resume_value
+  // is the ONLY reference to an async host call's result object. getGCRoots()
+  // must trace it, or a collection landing in that window frees the object and
+  // the resumed lambda dies with "OBJECT_GET unknown object id"
+  // (hotkeys0.3.hv window.active() goroutine, 2026-12-15).
+  HostContext ctx;
+  VM vm(ctx);
+  auto& sched = Scheduler::instance();
+  sched.start();
+  vm.setScheduler(&sched);
+
+  uint32_t gid = sched.spawn(Value::makeNull(), {}, "gc-resume-slot");
+  auto* g = sched.get(gid);
+  CHECK(g != nullptr, "spawn returned null goroutine");
+  {
+    std::lock_guard<std::mutex> lk(g->wait_handle_mutex_);
+    g->wait_handle.set_external(0xabcdef);
+  }
+  g->state = Scheduler::GoroutineState::Suspended;
+
+  auto ref = vm.heap_.allocateObject();
+  bool delivered = sched.resumeExternalWithValue(0xabcdef, Value::makeObjectId(ref.id));
+  CHECK(delivered, "parked token must match and deliver into resume_value");
+
+  vm.collectGarbage();
+  CHECK(vm.heap_.object(ref.id) != nullptr,
+        "object held only by wait_handle.resume_value must survive GC");
+
+  g->state = Scheduler::GoroutineState::Done;
+}
+
+static void test_abandoned_external_result_survives_gc() {
+  // Regression: an async completion whose goroutine lookup failed is stashed
+  // in abandoned_external_results_ for a later sweep. That map is the ONLY
+  // owner until delivery, so getGCRoots() must trace it too.
+  HostContext ctx;
+  VM vm(ctx);
+  auto& sched = Scheduler::instance();
+  sched.start();
+  vm.setScheduler(&sched);
+
+  auto ref = vm.heap_.allocateObject();
+  bool delivered = sched.resumeExternalWithValue(0xdeadbeef, Value::makeObjectId(ref.id));
+  CHECK(!delivered, "unmatched token must stash, not deliver");
+
+  vm.collectGarbage();
+  CHECK(vm.heap_.object(ref.id) != nullptr,
+        "object held only by abandoned_external_results_ must survive GC");
+}
+
 static void test_runBlockingHostCall_async_park_when_fiber_executing() {
   // Positive control for the current_executing_fiber_ gate: when a real
   // goroutine is mid-dispatch (current() non-null AND current_executing_fiber_
@@ -4490,6 +4542,12 @@ std::cout << "=== Scheduler Tests ===\n\n";
 
   test_runBlockingHostCall_async_park_when_fiber_executing();
   std::cout << " PASS runBlockingHostCall: async parks while fiber executes\n";
+
+  test_external_resume_value_survives_gc();
+  std::cout << " PASS GC roots: wait_handle.resume_value survives collection\n";
+
+  test_abandoned_external_result_survives_gc();
+  std::cout << " PASS GC roots: abandoned_external_results_ survives collection\n";
 
   test_runBlockingHostCall_sync_without_scheduler();
   std::cout << " PASS runBlockingHostCall: sync inline without scheduler\n";

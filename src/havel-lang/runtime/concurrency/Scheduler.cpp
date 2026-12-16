@@ -412,6 +412,17 @@ void Scheduler::forEachGoroutine(std::function<void(Goroutine *)> fn) {
 
 std::vector<Value> Scheduler::getGCRoots() const {
   std::vector<Value> roots;
+  // Abandoned external results (async host-call completions whose goroutine
+  // lookup failed) are held for a later sweep; until then this map is their
+  // ONLY owner, so an untraced entry would be collected before delivery.
+  // Lock order abandoned -> goroutines matches sweepAbandonedExternals().
+  {
+    std::lock_guard alock(abandoned_external_mutex_);
+    for (const auto &[token, v] : abandoned_external_results_) {
+      if (!v.isNull())
+        roots.push_back(v);
+    }
+  }
   std::lock_guard lock(goroutines_mutex_);
   for (const auto &[id, g] : goroutines_) {
     if (!g)
@@ -436,6 +447,17 @@ std::vector<Value> Scheduler::getGCRoots() const {
     // Hotkey args
     for (const Value &v : g->hotkey_args) {
       roots.push_back(v);
+    }
+    // Pending async host-call result: between resumeExternalWithValue()
+    // stashing the value and the next dispatch swapping it onto the fiber
+    // stack, this slot is the ONLY reference. A collection landing in that
+    // window freed the object while it was still parked -> the resumed
+    // lambda then hit "OBJECT_GET unknown object id" (user's hotkeys0.3.hv
+    // window.active() goroutine, 2026-12-15).
+    {
+      std::lock_guard wm(g->wait_handle_mutex_);
+      if (!g->wait_handle.resume_value.isNull())
+        roots.push_back(g->wait_handle.resume_value);
     }
     // Fiber state (holds actual execution state when running/suspended)
     if (g->fiber && g->fiber->state != FiberState::DONE) {

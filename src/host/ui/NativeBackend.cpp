@@ -539,7 +539,6 @@ void NativeBackend::show(std::shared_ptr<ui::UIElement> element) {
   else XMapRaised(display_, state->id);
   state->visible = true;
   state->root->visible = true;
-  activeWindow_ = state->id;
   redraw(state->id);
   if (display_) XFlush(display_);
 }

@@ -343,6 +343,13 @@ void VM::closeOpenUpvaluesForSpawn(uint32_t closure_id) {
 }
 
 VM::~VM() {
+  // Subsystems with threads that call back into the VM (notably the Qt idle
+  // timer) unregister before any VM state becomes invalid.
+  for (auto &callback : shutdown_callbacks_) {
+    callback();
+  }
+  shutdown_callbacks_.clear();
+
   // Stop the timer threads BEFORE anything else. Their callbacks read
   // the event queue pointer (which the owner may already have released)
   // and push into it; a timer still ticking when the VM - or the queue's

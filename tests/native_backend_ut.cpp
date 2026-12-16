@@ -844,6 +844,9 @@ TEST_F(WaylandClientTest, KeyboardEnterAndLeaveDriveFocusEvents) {
   window->on("blur", [&blurs] { ++blurs; });
   backend.realize(window);
   backend.show(window);
+  // Drain the compositor's initial keyboard-enter before synthesizing the
+  // explicit enter/leave pair, or a delayed initial enter follows the leave.
+  backend.pumpEvents(20);
 
   auto id = static_cast<uint32_t>(
       reinterpret_cast<uintptr_t>(window->nativeHandle));
@@ -880,7 +883,7 @@ TEST_F(WaylandClientTest, KeyPressAndReleaseAreBothDelivered) {
   auto id = static_cast<uint32_t>(
       reinterpret_cast<uintptr_t>(window->nativeHandle));
   // Focus the field the way a real user does: click into it first.
-  ASSERT_TRUE(backend.injectInput("enter", id, 4, 4, 0, 0));
+  ASSERT_TRUE(backend.injectInput("enter", id, 20, 20, 0, 0));
   backend.pumpEvents(10);
   ASSERT_TRUE(backend.injectInput("button", id, 0, 0, 1, 1));
   backend.pumpEvents(10);
@@ -918,7 +921,7 @@ TEST_F(WaylandClientTest, ScrollAxisDispatchesScrollEvent) {
 
   auto id = static_cast<uint32_t>(
       reinterpret_cast<uintptr_t>(window->nativeHandle));
-  ASSERT_TRUE(backend.injectInput("enter", id, 4, 4, 0, 0));
+  ASSERT_TRUE(backend.injectInput("enter", id, 20, 20, 0, 0));
   backend.pumpEvents(10);
   ASSERT_TRUE(backend.injectInput("scroll", id, 0, 0, 0, -1));
   backend.pumpEvents(10);

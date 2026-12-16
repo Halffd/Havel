@@ -2,12 +2,14 @@
  * MediaService.cpp - Media control via MPRIS/DBus
  */
 #include "MediaService.hpp"
+#include "MediaConnection.hpp"
 
 #include <dbus/dbus.h>
 #include <atomic>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 #include "utils/ExitHandler.hpp"
 
 namespace havel::host {
@@ -18,7 +20,7 @@ struct MediaService::Impl {
   // cleanup. Non-null once the cleanup is registered; exactly one of the two
   // unrefs the connection. See the constructor for why the cleanup cannot
   // reach through `this`.
-  std::shared_ptr<std::atomic<bool>> connection_owner_;
+  std::shared_ptr<MediaConnectionOwner> connection_owner_;
   std::string active_player;
 
   struct DBusMessageDeleter {
@@ -177,66 +179,23 @@ struct MediaService::Impl {
       throw std::runtime_error("Failed to connect to DBus");
     }
 
-    // libdbus keeps internal allocator state (message loader buffers,
-    // string pools) alive past the last connection unref; only
-    // dbus_shutdown() releases them. Without this, every havel exit
-    // reports ~1.6KB of libdbus leaks under LeakSanitizer even after the
-    // MediaService is destroyed.
-    //
-    // Ordering is load-bearing, twice over:
-    //   1. dbus_bus_get sets exit_on_disconnect on the shared connection;
-    //      dbus_shutdown() tears it down while still flagged and libdbus
-    //      then _exit(1)s silently - every `havel run` on a dbus desktop
-    //      died with exit code 1 after the script's own output. Clearing
-    //      the flag first keeps the process alive (verified with a
-    //      minimal libdbus repro).
-    //   2. dbus_shutdown() bumps libdbus's generation counter, which
-    //      invalidates every DBusConnection* - a later unref asserts
-    //      ("connection->generation == _dbus_current_generation") and
-    //      SIGABRTs. So the cleanup must do the entire teardown in one
-    //      place: clear flag, unref our connection, null the member so
-    //      ~Impl cannot touch the stale pointer, and only then shut down.
-    // Static destruction order between translation units is unspecified,
-    // so the destructor may run after this cleanup; the null guard is
-    // what makes that safe.
-    //
-    // The cleanup must not reach through `this`: the MediaService is
-    // created on the stack per bridge call (MediaBridge.cpp), so it is
-    // destroyed at the end of that call while this process-lifetime
-    // cleanup is still registered. Calling through the stale `this` read
-    // freed memory (observed: heap-buffer-overflow in
-    // MediaService.cpp under ASAN, at process exit).
-    //
-    // Instead the cleanup takes the connection pointer by value, and the
-    // shared flag records whether the connection is still owned by this
-    // object. Exactly one of ~Impl and the exit cleanup unrefs it.
-    static std::once_flag dbus_shutdown_once;
-    std::call_once(dbus_shutdown_once, [this]() {
-      auto conn = connection;
-      auto still_owned = std::make_shared<std::atomic<bool>>(true);
-      havel::registerExitCleanup([conn, still_owned]() {
-        if (conn && still_owned->exchange(false)) {
-          dbus_connection_set_exit_on_disconnect(conn, FALSE);
-          dbus_connection_unref(conn);
-        }
-        dbus_shutdown();
-      });
-      // The process-lifetime cleanup and this destructor agree on ownership
-      // through the flag; neither side needs to dereference a dead Impl.
-      connection_owner_ = still_owned;
-    });
+    // The exit cleanup must not reach through `this`: MediaService is created
+    // on the stack per bridge call and can be destroyed before that cleanup
+    // runs. The shared ownership record unrefs each live connection exactly
+    // once. libdbus's process-wide shutdown is deliberately NOT called:
+    // QtDBus has independent references and unrefs them later.
+    connection_owner_ = std::make_shared<MediaConnectionOwner>(connection);
+    trackMediaConnection(connection_owner_);
 
     find_active_player();
   }
 
   ~Impl() {
     if (connection) {
-      // Clear before unref: if this destructor runs before the exit
-      // cleanup, the connection would otherwise sit in libdbus's shared
-      // cache still flagged, and the cleanup's dbus_shutdown() would
-      // _exit(1) again. Both orderings must be safe.
+      // Clear before unref so libdbus cannot terminate the process on a
+      // disconnect during teardown.
       dbus_connection_set_exit_on_disconnect(connection, FALSE);
-      if (!connection_owner_ || connection_owner_->exchange(false)) {
+      if (!connection_owner_ || connection_owner_->owned.exchange(false)) {
         dbus_connection_unref(connection);
       }
       connection = nullptr;

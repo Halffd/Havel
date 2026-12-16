@@ -1324,6 +1324,10 @@ private:
   }
 
   void processGoroutinesInline() {
+    // Native UI teardown can clear the engine's VM before the final event
+    // pump drains. That last pump has no work to schedule.
+    if (!vm_)
+      return;
     static const bool _trace = std::getenv("HAVEL_TRACE_CYCLE");
     if (_trace) {
       auto *_s = vm_->getScheduler();

@@ -8,6 +8,7 @@
 #include "../clipboard/Clipboard.hpp"
 #include "../utils/Logger.hpp"
 
+#include <iterator>
 #include <mutex>
 
 // GTK and ImGui are not Qt, so they stay constructed here: they compile into
@@ -19,6 +20,10 @@
 
 #ifdef HAVE_IMGUI_BACKEND
 #include "ImGuiBackend.hpp"
+#endif
+
+#ifdef HAVE_NATIVE_UI_BACKEND
+#include "NativeBackend.hpp"
 #endif
 
 namespace havel::host {
@@ -61,7 +66,22 @@ void UIManager::destroyBackend() {
 
 bool UIManager::setBackend(UIBackend::Api api) {
   if (api == UIBackend::Api::AUTO) {
-    api = detectBestBackend();
+    const auto first = detectBestBackend();
+    const UIBackend::Api candidates[] = {
+        first, UIBackend::Api::QT, UIBackend::Api::GTK,
+        UIBackend::Api::IMGUI, UIBackend::Api::NATIVE};
+    for (std::size_t i = 0; i < std::size(candidates); ++i) {
+      const auto candidate = candidates[i];
+      if (candidate == UIBackend::Api::AUTO || (i > 0 && candidate == first) ||
+          (candidate != first && !isBackendAvailable(candidate))) {
+        continue;
+      }
+      if (setBackend(candidate)) {
+        return true;
+      }
+    }
+    initialized_ = true;
+    return false;
   }
 
   if (currentApi_ == api && backend_) {
@@ -96,6 +116,8 @@ bool UIManager::setBackend(const std::string &apiName) {
     return setBackend(UIBackend::Api::GTK);
   } else if (apiName == "imgui" || apiName == "IMGUI" || apiName == "ImGui") {
     return setBackend(UIBackend::Api::IMGUI);
+  } else if (apiName == "native" || apiName == "NATIVE" || apiName == "Native") {
+    return setBackend(UIBackend::Api::NATIVE);
   } else if (apiName == "auto" || apiName == "AUTO" || apiName == "Auto") {
     return setBackend(UIBackend::Api::AUTO);
   }
@@ -157,6 +179,12 @@ bool UIManager::isBackendAvailable(UIBackend::Api api) const {
 #else
     return false;
 #endif
+  case UIBackend::Api::NATIVE:
+#ifdef HAVE_NATIVE_UI_BACKEND
+    return true;
+#else
+    return false;
+#endif
   case UIBackend::Api::AUTO:
     return true;
   }
@@ -170,6 +198,8 @@ bool UIManager::isBackendAvailable(const std::string &apiName) const {
     return isBackendAvailable(UIBackend::Api::GTK);
   } else if (apiName == "imgui" || apiName == "IMGUI" || apiName == "ImGui") {
     return isBackendAvailable(UIBackend::Api::IMGUI);
+  } else if (apiName == "native" || apiName == "NATIVE" || apiName == "Native") {
+    return isBackendAvailable(UIBackend::Api::NATIVE);
   }
   return false;
 }
@@ -184,6 +214,8 @@ UIBackend::Api UIManager::detectBestBackend() const {
       api = UIBackend::Api::GTK;
     else if (preferred == "imgui")
       api = UIBackend::Api::IMGUI;
+    else if (preferred == "native")
+      api = UIBackend::Api::NATIVE;
     if (api != UIBackend::Api::AUTO && isBackendAvailable(api)) {
       return api;
     }
@@ -198,6 +230,9 @@ UIBackend::Api UIManager::detectBestBackend() const {
   }
   if (isBackendAvailable(UIBackend::Api::IMGUI)) {
     return UIBackend::Api::IMGUI;
+  }
+  if (isBackendAvailable(UIBackend::Api::NATIVE)) {
+    return UIBackend::Api::NATIVE;
   }
   return UIBackend::Api::QT;
 }
@@ -318,6 +353,12 @@ std::unique_ptr<UIBackend> UIManager::createBackend(UIBackend::Api api) {
   case UIBackend::Api::IMGUI:
 #ifdef HAVE_IMGUI_BACKEND
     return std::make_unique<ImGuiBackend>();
+#else
+    return nullptr;
+#endif
+  case UIBackend::Api::NATIVE:
+#ifdef HAVE_NATIVE_UI_BACKEND
+    return std::make_unique<NativeBackend>();
 #else
     return nullptr;
 #endif

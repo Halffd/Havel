@@ -24,6 +24,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -101,7 +102,7 @@ const havel::ScreenProvider kFakeProvider{&fakeBounds, &fakeCapture};
 // Writes a binary PPM of the pattern, which is what the template has to be: a
 // crop of the fake screen, in the same channel order, so that after OpenCV's
 // BGR2GRAY on both sides the correlation is ~1.
-std::string writeTemplatePpm() {
+std::string writeTemplatePpm(bool transparentPixel = false) {
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() / "havel_pixel_provider_template.ppm";
     std::string body = "P6\n" + std::to_string(kTemplateW) + " " +
@@ -111,9 +112,15 @@ std::string writeTemplatePpm() {
         for (int x = 0; x < kTemplateW; ++x) {
             const int screenX = kTemplateX + x;
             const int screenY = kTemplateY + y;
-            body.push_back(static_cast<char>(patternChannel(screenX, screenY, 0)));
-            body.push_back(static_cast<char>(patternChannel(screenX, screenY, 1)));
-            body.push_back(static_cast<char>(patternChannel(screenX, screenY, 2)));
+            if (transparentPixel && x == 0 && y == 0) {
+                body.push_back(1);
+                body.push_back(2);
+                body.push_back(3);
+            } else {
+                body.push_back(static_cast<char>(patternChannel(screenX, screenY, 0)));
+                body.push_back(static_cast<char>(patternChannel(screenX, screenY, 1)));
+                body.push_back(static_cast<char>(patternChannel(screenX, screenY, 2)));
+            }
         }
     }
     std::FILE *file = std::fopen(path.c_str(), "wb");
@@ -222,6 +229,44 @@ TEST_F(PixelProviderTest, GetPixelWhenCaptureFailsIsBlack) {
     EXPECT_EQ(0, got.g);
     EXPECT_EQ(0, got.b);
     EXPECT_EQ(1, g_captureCalls);
+}
+
+TEST_F(PixelProviderTest, ImageSearchFindsTemplateAtScreenCoordinates) {
+    const std::string templatePath = writeTemplatePpm();
+    ASSERT_FALSE(templatePath.empty());
+
+    const havel::ImageMatch match =
+        havel::PixelAutomation{}.imageSearch(templatePath, {}, {});
+
+    ASSERT_TRUE(match.found);
+    EXPECT_EQ(kTemplateX, match.x);
+    EXPECT_EQ(kTemplateY, match.y);
+    EXPECT_EQ(kTemplateW, match.w);
+    EXPECT_EQ(kTemplateH, match.h);
+    EXPECT_FLOAT_EQ(1.0f, match.confidence);
+}
+
+TEST_F(PixelProviderTest, ImageSearchIgnoresTransparentTemplatePixels) {
+    const std::string templatePath = writeTemplatePpm(true);
+    ASSERT_FALSE(templatePath.empty());
+    havel::ImageSearchOptions options;
+    options.hasTransparency = true;
+    options.transparency = havel::Color(3, 2, 1);
+
+    const havel::ImageMatch match =
+        havel::PixelAutomation{}.imageSearch(templatePath, {}, options);
+
+    ASSERT_TRUE(match.found);
+    EXPECT_EQ(kTemplateX, match.x);
+    EXPECT_EQ(kTemplateY, match.y);
+    EXPECT_FLOAT_EQ(1.0f, match.confidence);
+}
+
+TEST_F(PixelProviderTest, ImageSearchRejectsMissingTemplate) {
+    EXPECT_THROW(
+        havel::PixelAutomation{}.imageSearch(
+            "/tmp/havel_pixel_provider_missing_template.png", {}, {}),
+        std::runtime_error);
 }
 
 TEST_F(PixelProviderTest, CachedScreenshotOutlivesProviderBuffer) {

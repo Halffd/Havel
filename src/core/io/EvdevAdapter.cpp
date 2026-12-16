@@ -125,6 +125,24 @@ public:
     uint32_t GetModifiers() const override;
     std::unordered_set<uint32_t> GetPressedKeys() const override;
 
+    // Test seam for the SYN_DROPPED resync (evdev_syndropped_resync_test):
+    // runs the reconciliation for the named open device exactly as the
+    // EV_SYN/SYN_DROPPED handler would.
+    void ResyncDeviceStateForTest(const std::string &path) override;
+    void SetKeyStateForTest(uint32_t code, bool down) override {
+        std::unique_lock<std::shared_mutex> lock(stateMutex_);
+        keyStates_[code] = down;
+        physicalKeyStates_[code] = down;
+    }
+
+    // Device-free seam with INJECTED kernel truth, so the reconciliation
+    // logic is verifiable where /dev/uinput is not writable (hardened
+    // CI boxes). `path` picks an open device; `kernelTruth` supplies what
+    // EVIOCGKEY would have said.
+    void ResyncDeviceStateForTest(const std::string &path,
+                                  bool (*kernelTruth)(uint32_t, void *),
+                                  void *opaque) override;
+
     bool SupportsGrab() const override { return true; }
     bool SupportsSynthesis() const override { return uinput_ != nullptr; }
 
@@ -283,6 +301,9 @@ private:
     void ProcessRelativeEvent(Device &dev, const input_event &ev);
     void ProcessAbsoluteEvent(Device &dev, const input_event &ev);
     void ProcessMouseButtonEvent(Device &dev, const input_event &ev);
+    void ResyncDeviceState(Device &dev, bool (*kernelTruth)(uint32_t, void *),
+                           void *opaque = nullptr);
+    void ResyncDeviceState(Device &dev);
 
     void UpdateModifiers(uint32_t code, bool down);
     void UpdateModifierState(uint32_t code, bool down);
@@ -1092,7 +1113,119 @@ void EvdevAdapter::ProcessEvent(Device &dev, const input_event &ev) {
         case EV_ABS:
             ProcessAbsoluteEvent(dev, ev);
             break;
+        case EV_SYN:
+            // SYN_DROPPED: the kernel's per-device evdev buffer (64
+            // packets) overflowed because userspace didn't read fast
+            // enough - exactly what happens when the EventListener
+            // thread is starved under high system load. Everything
+            // between the overflow and this marker was LOST, and every
+            // tracked key/modifier state is now suspect. Without a
+            // resync, a modifier stuck down (or missing) makes every
+            // subsequent combo mismatch: hotkeys stop being detected
+            // until a lucky press sequence repairs the state.
+            // EVIOCGKEY rebuilds truth from the kernel and the
+            // reconciliation below re-derives modifiers from it.
+            if (ev.code == SYN_DROPPED) {
+                warn("evdev SYN_DROPPED on {} - resyncing key state", dev.name);
+                ResyncDeviceState(dev);
+            }
+            break;
     }
+}
+
+void EvdevAdapter::ResyncDeviceStateForTest(const std::string &path) {
+    std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+    for (auto &d : devices_) {
+        if (d.path == path && d.fd >= 0) {
+            ResyncDeviceState(d);
+            return;
+        }
+    }
+}
+
+void EvdevAdapter::ResyncDeviceStateForTest(const std::string &path,
+                                            bool (*kernelTruth)(uint32_t, void *),
+                                            void *opaque) {
+    std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+    for (auto &d : devices_) {
+        if (d.path == path && d.fd >= 0) {
+            ResyncDeviceState(d, kernelTruth, opaque);
+            return;
+        }
+    }
+}
+
+void EvdevAdapter::ResyncDeviceState(Device &dev) {
+    ResyncDeviceState(dev, static_cast<bool (*)(uint32_t, void *)>(nullptr), nullptr);
+}
+
+void EvdevAdapter::ResyncDeviceState(Device &dev, bool (*kernelTruth)(uint32_t, void *),
+                                     void *opaque) {
+    if (dev.fd < 0)
+        return;
+    if (!kernelTruth) {
+        // Default: EVIOCGKEY bitmap on the device fd.
+        std::vector<unsigned char> keyBits((KEY_MAX + 7) / 8, 0);
+        if (ioctl(dev.fd, EVIOCGKEY(keyBits.size()), keyBits.data()) < 0) {
+            warn("evdev EVIOCGKEY failed on {} (fd={}): {}", dev.name, dev.fd,
+                 strerror(errno));
+            return;
+        }
+        std::vector<unsigned char> *bits = &keyBits;
+        ResyncDeviceState(dev, [](uint32_t code, void *ctx) -> bool {
+            auto *b = static_cast<std::vector<unsigned char> *>(ctx);
+            return code <= KEY_MAX && ((*b)[code / 8] & (1 << (code % 8))) != 0;
+        }, bits);
+        return;
+    }
+
+    auto kernelDown = [&](uint32_t code) { return kernelTruth(code, opaque); };
+
+    // Reconcile tracked state with kernel truth. Keys we hold that the
+    // kernel released get synthetic releases (stale modifiers clear,
+    // held combos unhook); keys the kernel holds that we never saw get
+    // synthetic presses so their hotkey can still fire. Scan the KERNEL
+    // bitmap for missed keys, not the tracked map: a key whose only
+    // event was inside the dropped window was never tracked at all, and
+    // a tracked-map scan would silently skip exactly those.
+    std::vector<uint32_t> staleDown;
+    std::vector<uint32_t> missedDown;
+    {
+        std::shared_lock<std::shared_mutex> slock(stateMutex_);
+        for (const auto &[code, pressed] : keyStates_) {
+            if (code > KEY_MAX)
+                continue;
+            if (pressed && !kernelDown(code))
+                staleDown.push_back(code);
+        }
+    }
+    for (uint32_t code = 0; code <= KEY_MAX; ++code) {
+        bool trackedDown = false;
+        {
+            std::shared_lock<std::shared_mutex> slock(stateMutex_);
+            auto it = keyStates_.find(code);
+            trackedDown = it != keyStates_.end() && it->second;
+        }
+        if (kernelDown(code) && !trackedDown)
+            missedDown.push_back(code);
+    }
+    for (uint32_t code : staleDown) {
+        input_event rel{};
+        rel.type = EV_KEY;
+        rel.code = static_cast<uint16_t>(code);
+        rel.value = 0; // release
+        ProcessKeyEvent(dev, rel);
+    }
+    for (uint32_t code : missedDown) {
+        input_event press{};
+        press.type = EV_KEY;
+        press.code = static_cast<uint16_t>(code);
+        press.value = 1; // press
+        ProcessKeyEvent(dev, press);
+    }
+    if (havel::debugging::debug_io)
+        debug("[SYN_DROPPED resync] {} stale-down released, {} missed-down pressed",
+              staleDown.size(), missedDown.size());
 }
 
 void EvdevAdapter::ProcessKeyEvent(Device &dev, const input_event &ev) {

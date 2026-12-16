@@ -24,6 +24,14 @@
 
 namespace havel::repl {
 
+// The shell module plugin (havel_mod_shell.so) does NOT compile
+// ShellTranslate.cpp - it resolves these two functions from the main
+// binary at dlopen time (see add_havel_module_plugin in CMakeLists.txt).
+// Release builds compile with -fvisibility=hidden, which would otherwise
+// make them local symbols the plugin cannot bind. Keep the explicit
+// default visibility on every function the plugin resolves.
+#define HAVEL_REPL_TRANSLATE_EXPORT __attribute__((visibility("default")))
+
 // How `$name` / `${name}` resolve. Repl: names that are not session globals
 // read the process environment (bash semantics). Script (`sh { ... }` in a
 // .hv file): every name is a Havel variable of the enclosing scope.

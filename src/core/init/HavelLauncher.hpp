@@ -57,6 +57,9 @@ bool debugEmitter = false;
   bool debugEngine = false;
   bool debugIo = false;
   bool debugHotkeys = false;
+  // --debug-var-changed. Kept separately from debugIo/debugHotkeys because the
+  // CLI branch also raises the log level to DEBUG; see syncDebugFlag.
+  bool debugVarChanged = false;
   bool traceExecution = false;
   bool traceGC = false;
   bool traceScheduler = false;

@@ -17,6 +17,14 @@ _cached = null
 
 fn detect() {
 	if _cached != null { return _cached }
+	// havel-wm sets HAVEL_WM=1 in its own process env before the VM
+	// starts, so scripts evaluated by the compositor (config.hv) and
+	// anything it spawns see it. Check first: the pgrep fallbacks below
+	// would misreport a nested havel-wm session.
+	if env.get("HAVEL_WM") != null {
+		_cached = "havel-wm"
+		return _cached
+	}
 	if env.get("HYPRLAND_INSTANCE_SIGNATURE") != null {
 		_cached = "hyprland"
 		return _cached

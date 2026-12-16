@@ -502,6 +502,10 @@ static ModuleLoader::ResolvedModule makeBcCache(const std::filesystem::path &hvc
 
 void ModuleLoader::addSearchPath(const std::string& path) {
     searchPaths_.push_back(path);
+    // A new search path changes what bare module names resolve to, so
+    // every memoized resolution is potentially wrong now.
+    resolution_cache_.clear();
+    resolution_count_.clear();
 }
 
 void ModuleLoader::addModuleSoPath(const std::string& path) {
@@ -510,17 +514,64 @@ void ModuleLoader::addModuleSoPath(const std::string& path) {
 
 void ModuleLoader::addCacheDir(const std::string& path) {
   cacheDirs_.push_back(path);
+  // A new cache dir can hold entries that previously did not resolve.
+  resolution_cache_.clear();
+  resolution_count_.clear();
 }
 
 void ModuleLoader::setStdlibPath(const std::string& path) {
     stdlibPath_ = path;
+    // Bundled modules are found relative to the stdlib root.
+    resolution_cache_.clear();
+    resolution_count_.clear();
+}
+
+std::uint64_t ModuleLoader::resolutionCount(const std::string& modulePath,
+                                            const std::string& scriptDir) const {
+  std::string k = scriptDir;
+  k.push_back('\0');
+  k.append(modulePath);
+  auto it = resolution_count_.find(k);
+  return it == resolution_count_.end() ? 0U : it->second;
 }
 
 // Compute canonical path for a module without using cache (for cache key generation)
   std::string ModuleLoader::computeCanonicalPathNoCache(const std::string& modulePath,
                                                          const std::string& scriptDir) const {
+    // Memoize the resolution. The result depends on modulePath, scriptDir
+    // AND the current search paths / cache dirs / stdlib path, so any
+    // mutation of those must clear the memo (see addSearchPath,
+    // addCacheDir, setStdlibPath). The empty string is a legitimate memo
+    // value: a module that does not resolve must not re-scan the search
+    // paths on every lookup. Process-local, per loader instance - no
+    // cross-process persistence and no mtime checks, because the memo
+    // lives only as long as one script run.
+    std::string memoKey = scriptDir;
+    memoKey.push_back('\0');
+    memoKey.append(modulePath);
+    auto it = resolution_cache_.find(memoKey);
+    if (it != resolution_cache_.end()) {
+      return it->second;
+    }
+    const std::string resolved = computeCanonicalPathUncached(modulePath, scriptDir);
+    resolution_cache_.emplace(std::move(memoKey), resolved);
+    return resolved;
+  }
+
+  std::string ModuleLoader::computeCanonicalPathUncached(const std::string& modulePath,
+                                                          const std::string& scriptDir) const {
     namespace fs = std::filesystem;
     std::string name = modulePath;
+
+    // Instrumentation for regression tests: count real (uncached)
+    // resolutions per memo key. A memoized lookup does not reach here,
+    // so the count proves the memo avoids filesystem work.
+    {
+      std::string k = scriptDir;
+      k.push_back('\0');
+      k.append(modulePath);
+      ++resolution_count_[std::move(k)];
+    }
 
     // Check if path is absolute
     if (fs::path(modulePath).is_absolute()) {

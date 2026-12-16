@@ -97,11 +97,13 @@ nav:
       - Object: stdlib/object.md
       - Time: stdlib/time.md
       - Filesystem: stdlib/fs.md
+      - State: stdlib/state.md
       - Shell: stdlib/shell.md
       - System: stdlib/sys.md
       - Clipboard: stdlib/clipboard.md
       - Laptop: stdlib/laptop.md
       - Window: stdlib/window.md
+      - UI: stdlib/ui.md
       - Brightness: stdlib/brightness.md
       - Hotkey: stdlib/hotkey.md
   - Compiler Internals:
@@ -111,6 +113,7 @@ nav:
       - Self-Hosted vs Bootstrap: compiler/self-hosted.md
       - C++ Embedding API: compiler/cpp-api.md
   - Guides:
+      - Config and State: guides/config-and-state.md
       - First Hotkey Script: guides/first-hotkey.md
       - Desktop Automation Tool: guides/desktop-automation.md
       - Web Server: guides/web-server.md
@@ -120,6 +123,7 @@ nav:
       - Migration Guide: guides/migration.md
   - API Reference:
       - Host Functions: reference/host-functions.md
+      - Environment Variables: reference/environment-variables.md
       - FFI: reference/ffi.md
       - Package Manager (hpkg): reference/hpkg.md
       - Error Handling: reference/error-handling.md

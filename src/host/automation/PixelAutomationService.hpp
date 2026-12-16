@@ -54,6 +54,11 @@ public:
     /// Find image on screen
     ImageMatch findImage(const std::string& imagePath, const Region& region = Region(), float threshold = 0.9f) override;
 
+    /// The AHK-shaped search: region + tolerance + transparency. Throws when
+    /// the template cannot be loaded or decoded.
+    ImageMatch imageSearch(const std::string& imagePath, const Region& region,
+                           const ImageSearchOptions& options) override;
+
     /// Find all occurrences of image on screen
     std::vector<ImageMatch> findAllImages(const std::string& imagePath, const Region& region = Region(), float threshold = 0.9f) override;
 

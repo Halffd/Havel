@@ -221,8 +221,8 @@ struct MediaService::Impl {
         }
         dbus_shutdown();
       });
-      // The cleanup now owns the connection; ~Impl must not unref it
-      // again. The flag is what both sides agree on.
+      // The process-lifetime cleanup and this destructor agree on ownership
+      // through the flag; neither side needs to dereference a dead Impl.
       connection_owner_ = still_owned;
     });
 
@@ -236,10 +236,7 @@ struct MediaService::Impl {
       // cache still flagged, and the cleanup's dbus_shutdown() would
       // _exit(1) again. Both orderings must be safe.
       dbus_connection_set_exit_on_disconnect(connection, FALSE);
-      // The exit cleanup owns the connection when it was registered (the
-      // flag is set); exactly one of the two must unref it.
-      bool owned_here = !connection_owner_ || connection_owner_->exchange(false);
-      if (owned_here) {
+      if (!connection_owner_ || connection_owner_->exchange(false)) {
         dbus_connection_unref(connection);
       }
       connection = nullptr;

@@ -211,6 +211,7 @@ void registerAppModule(const VMApi& api) {
   api.setField(obj, "showInFolder", api.makeFunctionRef("app.showInFolder"));
   api.setField(obj, "copyToClipboard", api.makeFunctionRef("app.copyToClipboard"));
   api.setField(obj, "getClipboardText", api.makeFunctionRef("app.getClipboardText"));
+  api.setField(obj, "eval", api.makeFunctionRef("app.eval"));
   auto existingAppIt = api.vm().getGlobals().find("app");
   if (existingAppIt != api.vm().getGlobals().end() && existingAppIt->second.isObjectId()) {
     Value existingArgs = api.getField(existingAppIt->second, "args");

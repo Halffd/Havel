@@ -1,0 +1,28 @@
+// What: src/dl/Loader.c must search the installed prefix layout
+//       (<prefix>/bin/havel -> <prefix>/lib/havel/{modules,toolkits,extensions})
+//       in addition to the exe-relative build dirs and /usr paths.
+// Why: an installed havel (cmake --install, the Nix derivation, the AppImage
+//      bundle without the HAVEL_*_DIR wrapper) resolved no native plugin, so
+//      `use shell` returned null for every shell.* call. The loader added
+//      exe-relative and /usr paths only.
+// Expected: all three installed-prefix search paths exist in the source, and
+//      the HAVEL_MODULE_DIR / HAVEL_TOOLKIT_DIR / HAVEL_EXTENSION_DIR
+//      environment overrides are still honoured (they are what the packaging
+//      wrappers set).
+
+// hvtest runs smoke scripts with the repository root as the working
+// directory, so a repo-relative path resolves here.
+src = "src/dl/Loader.c"
+text = fs.read(src)
+
+// Regression guard: each installed-prefix candidate must be appended next to
+// its exe-relative and /usr candidates.
+assert(text.find("../lib/havel/modules") >= 0, "Loader.c must search <prefix>/lib/havel/modules")
+assert(text.find("../lib/havel/toolkits") >= 0, "Loader.c must search <prefix>/lib/havel/toolkits")
+assert(text.find("../lib/havel/extensions") >= 0, "Loader.c must search <prefix>/lib/havel/extensions")
+
+// The packaging wrappers rely on these three overrides; removing them would
+// break AppImage/Nix prefixes without touching the installed-prefix paths.
+assert(text.find("HAVEL_MODULE_DIR") >= 0, "Loader.c must honour HAVEL_MODULE_DIR")
+assert(text.find("HAVEL_TOOLKIT_DIR") >= 0, "Loader.c must honour HAVEL_TOOLKIT_DIR")
+assert(text.find("HAVEL_EXTENSION_DIR") >= 0, "Loader.c must honour HAVEL_EXTENSION_DIR")

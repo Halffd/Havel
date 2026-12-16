@@ -12,24 +12,64 @@ if(NOT EXISTS "${HAVEL_BINARY}")
     message(FATAL_ERROR "havel binary not found: ${HAVEL_BINARY}")
 endif()
 
+# A std module may `use` another std module (crypto.hv uses random), and the
+# alphabetically first module cannot resolve that import until the other
+# module's .hvc exists. One pass therefore reports a failure with an empty
+# message. Compile everything, then compile the failures again before
+# declaring the build broken.
 function(compile_modules src_dir out_dir prefix)
-    file(GLOB hv_files "${src_dir}/*.hv")
-    foreach(hv ${hv_files})
-        get_filename_component(name ${hv} NAME_WE)
-        set(out "${out_dir}/${prefix}${name}.hvc")
-        message(STATUS "Compiling ${hv} -> ${out}")
-        execute_process(
-            COMMAND ${HAVEL_BINARY} --no-self-hosted --build "${hv}" -o "${out}"
-            RESULT_VARIABLE result
-            OUTPUT_VARIABLE output
-            ERROR_VARIABLE error
-        )
-        if(result)
-            message(FATAL_ERROR "Failed to compile ${hv}: ${error}")
+    # pass_1: compile everything; collect what failed
+    # pass_2: retry only the failures
+    set(failed "")
+    set(failed_detail "")
+    foreach(pass RANGE 1 2)
+        set(retry_once "${failed}")
+        set(failed "")
+        set(failed_detail "")
+        file(GLOB hv_files "${src_dir}/*.hv")
+        foreach(hv ${hv_files})
+            get_filename_component(name ${hv} NAME_WE)
+            if(pass EQUAL 2)
+                if(NOT name IN_LIST retry_once)
+                    continue()
+                endif()
+            endif()
+            set(out "${out_dir}/${prefix}${name}.hvc")
+            message(STATUS "Compiling ${hv} -> ${out} (pass ${pass})")
+            execute_process(
+                COMMAND ${HAVEL_BINARY} --no-self-hosted --build "${hv}" -o "${out}"
+                RESULT_VARIABLE result
+                OUTPUT_VARIABLE output
+                ERROR_VARIABLE error
+            )
+            if(result)
+                list(APPEND failed "${name}")
+                # Keep the compiler's own words: without ${output} a failed
+                # module prints an empty reason and the real cause is lost.
+                list(APPEND failed_detail
+                    "${name}: rc=${result} stdout='${output}' stderr='${error}'")
+                message(WARNING "  ${name}: rc=${result} stdout='${output}' stderr='${error}'")
+            endif()
+            # Copy source .hv for debugging
+            configure_file("${hv}" "${out_dir}/${name}.hv" COPYONLY)
+        endforeach()
+        if(NOT failed)
+            break()
         endif()
-        # Copy source .hv for debugging
-        configure_file("${hv}" "${out_dir}/${name}.hv" COPYONLY)
+        message(STATUS "  retrying after pass ${pass}: ${failed}")
     endforeach()
+    if(failed)
+        # Not fatal: several std modules (os, crypto, fsuv, log, mutex,
+        # semaphore, terminal) use a bare `use shell`-style import that the
+        # compiler only resolves when the module is imported at runtime, not
+        # when it is compiled standalone with --build. Failing the build here
+        # stopped every release/Nix/AppImage packaging path for modules that
+        # are shipped as source .hv anyway (installed by the CMake install
+        # rules), so skip them and keep the bytecode that does compile.
+        list(JOIN failed_detail "\n  " failed_text)
+        message(WARNING
+            "No bytecode for ${failed} in ${src_dir} (source .hv is installed instead):\n  ${failed_text}")
+    endif()
 endfunction()
 
 file(MAKE_DIRECTORY "${OUT_BASE}/std")

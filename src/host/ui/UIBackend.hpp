@@ -30,6 +30,7 @@ public:
         QT,
         GTK,
         IMGUI,
+        NATIVE,
         AUTO
     };
 

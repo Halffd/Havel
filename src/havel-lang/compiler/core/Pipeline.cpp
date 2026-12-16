@@ -941,8 +941,15 @@ for (const auto &err : parser.getErrors()) {
         semOptions.knownGlobals.insert(hfName.substr(0, dotPos));
       }
     }
-    for (const auto &[globalName, val] : options.vm_override->getAllGlobals()) {
-      (void)val;
+    // Every global name a script-level READ can currently reach, not just
+    // the ambient map. getAllGlobals() returns the AMBIENT map, which during
+    // a module call is the module's sandbox - the calling script's own
+    // top-level functions live on the VM's globals_stack_ and would be
+    // reported as unresolved identifiers even though the runtime resolves
+    // them. collectVisibleGlobalNames walks the same chain LOAD_GLOBAL uses.
+    std::unordered_set<std::string> visibleGlobals;
+    options.vm_override->collectVisibleGlobalNames(visibleGlobals);
+    for (const auto &globalName : visibleGlobals) {
       if (globalName.empty()) continue;
       semOptions.knownGlobals.insert(globalName);
       auto dotPos = globalName.find('.');
@@ -1333,8 +1340,15 @@ std::unique_ptr<BytecodeChunk> compileToBytecodeChunk(
         semOptions.knownGlobals.insert(hfName.substr(0, dotPos));
       }
     }
-    for (const auto &[globalName, val] : options.vm_override->getAllGlobals()) {
-      (void)val;
+    // Every global name a script-level READ can currently reach, not just
+    // the ambient map. getAllGlobals() returns the AMBIENT map, which during
+    // a module call is the module's sandbox - the calling script's own
+    // top-level functions live on the VM's globals_stack_ and would be
+    // reported as unresolved identifiers even though the runtime resolves
+    // them. collectVisibleGlobalNames walks the same chain LOAD_GLOBAL uses.
+    std::unordered_set<std::string> visibleGlobals;
+    options.vm_override->collectVisibleGlobalNames(visibleGlobals);
+    for (const auto &globalName : visibleGlobals) {
       if (globalName.empty()) continue;
       semOptions.knownGlobals.insert(globalName);
       auto dotPos = globalName.find('.');

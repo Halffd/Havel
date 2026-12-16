@@ -1,5 +1,6 @@
 // havel_state.cpp - C API state management
 #include "havel.h"
+#include "havel_cpp.hpp"
 #include "../compiler/vm/ModuleCompilerHook.hpp"
 #include "../compiler/vm/VM.hpp"
 #include "core/Value.hpp"
@@ -73,6 +74,24 @@ HavelState* havel_newstate() {
 
 void havel_close(HavelState* H) {
     if (H) delete H;
+}
+
+havel::compiler::VM* havel_cpp_vm(HavelState* H) {
+    return H && H->vm ? H->vm.get() : nullptr;
+}
+
+uint64_t havel_cpp_register_callback(HavelState* H, int idx) {
+    if (!H || !H->vm) return 0;
+    int top = havel_gettop(H);
+    int i = idx >= 0 ? idx : top + idx;
+    if (i < 0 || i >= top) return 0;
+    if (havel_pin_callable(H, idx) != HAVEL_OK) return 0;
+    try {
+        return H->vm->registerCallback(H->stack[i]);
+    } catch (const std::exception& e) {
+        H->last_error = e.what();
+        return 0;
+    }
 }
 
 void* havel_getuserdata(HavelState* H) {
@@ -400,6 +419,13 @@ size_t havel_rawlen(HavelState* H, int idx) {
 }
 
 void havel_getglobal(HavelState* H, const char* name) {
+    if (H && H->vm) {
+        auto it = H->vm->globals.find(name);
+        if (it != H->vm->globals.end()) {
+            H->stack.push_back(it->second);
+            return;
+        }
+    }
     auto it = H->globals.find(name);
     if (it != H->globals.end()) {
         H->stack.push_back(it->second);

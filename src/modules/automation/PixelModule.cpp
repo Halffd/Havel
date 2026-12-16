@@ -23,6 +23,7 @@
 #include "host/automation/IPixelAutomation.hpp"
 #include "core/io/IO.hpp"
 #include "utils/Logger.hpp"
+#include <stdexcept>
 
 namespace havel::modules {
 
@@ -257,6 +258,82 @@ void registerPixelModule(const VMApi &api) {
     return Value::makeBool(svc->waitPixel(px, py, color, tolerance, timeout));
   });
 
+  // pixel.image_search(x1, y1, x2, y2, template, options?) -> {success, x, y}
+  //
+  // The AHK ImageSearch shape. The region corners are INCLUSIVE, as in AHK:
+  // (x1, y1) to (x2, y2) covers x2-x1+1 by y2-y1+1 pixels.
+  //
+  // options:
+  //   tolerance    0..100 (AHK's "*N"). 100 is the loosest.
+  //   transparency a colour ({r,g,b} or "#RRGGBB") that is transparent IN THE
+  //                TEMPLATE (AHK's "*Trans<rgb>").
+  //
+  // Not found -> {success: false}. A template that cannot be read or decoded
+  // THROWS: that is a fatal configuration error, and the caller's retry loop
+  // would otherwise spin on it forever.
+  HAVEL_REGISTER_FUNCTION(api, "pixel.image_search", [api](const auto &rawArgs) {
+    auto args = stripReceiver(api, rawArgs);
+    auto notFound = [api]() {
+      auto obj = api.makeObject();
+      api.setField(obj, "success", Value::makeBool(false));
+      api.setField(obj, "x", Value::makeInt(0));
+      api.setField(obj, "y", Value::makeInt(0));
+      return obj;
+    };
+    if (args.size() < 5)
+      throw std::runtime_error(
+          "pixel.image_search() requires 5 arguments: x1, y1, x2, y2, template");
+    auto svc = getPixelService();
+    if (!svc)
+      return notFound();
+
+    int x1 = toInt(args[0]);
+    int y1 = toInt(args[1]);
+    int x2 = toInt(args[2]);
+    int y2 = toInt(args[3]);
+    std::string path = toString(api, args[4]);
+
+    // AHK's corners are inclusive.
+    int w = x2 - x1 + 1;
+    int h = y2 - y1 + 1;
+    if (w <= 0 || h <= 0)
+      throw std::runtime_error(
+          "pixel.image_search(): the region corners are inclusive and must "
+          "satisfy x2 >= x1 and y2 >= y1");
+
+    host::ImageSearchOptions options;
+    if (args.size() > 5 && !args[5].isNull() && args[5].isObjectId()) {
+      auto tol = api.getField(args[5], "tolerance");
+      if (tol.isInt() || tol.isDouble())
+        options.tolerance = toInt(tol);
+      auto trans = api.getField(args[5], "transparency");
+      if (!trans.isNull()) {
+        auto parsed = parseColor(api, trans);
+        options.transparency = parsed;
+        options.hasTransparency = true;
+      }
+    }
+
+    host::Region region(x1, y1, w, h);
+    auto match = svc->imageSearch(path, region, options);
+
+    auto obj = api.makeObject();
+    api.setField(obj, "success", Value::makeBool(match.found));
+    if (match.found) {
+      api.setField(obj, "x", Value::makeInt(match.x));
+      api.setField(obj, "y", Value::makeInt(match.y));
+      api.setField(obj, "w", Value::makeInt(match.w));
+      api.setField(obj, "h", Value::makeInt(match.h));
+      api.setField(obj, "confidence", Value::makeDouble(static_cast<double>(match.confidence)));
+      api.setField(obj, "centerX", Value::makeInt(match.centerX()));
+      api.setField(obj, "centerY", Value::makeInt(match.centerY()));
+    } else {
+      api.setField(obj, "x", Value::makeInt(0));
+      api.setField(obj, "y", Value::makeInt(0));
+    }
+    return obj;
+  });
+
   // pixel.findImage(path, region?, threshold?) -> {found, x, y, w, h, confidence, centerX, centerY}
   HAVEL_REGISTER_FUNCTION(api, "pixel.findImage", [api](const auto &rawArgs) {
     auto args = stripReceiver(api, rawArgs);
@@ -384,6 +461,7 @@ void registerPixelModule(const VMApi &api) {
   api.setField(pixelObj, "match", api.makeFunctionRef("pixel.match"));
   api.setField(pixelObj, "wait", api.makeFunctionRef("pixel.wait"));
   api.setField(pixelObj, "findImage", api.makeFunctionRef("pixel.findImage"));
+  api.setField(pixelObj, "image_search", api.makeFunctionRef("pixel.image_search"));
   api.setField(pixelObj, "waitImage", api.makeFunctionRef("pixel.waitImage"));
   api.setField(pixelObj, "existsImage", api.makeFunctionRef("pixel.existsImage"));
   api.setField(pixelObj, "countImage", api.makeFunctionRef("pixel.countImage"));

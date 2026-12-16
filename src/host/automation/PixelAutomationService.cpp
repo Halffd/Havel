@@ -96,6 +96,29 @@ ImageMatch PixelAutomationService::findImage(const std::string& imagePath, const
     return result;
 }
 
+ImageMatch PixelAutomationService::imageSearch(const std::string& imagePath, const Region& region,
+                                                 const ImageSearchOptions& options) {
+    if (!m_automation) return ImageMatch();
+    ensureApp();
+
+    havel::ScreenRegion screenRegion(region.x, region.y, region.w, region.h);
+    // The core's Color and the host's Color are separate types with the same
+    // layout; convert explicitly rather than relying on that.
+    havel::Color trans(options.transparency.r, options.transparency.g,
+                       options.transparency.b, options.transparency.a);
+    havel::ImageSearchOptions coreOptions(options.tolerance, trans, options.hasTransparency);
+    auto match = m_automation->imageSearch(imagePath, screenRegion, coreOptions);
+
+    ImageMatch result;
+    result.found = match.found;
+    result.x = match.x;
+    result.y = match.y;
+    result.w = match.w;
+    result.h = match.h;
+    result.confidence = match.confidence;
+    return result;
+}
+
 std::vector<ImageMatch> PixelAutomationService::findAllImages(const std::string& imagePath, const Region& region, float threshold) {
     if (!m_automation) return {};
     ensureApp();

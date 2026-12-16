@@ -1,0 +1,68 @@
+// Regression: `!(` after line continuation is logical-not, while `!d => {}`
+// remains a disabled-by-default hotkey registration.
+//
+// Mechanism: the lexer previously tokenized `!(` after a newline as a hotkey
+// token, which made expressions like:
+//
+//   x = true &&
+//   !(false)
+//
+// fail with "Unexpected token in expression". The language needs both forms:
+// `!(` can never be a key name, so it is logical not; `!d =>` is a hotkey.
+
+use "process"
+
+failures = 0
+
+fn check(name, cond) {
+    if cond {
+        print("PASS " + name)
+    } else {
+        print("FAIL " + name)
+        failures = failures + 1
+    }
+}
+
+fn check1(value, excludeClasses) {
+    return !(value in excludeClasses)
+}
+check("grouped not parses", check1("a", ["b"]) == true)
+
+fn check2(value, excludeClasses) {
+    return true &&
+        !(value in excludeClasses)
+}
+check("grouped not after continuation parses", check2("a", ["b"]) == true)
+
+// The hotkey half uses the same backend register path as `!d =>`; the
+// top-level `!d` form itself is compile-proven in
+// scripts/tests/test_prefix_not_hotkey_lint.hv because a real top-level
+// hotkey keeps the process alive.
+disabledD = hotkey.register("!d", fn() { print("disabled-by-default hotkey d") })
+foundD = nil
+for hk in hotkey.list() {
+    if hk.key == "!d" || hk.alias == "!d" {
+        foundD = hk
+    }
+}
+
+if disabledD == nil || foundD == nil {
+    print("FAIL !d did not register a hotkey")
+    failures = failures + 1
+} else {
+    check("!d registers a hotkey", true)
+}
+
+// Release the binding before exiting: persistent hotkey goroutines keep a
+// live VM alive otherwise. The registry lifecycle is already covered by
+// test_hotkey_remove_all_alias_bindings.hv.
+if foundD != nil && (foundD.id != nil && foundD.id != "") {
+    hotkey.remove(foundD.id)
+}
+
+if failures > 0 {
+    print("FAIL prefix_not_hotkey_disambiguation: " + failures + " check(s) failed")
+    process.exit(1)
+}
+print("PASS prefix_not_hotkey_disambiguation")
+process.exit(0)

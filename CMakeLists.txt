@@ -170,8 +170,8 @@ option(UBSAN_UNREACHABLE "UBSAN: Check unreachable" ON)
 option(UBSAN_VLA_BOUND "UBSAN: Check VLA bound" ON)
 
 # UI Backend Options
-set(UI_BACKEND "QT" CACHE STRING "UI Backend to use (QT, GTK, IMGUI, AUTO)")
-set_property(CACHE UI_BACKEND PROPERTY STRINGS QT GTK IMGUI AUTO)
+set(UI_BACKEND "QT" CACHE STRING "UI Backend to use (QT, GTK, IMGUI, NATIVE, AUTO)")
+set_property(CACHE UI_BACKEND PROPERTY STRINGS QT GTK IMGUI NATIVE AUTO)
 option(ENABLE_GTK "Enable GTK4 native backend" OFF)
 option(ENABLE_IMGUI "Enable Dear ImGui native backend" OFF)
 option(ENABLE_QT "Enable Qt6 native backend (default)" ON)
@@ -553,6 +553,7 @@ endif()
 if(NOT WINDOWS)
 pkg_check_modules(WAYLAND REQUIRED wayland-client wayland-protocols)
 pkg_check_modules(XKBCOMMON REQUIRED xkbcommon)
+pkg_check_modules(FREETYPE REQUIRED freetype2)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
 # Protocol generation setup
@@ -577,6 +578,10 @@ endfunction()
 # Gamma control protocol (in-tree, wlroots)
 set(GAMMA_XML ${CMAKE_SOURCE_DIR}/protocols/wlr/wlr-gamma-control-unstable-v1.xml)
 generate_wayland_protocol(wlr-gamma-control-unstable-v1 ${GAMMA_XML})
+
+# XDG shell protocol (native UI windows)
+set(XDG_SHELL_XML ${PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml)
+generate_wayland_protocol(xdg-shell ${XDG_SHELL_XML})
 
 # XDG output protocol (system)
 set(XDG_XML ${PROTOCOLS_DIR}/unstable/xdg-output/xdg-output-unstable-v1.xml)
@@ -611,6 +616,8 @@ endif()
 # Create wayland protocols library
 set(ALL_PROTO_SOURCES
   ${PROTO_SOURCES}
+  ${GENERATED_PROTO_DIR}/xdg-shell-client-protocol.h
+  ${GENERATED_PROTO_DIR}/xdg-shell-protocol.c
   ${GENERATED_PROTO_DIR}/wlr-gamma-control-unstable-v1-client-protocol.h
   ${GENERATED_PROTO_DIR}/wlr-gamma-control-unstable-v1-protocol.c
   ${GENERATED_PROTO_DIR}/xdg-output-unstable-v1-client-protocol.h
@@ -883,6 +890,13 @@ list(APPEND CORE_SOURCES
 "src/host/module/bridges/ToolkitBridge.cpp"
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_HEADLESS)
+  list(APPEND CORE_SOURCES
+    "src/host/ui/NativeBackend.cpp"
+    "src/host/ui/WaylandClient.cpp")
+  add_compile_definitions(HAVE_NATIVE_UI_BACKEND)
+endif()
+
 # ScreenshotService/AltTabService: NOT Qt-dependent despite their old
 # placement (ScreenshotService.cpp includes only OpenCV + cstring;
 # AltTabService.cpp only <memory>). Both are referenced unconditionally by
@@ -907,7 +921,7 @@ list(APPEND CORE_SOURCES ${_CLIPBOARD_CORE_SOURCES})
 
 # GUI sources - only build when Qt UI backend is enabled
 # (all gui/* files unconditionally include qt.hpp)
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
   file(GLOB_RECURSE GUI_SOURCES "src/extensions/gui/*/*.cpp")
   # Qt half of UIBridge. Lives outside src/extensions/gui so the bridge tree
   # stays together, but compiled into havel_gui (optional) — never into
@@ -972,6 +986,7 @@ file(GLOB_RECURSE _STDLIB_MODULE_SOURCES "src/havel-lang/stdlib/*Module.cpp")
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StringModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FsModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/StateModule.cpp"
+      "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FormatModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/MathModule.cpp"
       "${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BytecodeBuilderModule.cpp"
   )
@@ -1092,10 +1107,9 @@ endif()
 file(GLOB_RECURSE HOST_MODULES_SOURCES "src/modules/*.cpp")
 list(FILTER HOST_MODULES_SOURCES EXCLUDE REGEX ".*clipboardmgr.*")
 # Remove Qt-dependent modules when in-process Qt UI backend is disabled
-if(NOT ENABLE_QT_UI_BACKEND)
+if(NOT ENABLE_QT_UI_BACKEND OR NOT QT_BACKEND_AVAILABLE)
   file(GLOB_RECURSE _QT_MODULES
     # "src/modules/clipboardmgr/*.cpp"
-    "src/modules/ui/*.cpp"
     "src/modules/screenshot/*.cpp"
     "src/modules/clipboard/*.cpp"
     "src/modules/automation/PixelModule.cpp"
@@ -1113,9 +1127,6 @@ endif()
 # Explicitly add new modules (GLOB might not catch new files)
 
 list(APPEND HOST_MODULES_SOURCES "src/modules/mouse/MouseModule.cpp")
-if(ENABLE_QT_UI_BACKEND)
-  list(APPEND HOST_MODULES_SOURCES "src/modules/ui/UIModule.cpp")
-endif()
 
 # Test sources (conditional)
 set(TEST_SOURCES "")
@@ -1249,6 +1260,46 @@ else()
     message(STATUS "Leptonica:       ✗ NOT FOUND")
 endif()
 
+# ============================================================================
+# Serialization formats for the state/config modules (optional)
+#
+# TOML is the default format for persisted state, so toml++ is the preferred
+# dependency. Both are OPTIONAL: without them the state/config modules still
+# work in JSON and INI (INI is parsed natively), and a script that asks for a
+# format that is not compiled in gets an explicit error naming the format -
+# never a silent fallback to a different file format.
+# ============================================================================
+find_path(TOMLPLUSPLUS_INCLUDE_DIR NAMES toml++/toml.hpp)
+if(TOMLPLUSPLUS_INCLUDE_DIR)
+    set(HAVEL_WITH_TOML ON)
+    message(STATUS "toml++:          ✓ FOUND (${TOMLPLUSPLUS_INCLUDE_DIR})")
+else()
+    set(HAVEL_WITH_TOML OFF)
+    message(STATUS "toml++:          ✗ NOT FOUND (TOML states will error)")
+endif()
+
+find_package(yaml-cpp QUIET)
+if(yaml-cpp_FOUND)
+    set(HAVEL_WITH_YAML ON)
+    message(STATUS "yaml-cpp:        ✓ FOUND")
+else()
+    set(HAVEL_WITH_YAML OFF)
+    message(STATUS "yaml-cpp:        ✗ NOT FOUND (YAML states will error)")
+endif()
+
+# The state/format modules are compiled both into the core library and into
+# their .so plugin (ENABLE_MODULE_PLUGINS), so the format macros and toml++'s
+# include dir are global: a plugin that lacks HAVEL_WITH_TOML would offer only
+# JSON/INI while the core offers all four, and a script could not tell which
+# binary it ran in.
+if(HAVEL_WITH_TOML)
+    add_compile_definitions(HAVEL_WITH_TOML)
+    include_directories(SYSTEM ${TOMLPLUSPLUS_INCLUDE_DIR})
+endif()
+if(HAVEL_WITH_YAML)
+    add_compile_definitions(HAVEL_WITH_YAML)
+endif()
+
 # ==============================================================================
 # UI BACKEND LIBRARIES (DYNAMIC - Qt linked to main for core, extensions for additional UI)
 # ==============================================================================
@@ -1374,6 +1425,8 @@ elseif(UI_BACKEND STREQUAL "AUTO")
     set(UI_BACKEND "GTK")
   elseif(IMGUI_BACKEND_AVAILABLE)
     set(UI_BACKEND "IMGUI")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(UI_BACKEND "NATIVE")
   else()
     set(UI_BACKEND "HEADLESS")
     set(ENABLE_QT OFF)
@@ -1418,6 +1471,7 @@ endif()
 list(APPEND COMMON_LIBS
     OpenGL::GL
     ${WAYLAND_LIBRARIES}
+    ${FREETYPE_LIBRARIES}
     ${DBUS_LIBRARIES}
     ${ALSA_LIBRARIES}
     Threads::Threads
@@ -1459,6 +1513,13 @@ endif()
 
 # Append backend libs to common libs
 list(APPEND COMMON_LIBS ${BACKEND_LIBS})
+
+# Serialization formats for the state/config modules (optional).
+# toml++ is header-only (TOML_HEADER_ONLY is not needed for the v3 API),
+# yaml-cpp needs linking.
+if(HAVEL_WITH_YAML)
+    list(APPEND COMMON_LIBS yaml-cpp)
+endif()
 
 # Qt-free view of COMMON_LIBS. The executable, havel_core's link interface and
 # the language archives (havel_runtime, havel_compiler, havel_lang_core) must
@@ -1526,6 +1587,7 @@ install(TARGETS gamma_ramp
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT Runtime
 )
 
 # OCR extension (Tesseract-based)
@@ -1819,6 +1881,48 @@ target_compile_options(havel_ui_shim PRIVATE ${HAVEL_NO_LTO_FLAG})
 target_link_options(havel_ui_shim PRIVATE ${HAVEL_NO_LTO_FLAG} ${HAVEL_ALLOW_UNRESOLVED})
 
 # ==============================================================================
+# PLUGIN INSTALL RULES
+# ==============================================================================
+# Toolkits, the UI shim and extensions are opened with dlopen(), not linked
+# into havel, so they need explicit install rules. Before this block only
+# module plugins and havel_ffi_types were installed: an installed binary
+# could not find its toolkit/shim/extensions and silently degraded to a
+# non-functional UI. Paths match the runtime search in src/dl/Loader.c
+# (HAVEL_TOOLKIT_DIR / HAVEL_EXTENSION_DIR defaults) and modules/ui/_backend.hv
+# (exe-relative and install fallbacks).
+foreach(_havel_plugin_target
+    havel_toolkit_qt havel_toolkit_gtk havel_toolkit_imgui)
+  if(TARGET ${_havel_plugin_target})
+    install(TARGETS ${_havel_plugin_target}
+      LIBRARY DESTINATION lib/havel/toolkits
+      COMPONENT Runtime)
+    # <prefix>/lib/havel/toolkits/<name>.so -> <prefix>/lib
+    set_target_properties(${_havel_plugin_target} PROPERTIES
+      INSTALL_RPATH "$ORIGIN/../..")
+  endif()
+endforeach()
+
+if(TARGET havel_ui_shim)
+  install(TARGETS havel_ui_shim
+    LIBRARY DESTINATION lib/havel/shims
+    COMPONENT Runtime)
+  set_target_properties(havel_ui_shim PROPERTIES
+    INSTALL_RPATH "$ORIGIN/../..")
+endif()
+
+foreach(_havel_extension_target
+    image_extension ocr_extension gtk_extension imgui_extension)
+  if(TARGET ${_havel_extension_target})
+    install(TARGETS ${_havel_extension_target}
+      LIBRARY DESTINATION lib/havel/extensions
+      COMPONENT Runtime)
+    # <prefix>/lib/havel/extensions/<name>.so -> <prefix>/lib
+    set_target_properties(${_havel_extension_target} PROPERTIES
+      INSTALL_RPATH "$ORIGIN/../..")
+  endif()
+endforeach()
+
+# ==============================================================================
 # MAIN EXECUTABLE
 # ==============================================================================
 add_library(havel_core STATIC ${CORE_SOURCES})
@@ -1935,6 +2039,7 @@ target_include_directories(havel_core
         ${CMAKE_SOURCE_DIR}/src/include
     PRIVATE
         ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${FREETYPE_INCLUDE_DIRS}
 )
 if(ENABLE_HAVEL_LANG AND TARGET gen_module_globals)
   add_dependencies(havel_core gen_module_globals)
@@ -1942,7 +2047,7 @@ endif()
 if(ENABLE_HAVEL_LANG AND TARGET gen_host_function_names)
   add_dependencies(havel_core gen_host_function_names)
 endif()
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
   add_library(havel_gui STATIC ${GUI_SOURCES})
 endif()
 
@@ -1951,7 +2056,7 @@ set(_LIBS havel_core)
 if(NOT ENABLE_MODULE_PLUGINS)
 list(APPEND _LIBS havel_modules)
 endif()
-if(ENABLE_QT_UI_BACKEND)
+if(ENABLE_QT_UI_BACKEND AND QT_BACKEND_AVAILABLE)
 list(APPEND _LIBS havel_gui)
 endif()
 foreach(lib ${_LIBS})
@@ -3081,6 +3186,12 @@ function(add_havel_module_plugin MODULE_NAME MODULE_SOURCE)
     LIBRARY DESTINATION lib/havel/modules
     COMPONENT Runtime
   )
+  # <prefix>/lib/havel/modules/<name>.so links libhavel_ffi_types.so, which
+  # lives in <prefix>/lib. Without this INSTALL_RPATH the plugin has no
+  # RUNPATH of its own and dlopen() fails with "Failed to load native
+  # extension: havel_mod_ffi.so" from any installed prefix.
+  set_target_properties(${MODULE_TARGET} PROPERTIES
+    INSTALL_RPATH "$ORIGIN/../..")
 endfunction()
 
 # -- stdlib module plugins -------------------------------------------------
@@ -3089,7 +3200,6 @@ add_havel_module_plugin(array        ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/A
 add_havel_module_plugin(bit          ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BitModule.cpp)
 add_havel_module_plugin(browser      ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BrowserModule.cpp)
 # add_havel_module_plugin(bytecodebuilder ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/BytecodeBuilderModule.cpp)
-add_havel_module_plugin(fmt          ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FormatModule.cpp)
 add_havel_module_plugin(fs           ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/FsModule.cpp)
 add_havel_module_plugin(http ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/HttpModule.cpp)
 # The http plugin is the only compilation unit that calls curl. The main
@@ -3281,7 +3391,16 @@ add_havel_module_plugin(system_monitor  ${CMAKE_SOURCE_DIR}/src/modules/system_m
 # plugin builds everywhere; its Qt slice compiles only when the Qt
 # backend exists. Same gate as the main targets use.
 add_havel_module_plugin(ui           ${CMAKE_SOURCE_DIR}/src/modules/ui/UIModule.cpp
-  EXTRA_DEFS $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:HAVE_QT_EXTENSION>)
+  EXTRA_DEFS $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:HAVE_QT_EXTENSION>
+              $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:QT_NO_KEYWORDS>)
+# host/ui/NativeBackend.hpp declares emit()/signals-free members as ordinary
+# identifiers and includes x11.h, whose `Bool` macro collides with Qt's
+# QJsonValue::Bool enum. Qt_NO_KEYWORDS keeps X11's Bool visible here.
+# havel_gui (src/extensions/gui/*, incl. AltTab.hpp `public slots:`) is a
+# separate target and keeps Qt keywords enabled, so it is untouched.
+target_compile_definitions(havel_core PRIVATE
+  $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:QT_NO_KEYWORDS>
+)
 add_havel_module_plugin(wayland ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/WaylandModule.cpp)
 target_include_directories(havel_mod_wayland PRIVATE
     ${CMAKE_BINARY_DIR}/generated/wayland
@@ -3300,6 +3419,7 @@ if(ENABLE_QT AND QT_BACKEND_AVAILABLE AND ENABLE_QT_UI_BACKEND)
   add_havel_module_plugin(file_automator_gui ${CMAKE_SOURCE_DIR}/src/modules/file_automator_gui/FileAutomatorGuiModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   add_havel_module_plugin(system_monitor_gui ${CMAKE_SOURCE_DIR}/src/modules/system_monitor_gui/SystemMonitorGuiModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   target_sources(havel_mod_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/host/ui/GuiThreadManager.cpp)
+  target_link_libraries(havel_mod_ui PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
   add_havel_module_plugin(clipboardmgr ${CMAKE_SOURCE_DIR}/src/modules/clipboardmgr/ClipboardMgrModule.cpp EXTRA_DEFS HAVE_QT_EXTENSION)
   get_target_property(_qt_core_inc Qt6::Core INTERFACE_INCLUDE_DIRECTORIES)
   get_target_property(_qt_gui_inc Qt6::Gui INTERFACE_INCLUDE_DIRECTORIES)
@@ -3671,6 +3791,33 @@ if(ENABLE_TESTS AND GTest_FOUND)
         ${HAVEL_LINK_GROUP_END}
     )
     add_test(NAME io_key_parse_test COMMAND io_key_parse_test)
+
+    # evdev SYN_DROPPED resync - the hotkeys-stop-being-detected-under-
+    # load fix. The kernel drops a window of events when the per-device
+    # evdev buffer overflows (starved reader under high load) and marks
+    # it with EV_SYN/SYN_DROPPED; without a resync, tracked key state
+    # diverges from kernel truth and modifier-dependent hotkeys stop
+    # matching. Headless-safe: uses a private uinput keyboard, no X
+    # server, no real /dev/input grab.
+    add_executable(evdev_syndropped_resync_test
+        tests/evdev_syndropped_resync_ut.cpp
+    )
+    target_include_directories(evdev_syndropped_resync_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(evdev_syndropped_resync_test PRIVATE cxx_std_23)
+    target_link_libraries(evdev_syndropped_resync_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME evdev_syndropped_resync_test COMMAND evdev_syndropped_resync_test)
 
     # havel::ModifierMasks and IO::ParseModifiersAndFlags - ONE modifier bit
     # layout for every backend.
@@ -4144,6 +4291,32 @@ if(ENABLE_TESTS AND GTest_FOUND)
         ${HAVEL_LINK_GROUP_END}
     )
     add_test(NAME ui_backend_shutdown_test COMMAND ui_backend_shutdown_test)
+
+    # Direct Xlib UI backend. The fixture starts a private Xvfb so window
+    # creation, drawing, and injected widget events never touch the user's
+    # display or require Qt/GTK/ImGui.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_HEADLESS)
+        add_executable(native_backend_test
+            tests/native_backend_ut.cpp
+        )
+        target_compile_features(native_backend_test PRIVATE cxx_std_23)
+        target_include_directories(native_backend_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/src/havel-lang
+            ${CMAKE_SOURCE_DIR}/src/include
+            ${CMAKE_SOURCE_DIR}/include
+            ${X11_INCLUDE_DIR}
+        )
+        target_link_libraries(native_backend_test PRIVATE
+            GTest::gtest GTest::gtest_main
+            ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+            ${HAVEL_LINK_GROUP_BEGIN}
+            ${COMMON_LIBS}
+            $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+            ${HAVEL_LINK_GROUP_END}
+        )
+        add_test(NAME native_backend_test COMMAND native_backend_test)
+    endif()
 endif()
 
 # ==============================================================================

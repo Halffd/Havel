@@ -90,6 +90,12 @@ namespace havel::init {
 // Global flag to enable/disable bytecode VM
 static constexpr bool USE_BYTECODE_VM = true;
 
+// Reconcile one boolean debug flag across its three sources (CLI flag,
+// environment variable, havel.cfg) and record the winner in the config, so a
+// subsystem reading the runtime global and one reading the config agree.
+// Defined below, near parseArgs where the environment is read.
+void syncDebugFlag(const std::string &cfgKey, const char *envKey, bool fromCli);
+
 // Read a script file and strip the shebang line if present
 static std::string readScriptFile(const std::string &path) {
   std::ifstream file(path);
@@ -2027,6 +2033,23 @@ int HavelLauncher::run(int argc, char *argv[]) {
     Configs::Get().Set("Compiler.JITTargetOS", cfg.targetOS);
 #endif
 
+    // Mirror the debug flags into the config store.
+    //
+    // Three sources can set a debug flag - the environment (HAVEL_DEBUG_IO), a
+    // CLI flag (--debug-io), and havel.cfg (Debug.DebugIo). They were kept in
+    // sync only by hand, and each subsystem read a different one: EventListener
+    // checked the runtime global, IO.cpp checked the config, so a flag set one
+    // way lit some code paths and not others.
+    //
+    // Precedence, highest first: CLI flag, then environment, then havel.cfg.
+    // The winning value is written back into Configs, so the config is the
+    // single source of truth for the run and every reader agrees. A flag that
+    // no source requested keeps its havel.cfg value untouched: "not on the
+    // command line" must not mean "forced off".
+    syncDebugFlag("Debug.DebugIo", "HAVEL_DEBUG_IO", cfg.debugIo);
+    syncDebugFlag("Debug.DebugHotkeys", "HAVEL_DEBUG_HOTKEYS", cfg.debugHotkeys);
+    syncDebugFlag("Debug.DebugVarChanged", "HAVEL_DEBUG_VAR_CHANGED", cfg.debugVarChanged);
+
     if (cfg.buildOnly)
       return runBuild(cfg);
 
@@ -2079,6 +2102,40 @@ std::unique_ptr<RunStrategy> HavelLauncher::createStrategy(const havel::init::La
   }
 }
 
+// Truthiness for an environment variable that acts as a boolean flag.
+//
+// Absence and "0" both mean off, and so do the obvious negative spellings.
+// Everything else means on, so HAVEL_DEBUG_IO=1, =true, =yes and a bare
+// HAVEL_DEBUG_IO= (empty) all enable - an empty value is a script doing
+// `HAVEL_DEBUG_IO= havel ...` to turn it on, not a request to turn it off.
+// Callers pass the raw getenv() result, so nullptr (unset) is off.
+static bool envFlagEnabled(const char *value) {
+  if (!value || value[0] == '\0') return true;
+  std::string v(value);
+  for (auto &c : v)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return v != "0" && v != "false" && v != "no" && v != "off";
+}
+
+// Reconcile one boolean debug flag across its three sources.
+//
+// CLI wins, then the environment, then havel.cfg. The resolved value is written
+// back into the config so every later reader sees the same answer - some
+// subsystems read the Debug.* key, others read a runtime global, and the two
+// must not disagree. When no source requested the flag, the config keeps
+// whatever havel.cfg said.
+void syncDebugFlag(const std::string &cfgKey, const char *envKey, bool fromCli) {
+  bool enabled;
+  if (fromCli) {
+    enabled = true;
+  } else if (const char *env = std::getenv(envKey)) {
+    enabled = envFlagEnabled(env);
+  } else {
+    return; // leave the havel.cfg value alone
+  }
+  Configs::Get().Set(cfgKey, enabled ? "true" : "false");
+}
+
 LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
   LaunchConfig cfg;
   if (argc > 0)
@@ -2124,6 +2181,37 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
     Logger::getInstance().setOriginFilter(origin);
   }
 
+  // Debug flags from the environment. These are the env-side mirrors of the
+  // --debug-* flags: the env sets the default for a run, the flag still wins
+  // for that run, and both stay visible in the config (see applyEnvOverrides),
+  // so a value written into havel.cfg is not silently skipped. Values are
+  // "0"/"false"/"no"/"off" (any case) to disable; anything else enables, so an
+  // unset var and HAVEL_DEBUG_IO=0 both mean off.
+  if (const char *env = std::getenv("HAVEL_DEBUG_IO")) {
+    if (envFlagEnabled(env))
+      debugging::debug_io = true;
+  }
+
+  // havel.cfg is the third source for the runtime globals: a Debug.DebugIo set
+  // in the file must reach the same flag the --debug-io branch reaches, because
+  // the readers (BrowserModule, Havel.cpp) check the global and never look at
+  // the config.
+  if (Configs::Get().Get<bool>("Debug.DebugIo", false))
+    debugging::debug_io = true;
+
+  // Same three-source rule for the var-changed trace: --debug-var-changed needs
+  // no env read here (its CLI branch already sets the global), but the config
+  // value must reach the global too, and the env variable must reach the config
+  // so syncDebugFlag can write the resolved value back.
+  if (std::getenv("HAVEL_DEBUG_VAR_CHANGED") &&
+      envFlagEnabled(std::getenv("HAVEL_DEBUG_VAR_CHANGED"))) {
+    debugging::debug_var_changed = true;
+    Logger::getInstance().setLogLevel(Logger::LOG_DEBUG);
+  } else if (Configs::Get().Get<bool>("Debug.DebugVarChanged", false)) {
+    debugging::debug_var_changed = true;
+    Logger::getInstance().setLogLevel(Logger::LOG_DEBUG);
+  }
+
   bool repl = false;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -2165,6 +2253,9 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
       // or the flag prints nothing visible.
       debugging::debug_var_changed = true;
       Logger::getInstance().setLogLevel(Logger::LOG_DEBUG);
+      // Recorded on cfg so run()'s syncDebugFlag writes the resolved value into
+      // the config, where the other readers look for it.
+      cfg.debugVarChanged = true;
     } else if (arg == "--debug-events" || arg == "-dev") {
       // Input-path debugging: event pump + grab lifecycle (EventListener)
       // and evdev adapter reads. debug() output is level-gated, so raise
@@ -2364,15 +2455,15 @@ LaunchConfig HavelLauncher::parseArgs(int argc, char *argv[]) {
     } else if (arg == "--ui") {
       if (i + 1 < argc) {
         std::string uiName = argv[++i];
-        if (uiName == "qt" || uiName == "gtk" || uiName == "imgui" || uiName == "auto") {
+        if (uiName == "qt" || uiName == "gtk" || uiName == "imgui" || uiName == "native" || uiName == "auto") {
           // Applies lazily at first backend creation; an unavailable
           // backend falls back to auto detection inside UIManager.
           host::UIManager::instance().setPreferredBackend(uiName);
         } else {
-          warning("--ui expects qt, gtk, imgui or auto; ignoring '{}'", uiName);
+          warning("--ui expects qt, gtk, imgui, native or auto; ignoring '{}'", uiName);
         }
       } else {
-        warning("--ui requires an argument (qt, gtk, imgui, auto)");
+        warning("--ui requires an argument (qt, gtk, imgui, native, auto)");
       }
     } else if (arg == "--convert" && i + 1 < argc) {
       cfg.mode = LaunchConfig::Mode::CLI;
@@ -2634,7 +2725,7 @@ Options:
    -dhk, --debug-hotkeys Enable hotkey debugging
    -dvc, --debug-var-changed Enable conditional-hotkey re-eval + focus-poll debugging
    -dev, --debug-events  Enable input event + grab debugging (event listener, evdev)
-   --ui BACKEND        Force UI backend for UI sessions (qt, gtk, imgui, auto)
+   --ui BACKEND        Force UI backend for UI sessions (qt, gtk, imgui, native, auto)
   --error             Stop on first error/warning
   -c, --code CODE     Run inline code (multi-statement; -E/--eval are aliases)
   -E, --eval CODE     Run inline Havel code

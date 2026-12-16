@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <unistd.h>
 #include <cstring>
+#include <vector>
+#include <utility>
 
 namespace havel {
 

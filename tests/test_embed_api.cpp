@@ -4,6 +4,7 @@
 #include "havel-lang/compiler/vm/VM.hpp"
 #include "havel-lang/compiler/runtime/RuntimeSupport.hpp"
 #include "havel-lang/capi/havel.h"
+#include "havel-lang/capi/havel_cpp.hpp"
 #include "havel-lang/lexer/Lexer.hpp"
 #include <cassert>
 #include <cmath>
@@ -782,6 +783,29 @@ static void test_capi_globals_and_pcall() {
     PASS();
 }
 
+static void test_capi_vm_global_is_authoritative() {
+    TEST("capi: getglobal observes direct VM global updates");
+    HavelState* H = havel_newstate();
+    if (!H) { FAIL("havel_newstate returned null"); return; }
+    havel_pushinteger(H, 1);
+    havel_setglobal(H, "scheduler_value");
+    auto* vm = havel_cpp_vm(H);
+    if (!vm) {
+        havel_close(H);
+        FAIL("C++ VM bridge returned null");
+        return;
+    }
+    vm->setGlobal("scheduler_value", havel::core::Value::makeInt(2));
+    havel_getglobal(H, "scheduler_value");
+    int64_t value = havel_tointeger(H, -1);
+    havel_close(H);
+    if (value != 2) {
+        FAIL("C API returned a stale sidecar value instead of the VM value");
+        return;
+    }
+    PASS();
+}
+
 static void test_capi_string_conversion_lifetime() {
     TEST("capi: string conversions preserve earlier argument pointers");
     HavelState* H = havel_newstate();
@@ -865,6 +889,7 @@ int main() {
     test_capi_lifecycle_and_loadstring();
     test_capi_stack_and_types();
     test_capi_globals_and_pcall();
+    test_capi_vm_global_is_authoritative();
     test_capi_string_conversion_lifetime();
     test_capi_cfunction_call();
 

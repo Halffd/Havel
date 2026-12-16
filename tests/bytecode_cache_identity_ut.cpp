@@ -261,3 +261,67 @@ TEST(ModuleLoaderFileHashMemo, CorruptFileIsNotHashedRepeatedly) {
   EXPECT_EQ(havel::ModuleLoader::sha256FileHashCount(file.string()), 1U)
       << "a corrupt but unchanged file must not be hashed again";
 }
+
+// The resolver memoizes a bare module name against the search paths. A
+// module that does not resolve must not rescan the search paths on every
+// lookup, and one that does must resolve exactly once per (script dir,
+// module name) pair. The empty string is a legitimate memoized value.
+TEST(ModuleLoaderResolutionMemo, UnresolvedModuleIsScannedOnce) {
+  ScratchDir scratch;
+  havel::ModuleLoader loader;
+  const std::string scriptDir = scratch.path().string();
+
+  const std::string name = "no_such_module_anywhere";
+  ASSERT_TRUE(loader.computeCanonicalPathNoCache(name, scriptDir).empty());
+  EXPECT_EQ(loader.resolutionCount(name, scriptDir), 1U);
+
+  EXPECT_TRUE(loader.computeCanonicalPathNoCache(name, scriptDir).empty());
+  EXPECT_TRUE(loader.computeCanonicalPathNoCache(name, scriptDir).empty());
+  EXPECT_EQ(loader.resolutionCount(name, scriptDir), 1U)
+      << "an unresolved module must not rescan the search paths";
+}
+
+// A module that resolves must not be re-resolved, and a NEW search path
+// must invalidate the memo: the same name can then resolve elsewhere.
+TEST(ModuleLoaderResolutionMemo, NewSearchPathInvalidatesTheMemo) {
+  // A name that cannot exist in the stdlib, the bundled modules or the
+  // user's bytecode cache, so the ONLY way it resolves is the search
+  // path this test adds. A native plugin (.so) is used because it is
+  // reached late in the search order, after any bundled or cache hit.
+  ScratchDir scratch;
+  const std::string name = "zz_memo_probe_only_9f3a";
+  const fs::path soPath = scratch.path() / ("libhavel_" + name + ".so");
+  WriteFile(soPath, "not a real shared object\n");
+
+  havel::ModuleLoader loader;
+  const std::string scriptDir = "";
+
+  // Before the search path exists the module does not resolve, and the
+  // resolution is performed once (count == 1 after the first lookup).
+  EXPECT_TRUE(loader.computeCanonicalPathNoCache(name, scriptDir).empty());
+  EXPECT_EQ(loader.resolutionCount(name, scriptDir), 1U);
+
+  // A repeated lookup is served from the memo: no second filesystem
+  // resolution for an unchanged search-path set.
+  EXPECT_TRUE(loader.computeCanonicalPathNoCache(name, scriptDir).empty());
+  EXPECT_EQ(loader.resolutionCount(name, scriptDir), 1U)
+      << "an unresolved module must not rescan the search paths";
+
+  loader.addSearchPath(scratch.path().string());
+
+  // The memo was dropped, so the first lookup after the change resolves
+  // again - and now finds the plugin (count == 1 again, not 2).
+  const std::string afterInvalidation =
+      loader.computeCanonicalPathNoCache(name, scriptDir);
+  ASSERT_FALSE(afterInvalidation.empty())
+      << "the new search path must be visible after invalidation";
+  EXPECT_EQ(afterInvalidation, fs::canonical(soPath).string());
+  EXPECT_EQ(loader.resolutionCount(name, scriptDir), 1U)
+      << "the memo was cleared, so this is the first resolution again";
+
+  // And the memo now serves repeats of that resolution.
+  EXPECT_EQ(loader.computeCanonicalPathNoCache(name, scriptDir),
+            afterInvalidation);
+  EXPECT_EQ(loader.resolutionCount(name, scriptDir), 1U)
+      << "after that one resolution the memo serves the next lookup";
+}

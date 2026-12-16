@@ -19,7 +19,11 @@
 
 #include "host/audio/AudioService.hpp"
 #include "core/automation/PixelAutomation.hpp"
+#include "havel-lang/tools/ShellTranslate.hpp"
 #include "host/automation/IPixelAutomation.hpp"
+
+#include <string>
+#include <unordered_set>
 
 namespace havel::plugin_anchors {
 
@@ -38,6 +42,17 @@ namespace havel::plugin_anchors {
     &Color::fromHex,
 };
 
+// ShellTranslate.cpp.o: the shell module plugin resolves the REPL shell
+// translators from the host binary. Parser.cpp references translateShellBlock,
+// but nothing in the executable references translateShellLine, so without this
+// anchor the Nix (LTO) build produced a local symbol and every
+// havel_mod_shell.so dlopen failed with "undefined symbol:
+// havel::repl::translateShellLine(...)". Reproduced with
+// scripts/ci/plugin-symbol-audit.sh against the store package.
+[[gnu::used]] havel::repl::ShellTranslation (*const kShellTranslateAnchors[])(
+    const std::string &, const std::unordered_set<std::string> *, havel::repl::TranslateMode) = {
+    &havel::repl::translateShellLine,
+    &havel::repl::translateShellBlock,
 // IPixelAutomation.cpp.o: PixelModule's host-facing wrapper is a distinct
 // type from the core havel::Color anchored above.
 [[gnu::used]] host::Color (*const kHostColorAnchors[])(const std::string &) = {

@@ -1,0 +1,123 @@
+// Tests the state module: named stores, dotted (nested) keys, defaults,
+// typed reads, merge, remove, keys, flush, path, and exists.
+//
+// what: state.use(name) returns a handle bound to a NAMED store; dotted keys
+//   address nested JSON objects; state.load(key, default) returns the default
+//   rather than null; state.merge merges objects without clobbering siblings;
+//   state.remove returns whether the key existed; state.path resolves the
+//   XDG state file; state.exists answers for a store that was never loaded.
+// why: the state module was a single flat ~/.config/havel/state.json with one
+//   shared namespace, so a script, a UI app, and the WM config overwrote each
+//   other's keys, and a nested object had to be read and rewritten whole.
+// expected: every assertion passes, nothing printed on success.
+// Side-effect free: builds its own fixture under a per-test state root and
+//   never touches the user's ~/.local/state/havel or ~/.config/havel.
+
+FIXTURE_DIR = "${sys.tmpdir()}/havel_state_${sys.pid()}"
+
+// Point the module at a scratch root. state.use() resolves a bare name to
+// $HAVEL_STATE_PATH/<name>.json, so a directory env var isolates every file.
+shell.env("HAVEL_STATE_PATH", FIXTURE_DIR)
+
+app = state.use("app")
+
+// Basic round-trip on a named store.
+app.save("window.width", 1280)
+app.save("window.height", 720)
+assert(app.load("window.width") == 1280, "width round-trip: ${app.load('window.width')}")
+
+// Dotted keys address nested objects: reading one leaf does not drag the
+// whole tree back through the script.
+assert(app.load("window.height") == 720, "nested leaf height")
+win = app.load("window")
+assert(win.width == 1280 && win.height == 720, "nested object: ${win}")
+
+// A missing key returns the supplied default, not null.
+assert(app.load("window.depth", 16) == 16, "default on missing nested key")
+assert(app.load("missing.key", "fallback") == "fallback", "default on missing top key")
+assert(app.load("missing") == null, "no default means null")
+
+// has() is true for every segment of a nested key.
+assert(app.has("window.width"), "has nested leaf")
+assert(app.has("window"), "has intermediate object")
+assert(!app.has("window.nope"), "has false for absent nested leaf")
+assert(!app.has("nope"), "has false for absent top-level key")
+
+// Types survive the round-trip: ints stay ints, floats stay floats, bools
+// stay bools, strings stay strings, null stays null.
+app.save("types.int", 7)
+app.save("types.float", 3.5)
+app.save("types.bool", true)
+app.save("types.string", "text")
+app.save("types.null", null)
+assert(app.load("types.int") == 7, "int type preserved")
+assert(app.load("types.float") == 3.5, "float type preserved")
+assert(app.load("types.bool") == true, "bool type preserved")
+assert(app.load("types.string") == "text", "string type preserved")
+assert(app.load("types.null") == null, "null type preserved")
+
+// Arrays and objects nest recursively.
+app.save("layout.panels", ["left", "right"])
+app.save("layout.active", {"left": true, "right": false})
+assert(app.load("layout.panels").len == 2, "array preserved")
+assert(app.load("layout.panels")[0] == "left", "array order preserved")
+assert(app.load("layout.active").left == true, "nested object field preserved")
+
+// merge() sets without clobbering sibling values.
+app.save("theme", {"bg": "black"})
+app.merge("theme", {"fg": "white"})
+theme = app.load("theme")
+assert(theme.bg == "black" && theme.fg == "white", "merge kept both keys: ${theme}")
+
+// remove() reports whether the key existed, and only removes the leaf.
+assert(app.remove("window.height"), "remove returns true for existing key")
+assert(!app.remove("window.height"), "remove returns false for absent key")
+assert(app.load("window.width") == 1280, "sibling survives remove")
+assert(!app.has("window.height"), "removed leaf is gone")
+assert(app.has("window"), "parent object survives leaf removal")
+
+// keys() lists the store's top-level keys only.
+app.save("separate", 1)
+keys = app.keys()
+assert(keys.has("window") && keys.has("types") && keys.has("layout") && keys.has("separate"),
+       "keys(): ${keys}")
+
+// flush() persists every cached store without changing anything.
+state.flush()
+
+// The file on disk is the same document the store caches, in TOML: nested
+// keys land in a [window] table, not as flat dotted names.
+written = fs.read("${FIXTURE_DIR}/app.toml")
+assert(written.includes("1280"), "written file carries the value: ${written}")
+assert(written.includes("[window]") && written.includes("width = 1280"),
+       "written file is nested TOML, not flat keys: ${written}")
+
+// path() resolves a bare store name to its XDG state file; a name with a
+// separator is already a path and is used verbatim.
+assert(state.path("app") == "${FIXTURE_DIR}/app.toml", "path resolves store name: ${state.path('app')}")
+assert(state.path("${FIXTURE_DIR}/explicit.json") == "${FIXTURE_DIR}/explicit.json",
+       "explicit path passthrough: ${state.path('${FIXTURE_DIR}/explicit.json')}")
+
+// exists() answers without loading: a store never touched is absent from disk
+// until something writes it.
+assert(state.exists("app"), "exists true for written store")
+assert(!state.exists("never_touched"), "exists false for untouched store")
+assert(!state.exists(), "exists false for default store in clean fixture")
+
+// clear() empties the whole store and persists the empty document.
+app.clear()
+assert(app.keys().len == 0, "clear() empties the store")
+cleared = fs.read("${FIXTURE_DIR}/app.toml")
+assert(cleared.len == 0, "clear() wrote an empty document: '${cleared}'")
+
+// Two stores are independent documents.
+wm = state.use("wm")
+wm.save("tiling.gap", 8)
+app2 = state.use("app")
+assert(!app2.has("tiling"), "stores do not share keys")
+assert(wm.load("tiling.gap") == 8, "second store round-trip")
+
+// Clean up the fixture. Real filesystem writes are contained to this tree,
+// which is unique per test run.
+fs.remove_all(FIXTURE_DIR)
+print("state_persistence passed")

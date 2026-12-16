@@ -214,8 +214,28 @@ public:
     virtual void SetMouseMovementCallback(MouseMovementCallback cb) { (void)cb; }
     virtual void SetInputNotificationCallback(std::function<void()> cb) { (void)cb; }
 
+    // Tracked-key-state test seam: seeds what the adapter believes a
+    // key's state is (belief can otherwise only move through real
+    // events). Needed to stage a "stale held" key for the SYN_DROPPED
+    // resync test.
+    virtual void SetKeyStateForTest(uint32_t code, bool down) { (void)code; (void)down; }
+
     virtual void SetInputEventCallback(std::function<void(const InputEvent &)> cb) { (void)cb; }
     virtual void SetInputBlockCallback(std::function<bool(const InputEvent &)> cb) { (void)cb; }
+
+    // SYN_DROPPED resync (evdev only; no-op elsewhere): reconcile tracked
+    // key/modifier state with kernel truth (EVIOCGKEY) after a lost event
+    // window. Used by the EV_SYN/SYN_DROPPED handler and by
+    // evdev_syndropped_resync_test.
+    virtual void ResyncDeviceStateForTest(const std::string &path) { (void)path; }
+
+    // Injected-kernel-truth seam (device-free): `kernelTruth` supplies
+    // what EVIOCGKEY would have said. No-op for non-evdev backends.
+    virtual void ResyncDeviceStateForTest(const std::string &path,
+                                         bool (*kernelTruth)(uint32_t, void *),
+                                         void *opaque) {
+        (void)path; (void)kernelTruth; (void)opaque;
+    }
 
     // Combo hotkey time window
     virtual void SetComboTimeWindow(int ms) { (void)ms; }

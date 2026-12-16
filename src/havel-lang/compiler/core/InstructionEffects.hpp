@@ -129,6 +129,13 @@ inline InstructionEffect instruction_effect(OpCode op) {
     case OpCode::DIV_INT:
     case OpCode::MOD_INT:
       return {Effects::MayThrow, 2, 1};  // division by zero traps
+    case OpCode::ADD_NUM:
+    case OpCode::SUB_NUM:
+    case OpCode::MUL_NUM:
+      // Fast float path: no checks, IEEE semantics.
+      return {Effects::MayThrow, 2, 1};
+    case OpCode::DIV_NUM:
+      return {Effects::MayThrow, 2, 1};  // division by zero traps
     case OpCode::NEGATE:  // throws on non-numeric
       return {Effects::MayThrow, 1, 1};
     case OpCode::INCLOCAL:

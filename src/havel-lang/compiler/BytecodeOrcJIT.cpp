@@ -236,6 +236,10 @@ bool BytecodeOrcJIT::hasUnsupportedOpcodes(const BytecodeFunction &func) {
     case OpCode::MUL_INT:
     case OpCode::DIV_INT:
     case OpCode::MOD_INT:
+    case OpCode::ADD_NUM:
+    case OpCode::SUB_NUM:
+    case OpCode::MUL_NUM:
+    case OpCode::DIV_NUM:
     case OpCode::ADD_ASSIGN:
     case OpCode::SUB_ASSIGN:
     case OpCode::MUL_ASSIGN:

@@ -826,12 +826,21 @@ private:
         case OpCode::SUB_INT:
         case OpCode::MUL_INT:
         case OpCode::DIV_INT:
-        case OpCode::MOD_INT: {
-          // Numeric op: INT op INT yields INT; anything else is unknown.
+        case OpCode::MOD_INT:
+        case OpCode::ADD_NUM:
+        case OpCode::SUB_NUM:
+        case OpCode::MUL_NUM:
+        case OpCode::DIV_NUM: {
+          // Numeric op: INT op INT yields INT; NUMBER op NUMBER yields
+          // NUMBER; anything else is unknown. The NUMBER case lets the
+          // float fast path be lowered with the same proof discipline as
+          // the integer one.
           TypeMask r = pop();
           TypeMask l = pop();
           if (l == TYPE_HINT_INT && r == TYPE_HINT_INT) {
             push(TYPE_HINT_INT);
+          } else if (l == TYPE_HINT_NUMBER && r == TYPE_HINT_NUMBER) {
+            push(TYPE_HINT_NUMBER);
           } else {
             push(ALL_TYPES);
           }
@@ -839,7 +848,9 @@ private:
         }
         case OpCode::NEGATE: {
           TypeMask t = pop();
-          push(t == TYPE_HINT_INT ? TYPE_HINT_INT : ALL_TYPES);
+          push(t == TYPE_HINT_INT ? TYPE_HINT_INT
+               : t == TYPE_HINT_NUMBER ? TYPE_HINT_NUMBER
+               : ALL_TYPES);
           break;
         }
         case OpCode::CALL:

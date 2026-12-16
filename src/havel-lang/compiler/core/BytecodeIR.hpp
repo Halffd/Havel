@@ -169,6 +169,12 @@ enum class OpCode : uint8_t {
   DIV_INT,
   MOD_INT,
 
+  // Fast floating-point arithmetic (unboxed f64 payload)
+  ADD_NUM,
+  SUB_NUM,
+  MUL_NUM,
+  DIV_NUM,
+
   // Set operations
   SET_SET, // Set[key] = value (stack: value, key, set)
   SET_DEL, // Set.del(key) or del set[key] (stack: key, set)

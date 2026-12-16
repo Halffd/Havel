@@ -1496,6 +1496,7 @@ PassResult FastIntegerLoweringPass::run(std::vector<BasicBlock>& blocks,
 
   using TypeMask = TypePropagationAnalysis::TypeMask;
   const TypeMask INT = TYPE_HINT_INT;
+  const TypeMask NUMBER = TYPE_HINT_NUMBER;
   const TypeMask UNKNOWN = TypePropagationAnalysis::ALL_TYPES;
 
   for (auto& block : blocks) {
@@ -1582,6 +1583,26 @@ PassResult FastIntegerLoweringPass::run(std::vector<BasicBlock>& blocks,
             result.messages.push_back(
                 "FastIntegerLowering: lowered arithmetic to _INT opcode");
             stack.push_back(INT);
+          } else if (l == NUMBER && r == NUMBER) {
+            // Both operands proven f64: lower to the unboxed float opcodes.
+            // Only ADD/SUB/MUL are eligible here; INT_DIV and REMAINDER
+            // keep their generic truncating / sign-adjusted semantics and
+            // must NOT claim a float result.
+            bool lowered = false;
+            switch (inst.opcode) {
+              case OpCode::ADD: inst.opcode = OpCode::ADD_NUM; lowered = true; break;
+              case OpCode::SUB: inst.opcode = OpCode::SUB_NUM; lowered = true; break;
+              case OpCode::MUL: inst.opcode = OpCode::MUL_NUM; lowered = true; break;
+              default: break;
+            }
+            if (lowered) {
+              result.modified = true;
+              result.messages.push_back(
+                  "FastIntegerLowering: lowered arithmetic to _NUM opcode");
+              stack.push_back(NUMBER);
+            } else {
+              stack.push_back(UNKNOWN);
+            }
           } else {
             // Result type unknown for the generic op (could be int, double,
             // or an object dispatch result).
@@ -1589,12 +1610,27 @@ PassResult FastIntegerLoweringPass::run(std::vector<BasicBlock>& blocks,
           }
           break;
         }
-        case OpCode::DIV:
+        case OpCode::DIV: {
+          // DIV is always a double result in the generic path, so it can
+          // be lowered whenever both operands are proven numeric.
+          TypeMask r = pop();
+          TypeMask l = pop();
+          if (l == NUMBER && r == NUMBER) {
+            inst.opcode = OpCode::DIV_NUM;
+            result.modified = true;
+            result.messages.push_back(
+                "FastIntegerLowering: lowered arithmetic to _NUM opcode");
+            stack.push_back(NUMBER);
+          } else {
+            stack.push_back(UNKNOWN);
+          }
+          break;
+        }
         case OpCode::MOD:
         case OpCode::DIVMOD:
         case OpCode::POW: {
-          // Kept generic: DIV yields double, MOD is sign-adjusted, DIVMOD
-          // allocates, POW goes through std::pow.
+          // Kept generic: MOD is sign-adjusted, DIVMOD allocates, POW
+          // goes through std::pow.
           (void)pop();
           (void)pop();
           stack.push_back(UNKNOWN);
@@ -1604,7 +1640,11 @@ PassResult FastIntegerLoweringPass::run(std::vector<BasicBlock>& blocks,
         case OpCode::SUB_INT:
         case OpCode::MUL_INT:
         case OpCode::DIV_INT:
-        case OpCode::MOD_INT: {
+        case OpCode::MOD_INT:
+        case OpCode::ADD_NUM:
+        case OpCode::SUB_NUM:
+        case OpCode::MUL_NUM:
+        case OpCode::DIV_NUM: {
           (void)pop();
           (void)pop();
           stack.push_back(UNKNOWN);
@@ -1612,7 +1652,7 @@ PassResult FastIntegerLoweringPass::run(std::vector<BasicBlock>& blocks,
         }
         case OpCode::NEGATE: {
           TypeMask t = pop();
-          stack.push_back(t == INT ? INT : UNKNOWN);
+          stack.push_back(t == INT ? INT : t == NUMBER ? NUMBER : UNKNOWN);
           break;
         }
         case OpCode::CALL:

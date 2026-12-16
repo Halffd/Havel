@@ -804,6 +804,10 @@ __attribute__((hot, noinline)) void VM::runDispatchFast(size_t stop_frame_depth)
     dispatch_table[static_cast<uint8_t>(OpCode::MUL_INT)] = &&op_ADD_INT;
     dispatch_table[static_cast<uint8_t>(OpCode::DIV_INT)] = &&op_ADD_INT;
     dispatch_table[static_cast<uint8_t>(OpCode::MOD_INT)] = &&op_ADD_INT;
+    dispatch_table[static_cast<uint8_t>(OpCode::ADD_NUM)] = &&op_ADD_NUM;
+    dispatch_table[static_cast<uint8_t>(OpCode::SUB_NUM)] = &&op_ADD_NUM;
+    dispatch_table[static_cast<uint8_t>(OpCode::MUL_NUM)] = &&op_ADD_NUM;
+    dispatch_table[static_cast<uint8_t>(OpCode::DIV_NUM)] = &&op_ADD_NUM;
     dispatch_table[static_cast<uint8_t>(OpCode::POW)] = &&op_POW;
     dispatch_table[static_cast<uint8_t>(OpCode::INCLOCAL)] = &&op_INCLOCAL;
     dispatch_table[static_cast<uint8_t>(OpCode::DECLOCAL)] = &&op_DECLOCAL;
@@ -2269,6 +2273,127 @@ op_ADD_INT:
       pushStack(std::move(l));
       pushStack(std::move(r));
       execBinaryOp(inst);
+      counter++;
+    }
+    if ((counter & 8191) == 0) {
+      if (fast_tick_budget_ != 0) {
+        fast_tick_consumed_ = counter;
+        if (counter >= fast_tick_budget_) {
+          return;
+        }
+      }
+      profiler_.recordInstructions(8192);
+      if (max_instructions_ > 0)
+        checkFastPathInstructionLimit(counter);
+      if (exit_requested_.load())
+        return;
+      maybeCollectGarbage();
+      periodicYieldCheck();
+      if (suspension_requested_) {
+        return;
+      }
+    }
+    if (frame_count_ == 0 || frame_count_ <= stop_frame_depth)
+      return;
+    {
+      auto &f2 = frame_arena_[frame_count_ - 1];
+      if (f2.ip >= f2.function->instructions.size()) {
+        stack.push_back(nullptr);
+        executeInstruction(Instruction{OpCode::RETURN});
+        return;
+      }
+      goto *dispatch_table[static_cast<uint8_t>(f2.function->instructions[f2.ip].opcode)];
+    }
+  }
+
+// Fast floating-point arithmetic: the optimizer's FastIntegerLowering pass
+// rewrites ADD/SUB/MUL/DIV to these opcodes when TypePropagation proves both
+// operands are doubles. Operate directly on the unboxed f64 payload. A
+// non-double operand means the type proof was wrong or the bytecode was
+// hand-built, so bail to the generic slow path rather than corrupting the
+// stack. Semantics match the generic path exactly: int operands are
+// promoted to double, DIV by zero raises the same error, and the result is
+// always a double.
+op_ADD_NUM:
+  {
+    if (suspension_requested_ || last_suspension_reason_ != 0 || tickBudgetExhausted())
+      goto slow_dispatch_fallback;
+    auto &frm = frame_arena_[frame_count_ - 1];
+    const auto &inst = frm.function->instructions[frm.ip];
+    frm.ip++;
+    {
+      Value r = popStack();
+      Value l = popStack();
+      if (r.isDouble() && l.isDouble()) {
+        const double ld = l.asDouble();
+        const double rd = r.asDouble();
+        double result;
+        switch (inst.opcode) {
+        case OpCode::ADD_NUM:
+          result = ld + rd;
+          break;
+        case OpCode::SUB_NUM:
+          result = ld - rd;
+          break;
+        case OpCode::MUL_NUM:
+          result = ld * rd;
+          break;
+        case OpCode::DIV_NUM:
+          if (rd == 0.0)
+            COMPILER_THROW_AT("Division by zero", inst);
+          result = ld / rd;
+          break;
+        default:
+          result = 0.0;
+          break;
+        }
+        pushStack(Value::makeDouble(result));
+        counter++;
+        if ((counter & 8191) == 0) {
+          // Scheduler time-slice checkpoint (see the unindented twin above).
+          if (fast_tick_budget_ != 0) {
+            fast_tick_consumed_ = counter;
+            if (counter >= fast_tick_budget_) {
+              return;
+            }
+          }
+          profiler_.recordInstructions(8192);
+          if (max_instructions_ > 0)
+            checkFastPathInstructionLimit(counter);
+          if (exit_requested_.load())
+            return;
+          maybeCollectGarbage();
+          periodicYieldCheck();
+          if (suspension_requested_) {
+            return;
+          }
+        }
+        if (frame_count_ == 0 || frame_count_ <= stop_frame_depth)
+          return;
+        {
+          auto &f2 = frame_arena_[frame_count_ - 1];
+          if (f2.ip >= f2.function->instructions.size()) {
+            stack.push_back(nullptr);
+            executeInstruction(Instruction{OpCode::RETURN});
+            return;
+          }
+          goto *dispatch_table[static_cast<uint8_t>(f2.function->instructions[f2.ip].opcode)];
+        }
+      }
+      // Not proven doubles: the optimizer's proof was wrong or the bytecode
+      // was hand-built. Restore the operands and let the generic path
+      // handle every shape, including method dispatch on objects.
+      pushStack(std::move(l));
+      pushStack(std::move(r));
+      Instruction generic_inst = inst;
+      switch (inst.opcode) {
+      case OpCode::ADD_NUM: generic_inst.opcode = OpCode::ADD; break;
+      case OpCode::SUB_NUM: generic_inst.opcode = OpCode::SUB; break;
+      case OpCode::MUL_NUM: generic_inst.opcode = OpCode::MUL; break;
+      case OpCode::DIV_NUM: generic_inst.opcode = OpCode::DIV; break;
+      default: break;
+      }
+      execBinaryOp(generic_inst);
       counter++;
     }
     if ((counter & 8191) == 0) {

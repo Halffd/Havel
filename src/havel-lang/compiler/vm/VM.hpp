@@ -2741,7 +2741,17 @@ bool isNamespaceObjectGlobal(uint32_t obj_id) const {
     if (!scheduler_ || !current_executing_fiber_ || stack.empty()) {
       if (!stack.empty() && stack.back().isPending()) {
         ::havel::error("[VM] Pending host-call result outside goroutine "
-                       "context; check runBlockingHostCall preconditions");
+                       "context; check runBlockingHostCall preconditions "
+                       "(sched={}, fiber={}, frames={}, fn={}, gid={})",
+                       static_cast<const void *>(scheduler_),
+                       static_cast<const void *>(current_executing_fiber_),
+                       frame_count_,
+                       frame_count_ > 0 && frame_arena_[frame_count_ - 1].function
+                           ? frame_arena_[frame_count_ - 1].function->name
+                           : std::string("<none>"),
+                       scheduler_ && scheduler_->current()
+                           ? scheduler_->current()->id
+                           : 0);
         stack.back() = Value::makeNull();
       }
       return false;

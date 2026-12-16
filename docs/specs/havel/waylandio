@@ -1,0 +1,239 @@
+Wayland Input Simulation: Technical Reference
+1. MECHANISM: Linux uinput (Kernel-level virtual input device)
+ydotool
+Architecture: Client-daemon model. ydotoold (daemon) opens /dev/uinput and creates a persistent virtual input device (keyboard + mouse). ydotool (client) sends commands to the daemon via a UNIX socket at /tmp/.ydotool_socket.
+How it works:
+- Daemon writes input_event structs directly to /dev/uinput using ioctl(UI_SET_KEYBIT), ioctl(UI_SET_EVBIT), write(uinput_fd, &input_event)
+- The kernel creates a new /dev/input/eventN device
+- The compositor (any display system) picks it up via udev/libinput as a real input device
+- Key codes use Linux input-event-codes.h (raw keycodes, not X keysyms)
+Capabilities:
+- Keyboard: ydotool key <keycode>:<state> (e.g. 29:1 = press Ctrl)
+- Mouse: ydotool click 0xC0 (left click), mousemove --absolute -x 100 -y 100
+- Type: ydotool type 'text' (uses xkbcommon internally to map chars to keycodes)
+Compositor support: Universal. Works on X11, Wayland, text consoles, fbdev, anything that accepts evdev input.
+Limitations:
+- Requires root (/dev/uinput access) or udev rules
+- The virtual device appears as a new keyboard with default (US) layout - custom keyboard layouts must be configured separately per-compositor (e.g. device:ydotoold-virtual-device in Hyprland)
+- No window management capability
+- No clipboard capability
+- Race condition on first creation (daemon solves this by keeping device persistent)
+- No concept of "focused window" - events go wherever the compositor routes them
+2. MECHANISM: Wayland Virtual Keyboard Protocol (zwp_virtual_keyboard_v1)
+wtype
+How it works: wtype connects to the Wayland compositor, binds the zwp_virtual_keyboard_manager_v1 global, creates a virtual keyboard for a seat, provides an xkb keymap via keymap() request (file descriptor + size), then sends key() and modifiers() requests.
+Protocol flow:
+1. zwp_virtual_keyboard_manager_v1.create_virtual_keyboard(seat, id) -> creates zwp_virtual_keyboard_v1
+2. zwp_virtual_keyboard_v1.keymap(format, fd, size) -> provides XKB keymap (memfd)
+3. zwp_virtual_keyboard_v1.key(time, key, state) -> sends key events (keycode + pressed/released)
+4. zwp_virtual_keyboard_v1.modifiers(mods_depressed, mods_latched, mods_locked, group) -> modifier state
+CLI usage: wtype -M ctrl c -m ctrl (press ctrl, type c, release ctrl). Supports keysyms via -P/-p, delays via -s, unicode via xkbcommon.
+Compositor support (from wayland.app data):
+- Sway, Hyprland, KWin, Weston, Mutter (49.2+), COSMIC, Labwc, Wayfire, niri, river, phoc, GameScope, Louvre, Mir, Muffin
+- NOT supported: Cage, Jay (some versions)
+Limitations:
+- Keyboard only - no mouse/pointer events
+- Virtual keyboard is destroyed when client disconnects (all pressed keys released)
+- Requires Wayland connection (can't use from SSH or another TTY)
+- Compositor may reject unauthorized clients
+- No window management
+wlr-virtual-keyboard protocol (wlroots)
+This is the same protocol as above, originally from wlroots. The XML is virtual-keyboard-unstable-v1.xml from the wlroots repository. wtype ships its own copy in protocol/. It's now widely adopted beyond wlroots compositors.
+3. MECHANISM: Wayland Virtual Pointer Protocol (zwlr_virtual_pointer_v1)
+wlr-virtual-pointer-unstable-v1
+Protocol requests:
+- motion(time, dx, dy) - relative pointer motion
+- motion_absolute(time, x, y, x_extent, y_extent) - absolute coordinates
+- button(time, button, state) - mouse button press/release
+- axis(time, axis, value) - scroll wheel
+- axis_discrete(time, axis, value, discrete) - discrete scroll steps
+- axis_source, axis_stop - scroll metadata
+- frame() - logical grouping of events
+Compositor support:
+- Sway, Hyprland, KWin, COSMIC, Labwc, Wayfire, niri, river, GameScope, Louvre, Mir, Muffin, Weston
+- NOT supported: Mutter (GNOME), Cage, phoc
+Implementation (e.g. wlrctl): Bind zwlr_virtual_pointer_manager_v1, call create_virtual_pointer(seat, id) or create_virtual_pointer_with_output(seat, output, id) (v2), then send motion/button/axis requests.
+Limitations:
+- wlr-specific protocol (not in wayland-protocols proper), though widely adopted
+- Not supported on GNOME/Mutter
+- No keyboard capability
+- Requires active Wayland connection
+4. MECHANISM: KDE Fake Input Protocol (org_kde_kwin_fake_input)
+How it works: A Wayland protocol specific to KWin that allows privileged clients to inject fake input events.
+Requests:
+- authenticate(application, reason) - must authenticate first; compositor may grant/deny
+- pointer_motion(delta_x, delta_y) - relative pointer motion
+- pointer_motion_absolute(x, y) (v3) - absolute pointer position
+- button(button, state) - mouse button
+- axis(axis, value) - scroll
+- keyboard_key(button, state) (v4) - raw keycode
+- keyboard_keysym(keysym, state) (v6) - XKB keysym
+- touch_down, touch_motion, touch_up, touch_cancel, touch_frame (v2)
+Compositor support: KWin only (KDE Plasma). Wayland Explorer shows "No compositor support found" for tracked versions, meaning it's been deprecated/removed from modern KWin in favor of the standard virtual keyboard protocol.
+Limitations:
+- KWin-only, and being phased out
+- Compositor may reject authentication
+- Not a standard protocol
+5. MECHANISM: Compositor IPC (UNIX Socket)
+Sway IPC (swaymsg)
+How it works: Sway exposes a UNIX socket at $SWAYSOCK (or $XDG_RUNTIME_DIR/sway/ipc.sock). Protocol: 6-byte header (magic string i3-ipc), 4-byte payload length, 4-byte message type, then JSON payload.
+Message types:
+- RUN_COMMAND (0) - execute sway commands (swaymsg exec firefox, swaymsg focus left)
+- GET_WORKSPACES (1), GET_OUTPUTS (3), GET_TREE (4) - query state
+- GET_INPUTS (9) - list input devices
+- SEND_TICK (10) - trigger events
+- Event subscriptions: workspace, window, bar, binding, input, etc.
+Window management: Full control - move, focus, layout, split, fullscreen, resize, kill, swap, sticky, floating toggle, scratchpad, workspace management, etc.
+Input simulation: Sway IPC does NOT directly inject keyboard/mouse events. It can execute keybindings (swaymsg bindcode), focus windows, etc. For actual input, use wtype/wlr-virtual-pointer.
+Hyprland IPC (hyprctl)
+How it works: Two UNIX sockets under $XDG_RUNTIME_DIR/hypr/[HYPRLAND_INSTANCE_SIGNATURE]/:
+1. .socket.sock - for hyprctl requests (command socket)
+2. .socket2.sock - for event streaming (events socket)
+Commands (hyprctl):
+- hyprctl dispatch <dispatcher> <args> - window management (focus, move, resize, kill, fullscreen, workspace, etc.)
+- hyprctl clients / hyprctl windows - list windows
+- hyprctl workspaces - list workspaces
+- hyprctl activewindow - get focused window
+- hyprctl monitors - display info
+- hyprctl seterror / hyprctl notify - UI feedback
+- hyprctl keyword <section>:<key> <value> - live config reload
+Event socket (socket2.sock): Line-based stream of events like activewindow>><class>,<title>, workspace>><name>, createworkspace>>, destroyworkspace>>, focusedmon>>, movewindow>>, etc.
+Input simulation: Like Sway, hyprctl does NOT inject raw input. Use wtype/ydotool for that. However, Hyprland supports the hyprland-global-shortcuts-v1 protocol for apps to register/receive shortcuts.
+6. MECHANISM: DBus (GNOME Shell)
+GNOME Shell DBus Interfaces
+GNOME/Mutter does NOT support wlr-virtual-pointer or org_kde_kwin_fake_input. Instead, it uses DBus:
+Org.gnome.Shell interface (/org/gnome/Shell):
+- org.gnome.Shell.Eval(script) - execute arbitrary JavaScript in GNOME Shell's GJS context. Can call global.display, Meta.Workspace, etc.
+- org.gnome.Shell.FocusSearch - trigger search
+- Limited; many methods have been locked down in recent versions
+Org.gnome.Mutter.RemoteDesktop (/org/gnome/Mutter/RemoteDesktop):
+- Create remote desktop sessions via DBus
+- Start(session_id) -> creates session
+- Allows sending keyboard and mouse events
+- Used by gnome-remote-desktop for RDP/VNC
+Org.gnome.Mutter.ScreenCast:
+- Screen capture for remote desktop, NOT input injection
+Window management via DBus:
+- org.gnome.Shell.Extensions - extension-based window management
+- org.gnome.Mutter.DisplayConfig - monitor arrangement
+- org.gnome.Shell.Windows - window list (read-only, limited)
+- WM operations mostly require GJS eval or extensions
+GNOME Keybinder/ShortcutController:
+- org.gnome.SettingsDaemon.MediaKeys - media key handling
+- No public DBus API for direct key injection on GNOME Wayland
+Limitations:
+- GNOME's security model is the most restrictive of all compositors
+- No virtual keyboard/pointer Wayland protocol support (until Mutter 49.2 which added virtual-keyboard)
+- Remote desktop DBus is the sanctioned path for input automation
+- Shell.Eval is increasingly locked down
+- ydotool (uinput) is the most reliable cross-compositor option for GNOME
+7. MECHANISM: Wayland Data Control (Clipboard)
+wl-clipboard (wl-copy / wl-paste)
+How it works: Uses two protocols:
+1. wl_data_device_manager (core Wayland protocol) - the standard data device for regular clients. wl-copy creates a wl_data_source, offers MIME types, and the compositor calls send() when a paste happens.
+2. zwlr_data_control_manager_v1 (wlr protocol) - for clipboard managers. Allows reading and setting the selection without being the focused client. This is what wl-paste --watch uses.
+3. ext_data_control_manager_v1 (staging wayland-protocols) - the standardized successor to wlr-data-control. Supports both regular and primary selection.
+Compositor support for ext-data-control-v1:
+- KWin, Mutter (49.2+), Sway, Hyprland, COSMIC, Labwc, Wayfire, niri, river, Mir, Muffin, Weston
+- NOT: Cage, GameScope, Jay, Louvre, phoc
+Compositor support for wlr-data-control:
+- Sway, Hyprland, Labwc, Wayfire, niri, river, GameScope, Louvre, Mir
+Usage:
+- wl-copy "text" - copy to clipboard
+- wl-paste - paste from clipboard
+- wl-paste --watch command - monitor clipboard changes
+- wl-copy --primary / wl-paste --primary - primary selection (middle-click)
+Implementation for keyboard sending: Not applicable - clipboard-only.
+8. MECHANISM: Kitty Keyboard Protocol
+kitty terminal keyboard protocol
+This is NOT a Wayland protocol. It's a terminal escape sequence protocol that allows terminal emulators to send unambiguous keyboard events to applications running inside the terminal.
+Problem it solves: Standard terminal escape sequences are ambiguous (e.g. Ctrl+I and Tab produce the same escape, Ctrl+Enter is indistinguishable from Enter, modifier+key combos are lossy).
+Protocol design:
+- CSI-based escape sequences with full key information
+- Mode 1 (modifyOtherKeys): CSI 27 ; <modifiers> ; <keycode> ~
+- Mode 2 (full mode): CSI <unique_id> ; <modifiers> ; <keycode> : <event_type> ; <text> u
+- Reports: key code (XKB keysym), all modifier states (Ctrl/Alt/Shift/Super/CapsLock/NumLock), key event type (press/release/repeat), text produced
+- Supports: all keys including F1-F20, media keys, modifiers alone, keypad, etc.
+Relevant for: Terminal-based applications that need rich keyboard input (editors, TUIs, terminal multiplexers). NOT for Wayland-level input simulation.
+kitty +kitten clipboard: Uses the terminal's clipboard integration, not Wayland protocols directly. Works over SSH via kitty's forwarding.
+9. Summary: What Works Where
+Capability	Mechanism	Sway
+Keyboard send	uinput (ydotool)	Y
+Keyboard send	zwp_virtual_keyboard_v1 (wtype)	Y
+Mouse send	uinput (ydotool)	Y
+Mouse send	zwlr_virtual_pointer_v1 (wlrctl)	Y
+Mouse send	org_kde_kwin_fake_input	N
+Clipboard read	wl_data_device (wl-paste)	Y
+Clipboard write	wl_data_device (wl-copy)	Y
+Clipboard manage	ext_data_control_v1	Y
+Window mgmt	Sway IPC	Y
+Window mgmt	Hyprland IPC	N
+Window mgmt	GNOME DBus	N
+Window mgmt	KWin scripts/DBus	N
+10. Implementation Strategy for Havel
+For a cross-compositor Wayland automation tool, the recommended architecture:
+Keyboard sending: Two-tier approach:
+1. Primary: zwp_virtual_keyboard_v1 (wtype-style) - works on most compositors, no root needed
+2. Fallback: uinput via /dev/uinput (ydotool-style) - universal, needs root
+Mouse sending: Three-tier approach:
+1. Primary: zwlr_virtual_pointer_v1 - wlroots + KWin + COSMIC
+2. Secondary: Mutter RemoteDesktop DBus - GNOME only
+3. Fallback: uinput - universal, needs root
+Clipboard:
+1. Primary: ext_data_control_v1 (staging standard) for clipboard manager functionality
+2. Fallback: zwlr_data_control_manager_v1 for wlroots compositors
+3. Basic: wl_data_device_manager for simple copy/paste as a normal client
+Window management: Compositor-specific IPC (no standard exists):
+1. Sway: IPC socket at $SWAYSOCK, i3-ipc protocol
+2. Hyprland: IPC socket at $XDG_RUNTIME_DIR/hypr/$HIS/.socket.sock
+3. GNOME: DBus (org.gnome.Shell.Eval or RemoteDesktop)
+4. KWin: DBus + scripting
+5. Generic: ext-foreign-toplevel-list-v1 (read window list only, no control)
+▣  General · GLM-5.1 · 43m 10s
+Goal
+- Research and compile a detailed technical summary of Wayland input simulation mechanisms (keyboard, mouse, clipboard, window management) across 10 projects/protocols
+Constraints & Preferences
+- Must cover: autokey-wayland, ydotool, wtype, wlr-virtual-keyboard, kitty keyboard protocol, xdotool alternatives, wl-clipboard, hyprctl, swaymsg, GNOME Shell DBus
+- For each: underlying mechanism, compositor support, limitations, implementation details for keyboard/mouse/clipboard/window-mgmt
+- Organize final summary by mechanism type
+Progress
+Done
+- Fetched GitHub pages for ydotool, wtype, wl-clipboard (got README content)
+- Fetched Wayland protocol specs for: virtual-keyboard-unstable-v1, wlr-virtual-pointer-unstable-v1, kde-fake-input, ext-data-control-v1
+- Fetched Hyprland IPC wiki page (got socket details, commands, event stream)
+- Fetched ArchWiki Wayland and Kitty pages (partial relevant content)
+- autokey-wayland repo returned 404 (likely renamed or moved)
+- swaywm.org IPC docs returned 404 (URL changed)
+In Progress
+- Still need: GNOME Shell DBus interfaces for input/automation
+- Still need: kitty keyboard protocol details (wayland-protocols or kitty-specific)
+- Still need: Sway IPC actual documentation (GitHub wiki or man page)
+- Still need: xdotool alternatives summary for Wayland
+- Still need: autokey-wayland (find correct repo URL)
+Blocked
+- Some wayland.app pages had JS-rendered content truncated; protocol XML details partially captured
+- freedesktop.org blocked by Anubis anti-bot (couldn't fetch raw protocol XML)
+Key Decisions
+- Use kde-fake-input as additional important protocol (discovered during research, alongside the requested ones)
+- Use ext-data-control-v1 as the cross-compositor clipboard control protocol
+Next Steps
+- Fetch GNOME Shell DBus interfaces (e.g., org.gnome.Shell.Extensions, org.gnome.Mutter.DisplayConfig, Caribou DBus)
+- Fetch Sway IPC docs from GitHub wiki
+- Fetch kitty keyboard protocol from kitty's own docs/protocol spec
+- Search for correct autokey-wayland repo URL (may be under different org/name)
+- Compile xdotool-alternatives summary from ArchWiki Wayland page content already fetched
+- Synthesize all research into organized technical summary by mechanism type
+Critical Context
+- ydotool: Uses uinput kernel module — creates /dev/uinput device, daemon (ydotoold) runs as root, sends raw input events at kernel level. Works on ALL compositors (Wayland/X11/TTY) because it bypasses compositor entirely. Requires root/udev rules.
+- wtype: Uses virtual-keyboard-unstable-v1 Wayland protocol. Only works on compositors implementing this protocol (Sway/wlroots-based, Hyprland). No root needed.
+- wlr-virtual-keyboard-unstable-v1: wlroots-specific protocol. Client requests zwlr_virtual_keyboard_v1 — compositor creates a virtual keyboard that feeds into the seat. Compositor must explicitly support it.
+- wlr-virtual-pointer-unstable-v1: Same pattern as virtual keyboard but for pointer/mouse events. zwlr_virtual_pointer_v1 interface.
+- kde-fake-input: KDE's alternative — org_kde_kwin_fake_input interface. Supports keyboard key, button, motion, axis events. Requires compositor support (KWin, some others).
+- ext-data-control-v1: Cross-compositor clipboard read/write protocol. Allows managing selections (clipboard + primary). Used by wl-clipboard. Works on Sway, Hyprland, KWin (staging protocol).
+- Hyprland IPC: Two UNIX sockets at $XDG_RUNTIME_DIR/hypr/[HIS]/.socket.sock (commands) and .socket2.sock (events). hyprctl dispatch keyword, keyword setting, window manipulation, focus control, etc.
+- Sway IPC: UNIX socket at $SWAYSOCK. JSON message protocol over IPC. Commands: swaymsg [options] [message]. Supports get_tree, get_outputs, get_workspaces, command execution, subscribe to events.
+- wl-clipboard: wl-copy/wl-paste using ext-data-control-v1 (or zwp-data-control-v1). Works on any compositor supporting data-control protocol.
+- Virtual keyboard protocol (virtual-keyboard-unstable-v1): Wayland protocol where client creates a virtual input device via zwp_virtual_keyboard_v1. Keymap must be set first (as file descriptor), then key events sent via key(serial, time, key, state). Modifiers via modifiers(serial, depressed, latched, locked, group).
+- autokey-wayland: 404 on GitHub — project may have moved or been archived
+Relevant Files
+- (none — this is a research task, no local files yet)

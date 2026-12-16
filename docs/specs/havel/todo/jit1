@@ -1,0 +1,22 @@
+Basic blocks and CFG – for trace compilation
+
+Liveness analysis – for register allocation
+
+Instruction selection – for lowering bytecode to native
+
+SSA form – for optimization
+Bytecode → LLVM IR translator
+
+Virtual stack to SSA
+
+Simple function JIT (no optimization)
+
+Phase 3: Production JIT
+
+Type feedback (int/double specialization)
+
+Inline caching for method calls
+
+On-stack replacement (OSR)
+
+Deoptimization

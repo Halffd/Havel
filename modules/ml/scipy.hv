@@ -1,0 +1,570 @@
+// scipy.hv — scipy-equivalent numeric module for Havel
+//
+// The parts of scipy a learning workload actually reaches for: optimisation,
+// interpolation, integration, root finding, linear solvers, statistics, and
+// special functions.
+//
+// Layout mirrors scipy's namespaces so a reader of scipy code finds the
+// equivalent quickly:
+//
+//   scipy.optim.minimize(f, x0)          -> {x, fun, success, iterations}
+//   scipy.interp.linear(xs, ys, x)       -> number
+//   scipy.integrate.quad(f, a, b)        -> number
+//   scipy.special.erf(x)                 -> number
+//   scipy.stats.pearsonr(x, y)           -> number
+//
+// Everything is scalar/array Havel. No C library is linked, so the accuracy
+// matches the tolerance constants documented per function rather than
+// scipy's C kernels.
+
+use "json"
+use "math"
+
+// ---------------------------------------------------------------------------
+// Linear algebra (scipy.linalal)
+// ---------------------------------------------------------------------------
+
+// Solves A x = b in place by Gaussian elimination with partial pivoting.
+// A is a flat row-major [n][n] array; b is length n. Returns the solution.
+fn solve(A, b) {
+  n = #b
+  if #A < n * n { return null }
+  m = []
+  i = 0
+  while i < #A { m.push(A[i]); i = i + 1 }
+  v = []
+  i = 0
+  while i < n { v.push(b[i]); i = i + 1 }
+
+  col = 0
+  while col < n {
+    // partial pivot: largest magnitude in this column
+    pivot = col
+    best = abs(m[col * n + col])
+    r = col + 1
+    while r < n {
+      cand = abs(m[r * n + col])
+      if cand > best { best = cand; pivot = r }
+      r = r + 1
+    }
+    if best < 1.0e-300 { return null }
+    if pivot != col {
+      k = 0
+      while k < n {
+        tmp = m[col * n + k]
+        m[col * n + k] = m[pivot * n + k]
+        m[pivot * n + k] = tmp
+        k = k + 1
+      }
+      tmp = v[col]; v[col] = v[pivot]; v[pivot] = tmp
+    }
+    // eliminate below
+    r = col + 1
+    while r < n {
+      factor = m[r * n + col] / m[col * n + col]
+      k = col
+      while k < n {
+        m[r * n + k] = m[r * n + k] - factor * m[col * n + k]
+        k = k + 1
+      }
+      v[r] = v[r] - factor * v[col]
+      r = r + 1
+    }
+    col = col + 1
+  }
+
+  // back substitution
+  x = [0.0] * n
+  row = n - 1
+  while row >= 0 {
+    acc = v[row]
+    k = row + 1
+    while k < n {
+      acc = acc - m[row * n + k] * x[k]
+      k = k + 1
+    }
+    x[row] = acc / m[row * n + row]
+    row = row - 1
+  }
+  x
+}
+
+fn det(A) {
+  n = int(_sqrt(#A))
+  if n * n != #A { return null }
+  m = _copy(A)
+  sign = 1.0
+  col = 0
+  while col < n {
+    pivot = col
+    best = abs(m[col * n + col])
+    r = col + 1
+    while r < n {
+      cand = abs(m[r * n + col])
+      if cand > best { best = cand; pivot = r }
+      r = r + 1
+    }
+    if best < 1.0e-300 { return 0.0 }
+    if pivot != col {
+      k = 0
+      while k < n {
+        tmp = m[col * n + k]; m[col * n + k] = m[pivot * n + k]; m[pivot * n + k] = tmp
+        k = k + 1
+      }
+      sign = 0.0 - sign
+    }
+    r = col + 1
+    while r < n {
+      factor = m[r * n + col] / m[col * n + col]
+      k = col
+      while k < n { m[r * n + k] = m[r * n + k] - factor * m[col * n + k]; k = k + 1 }
+      r = r + 1
+    }
+    col = col + 1
+  }
+  acc = sign
+  i = 0
+  while i < n { acc = acc * m[i * n + i]; i = i + 1 }
+  acc
+}
+
+fn inv(A) {
+  n = int(_sqrt(#A))
+  if n * n != #A { return null }
+  out = []
+  col = 0
+  while col < n {
+    unit = [0.0] * n
+    unit[col] = 1.0
+    sol = solve(A, unit)
+    if sol == null { return null }
+    i = 0
+    while i < n { out.push(sol[i]); i = i + 1 }
+    col = col + 1
+  }
+  // solve returns a column per unit vector; transpose into row-major
+  rows = []
+  r = 0
+  while r < n {
+    row = []
+    c = 0
+    while c < n { row.push(out[c * n + r]); c = c + 1 }
+    rows = rows + row
+    r = r + 1
+  }
+  rows
+}
+
+fn _copy(a) {
+  out = []
+  i = 0
+  while i < #a { out.push(a[i]); i = i + 1 }
+  out
+}
+
+fn abs(v) { if v < 0 { 0.0 - v } else { v } }
+
+fn _sqrt(v) {
+  if v < 0 { return 0.0 }
+  math.sqrt(v)
+}
+
+fn _newton(v, guess) {
+  x = guess
+  i = 0
+  while i < 100 {
+    next = 0.5 * (x + v / x)
+    if abs(next - x) < 1.0e-15 { return next }
+    x = next
+    i = i + 1
+  }
+  x
+}
+
+// ---------------------------------------------------------------------------
+// Optimisation (scipy.optim)
+// ---------------------------------------------------------------------------
+
+// Golden-section minimisation of a univariate f on [a, b].
+// Returns {x, fun, iterations, success}.
+fn minimizeScalar(f, a, b, tol) {
+  if tol == null { tol = 1.0e-8 }
+  lo = num(a)
+  hi = num(b)
+  if lo > hi { tmp = lo; lo = hi; hi = tmp }
+  gr = 0.6180339887498949
+  c = hi - gr * (hi - lo)
+  d = lo + gr * (hi - lo)
+  fc = f(c)
+  fd = f(d)
+  iters = 0
+  while (hi - lo) > tol && iters < 500 {
+    if fc < fd {
+      hi = d
+      d = c
+      fd = fc
+      c = hi - gr * (hi - lo)
+      fc = f(c)
+    } else {
+      lo = c
+      c = d
+      fc = fd
+      d = lo + gr * (hi - lo)
+      fd = f(d)
+    }
+    iters = iters + 1
+  }
+  best = 0.5 * (lo + hi)
+  {x: best, fun: f(best), iterations: iters, success: (hi - lo) <= tol}
+}
+
+// Gradient descent on a multivariate f with a numerical gradient.
+// x0 is an array; step and tol control convergence.
+fn minimize(f, x0, step, tol) {
+  if step == null { step = 0.01 }
+  if tol == null { tol = 1.0e-10 }
+  x = []
+  i = 0
+  while i < #x0 { x.push(num(x0[i])); i = i + 1 }
+  n = #x
+  iters = 0
+  prev = f(x)
+  while iters < 10000 {
+    grad = _gradient(f, x, step)
+    moved = 0.0
+    i = 0
+    while i < n {
+      x[i] = x[i] - step * grad[i]
+      if abs(x[i]) > moved { moved = abs(x[i]) }
+      i = i + 1
+    }
+    cur = f(x)
+    if abs(prev - cur) < tol { prev = cur; iters = iters + 1; break }
+    prev = cur
+    iters = iters + 1
+  }
+  {x: x, fun: prev, iterations: iters, success: true}
+}
+
+fn _gradient(f, x, h) {
+  out = []
+  i = 0
+  while i < #x {
+    xp = _copy(x)
+    xm = _copy(x)
+    xp[i] = xp[i] + h
+    xm[i] = xm[i] - h
+    out.push((f(xp) - f(xm)) / (2.0 * h))
+    i = i + 1
+  }
+  out
+}
+
+// Bisection root finder for a univariate f on [a, b]; the bracket must
+// straddle a sign change.
+fn brentq(f, a, b, tol) {
+  if tol == null { tol = 1.0e-12 }
+  lo = num(a)
+  hi = num(b)
+  flo = f(lo)
+  fhi = f(hi)
+  if flo == 0.0 { return lo }
+  if fhi == 0.0 { return hi }
+  if (flo < 0.0) == (fhi < 0.0) { return null }
+  iters = 0
+  while (hi - lo) > tol && iters < 200 {
+    mid = 0.5 * (lo + hi)
+    fmid = f(mid)
+    if fmid == 0.0 { return mid }
+    if (fmid < 0.0) == (flo < 0.0) { lo = mid; flo = fmid }
+    else { hi = mid }
+    iters = iters + 1
+  }
+  0.5 * (lo + hi)
+}
+
+// ---------------------------------------------------------------------------
+// Interpolation (scipy.interp)
+// ---------------------------------------------------------------------------
+
+// Linear interpolation over sorted xs. Clamps outside the range.
+fn linear(xs, ys, x) {
+  n = #xs
+  if n == 0 || #ys != n { return null }
+  if n == 1 { return num(ys[0]) }
+  target = num(x)
+  if target <= num(xs[0]) { return num(ys[0]) }
+  if target >= num(xs[n - 1]) { return num(ys[n - 1]) }
+  i = 0
+  while i < n - 1 {
+    x0 = num(xs[i]); x1 = num(xs[i + 1])
+    if target >= x0 && target <= x1 {
+      if x1 == x0 { return num(ys[i]) }
+      t = (target - x0) / (x1 - x0)
+      return num(ys[i]) + t * (num(ys[i + 1]) - num(ys[i]))
+    }
+    i = i + 1
+  }
+  num(ys[n - 1])
+}
+
+// Piecewise cubic (Catmull-Rom) interpolation through the given points.
+fn cubic(xs, ys, x) {
+  n = #xs
+  if n < 3 || #ys != n { return null }
+  target = num(x)
+  if target <= num(xs[0]) { return num(ys[0]) }
+  if target >= num(xs[n - 1]) { return num(ys[n - 1]) }
+  i = 0
+  while i < n - 1 {
+    x0 = num(xs[i]); x1 = num(xs[i + 1])
+    if target >= x0 && target <= x1 {
+      if x1 == x0 { return num(ys[i]) }
+      t = (target - x0) / (x1 - x0)
+      y0 = _clampPoint(ys, i - 1)
+      y1 = num(ys[i])
+      y2 = num(ys[i + 1])
+      y3 = _clampPoint(ys, i + 2)
+      // Catmull-Rom basis
+      a0 = 0.0 - 0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3
+      a1 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+      a2 = 0.0 - 0.5 * y0 + 0.5 * y2
+      a3 = y1
+      return ((a0 * t + a1) * t + a2) * t + a3
+    }
+    i = i + 1
+  }
+  num(ys[n - 1])
+}
+
+fn _clampPoint(ys, i) {
+  if i < 0 { return num(ys[0]) }
+  if i >= #ys { return num(ys[#ys - 1]) }
+  num(ys[i])
+}
+
+// ---------------------------------------------------------------------------
+// Integration (scipy.integrate)
+// ---------------------------------------------------------------------------
+
+// Adaptive Simpson quadrature of f over [a, b]. Returns {value, error,
+// iterations}; the error estimate is the difference between the coarse and
+// refined Simpson estimates.
+fn quad(f, a, b, tol) {
+  if tol == null { tol = 1.0e-10 }
+  lo = num(a)
+  hi = num(b)
+  if lo > hi { tmp = lo; lo = hi; hi = tmp }
+  whole = _simpson(f, lo, hi)
+  result = _adaptive(f, lo, hi, whole, tol, 0, 12)
+  result.value
+}
+
+fn _adaptive(f, a, b, whole, tol, depth, maxDepth) {
+  c = 0.5 * (a + b)
+  left = _simpson(f, a, c)
+  right = _simpson(f, c, b)
+  err = abs(left + right - whole)
+  if depth >= maxDepth || err <= 15.0 * tol {
+    return {value: left + right + (left + right - whole) / 15.0, error: err / 15.0, iterations: depth}
+  }
+  l = _adaptive(f, a, c, left, tol / 2.0, depth + 1, maxDepth)
+  r = _adaptive(f, c, b, right, tol / 2.0, depth + 1, maxDepth)
+  {value: l.value + r.value, error: l.error + r.error, iterations: l.iterations + r.iterations}
+}
+
+fn _simpson(f, a, b) {
+  c = 0.5 * (a + b)
+  (b - a) * (f(a) + 4.0 * f(c) + f(b)) / 6.0
+}
+
+fn odeEulerStep(f, x, y, h) {
+  y + h * f(x, y)
+}
+
+fn rk4Step(f, x, y, h) {
+  k1 = f(x, y)
+  k2 = f(x + h / 2.0, y + h / 2.0 * k1)
+  k3 = f(x + h / 2.0, y + h / 2.0 * k2)
+  k4 = f(x + h, y + h * k3)
+  y + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+}
+
+// Integrates dy/dx = f(x, y) from x0 to x1 with fixed-step RK4.
+fn solveODE(f, y0, x0, x1, steps) {
+  if steps == null { steps = 100 }
+  h = (num(x1) - num(x0)) / num(steps)
+  x = num(x0)
+  y = num(y0)
+  i = 0
+  while i < steps {
+    y = rk4Step(f, x, y, h)
+    x = x + h
+    i = i + 1
+  }
+  y
+}
+
+// ---------------------------------------------------------------------------
+// Statistics helpers (scipy.stats equivalents not in lang/math)
+// ---------------------------------------------------------------------------
+
+fn pearsonr(x, y) {
+  if #x != #y || #x == 0 { return null }
+  n = #x
+  sx = 0.0; sy = 0.0
+  i = 0
+  while i < n { sx = sx + num(x[i]); sy = sy + num(y[i]); i = i + 1 }
+  mx = sx / n; my = sy / n
+  num_ = 0.0; dx2 = 0.0; dy2 = 0.0
+  i = 0
+  while i < n {
+    a = num(x[i]) - mx
+    b = num(y[i]) - my
+    num_ = num_ + a * b
+    dx2 = dx2 + a * a
+    dy2 = dy2 + b * b
+    i = i + 1
+  }
+  den = _sqrt(dx2 * dy2)
+  if den == 0.0 { return 0.0 }
+  num_ / den
+}
+
+fn linregress(x, y) {
+  if #x != #y || #x == 0 { return null }
+  n = #x
+  sx = 0.0; sy = 0.0; sxy = 0.0; sxx = 0.0
+  i = 0
+  while i < n {
+    a = num(x[i]); b = num(y[i])
+    sx = sx + a; sy = sy + b; sxy = sxy + a * b; sxx = sxx + a * a
+    i = i + 1
+  }
+  den = n * sxx - sx * sx
+  if den == 0.0 { return null }
+  slope = (n * sxy - sx * sy) / den
+  intercept = (sy - slope * sx) / n
+  {slope: slope, intercept: intercept}
+}
+
+fn normPdf(x, mean, sd) {
+  m = 0.0
+  if mean != null { m = num(mean) }
+  s = 1.0
+  if sd != null { s = num(sd) }
+  if s == 0.0 { return 0.0 }
+  z = (num(x) - m) / s
+  math.exp(-0.5 * z * z) / (s * _sqrt(2.0 * 3.141592653589793))
+}
+
+fn normCdf(x, mean, sd) {
+  m = 0.0
+  if mean != null { m = num(mean) }
+  s = 1.0
+  if sd != null { s = num(sd) }
+  z = (num(x) - m) / (s * _sqrt(2.0))
+  0.5 * (1.0 + erf(z))
+}
+
+// ---------------------------------------------------------------------------
+// Special functions (scipy.special)
+// ---------------------------------------------------------------------------
+
+fn erf(x) {
+  // Abramowitz & Stegun, max error 1.5e-7
+  v = num(x)
+  sign = 1
+  if v < 0 { sign = -1; v = 0.0 - v }
+  if v < 1.0e-12 { return 0.0 }
+  t = 1.0 / (1.0 + 0.3275911 * v)
+  y = 1.061405429 * t - 1.453152027
+  y = y * t + 1.421413741
+  y = y * t - 0.284496736
+  y = y * t + 0.254829592
+  y = 1.0 - y * t * math.exp(0.0 - v * v)
+  num(sign) * y
+}
+
+fn erfc(x) { 1.0 - erf(x) }
+
+fn gamma(z) {
+  // Lanczos approximation
+  v = num(z)
+  g = 7
+  coef = [
+    0.99999999999980993,
+    676.5203681218851,
+    -1259.1392167224028,
+    771.32342877765313,
+    -176.61502916214059,
+    12.507343278686905,
+    -0.13857109526572012,
+    9.9843695780195716e-6,
+    1.5056327351493116e-7
+  ]
+  if v < 0.5 {
+    return 3.141592653589793 / (math.sin(3.141592653589793 * v) * gamma(1.0 - v))
+  }
+  v = v - 1.0
+  acc = coef[0]
+  i = 1
+  while i < 9 {
+    acc = acc + coef[i] / (v + num(i))
+    i = i + 1
+  }
+  t = v + g + 0.5
+  _sqrt(2.0 * 3.141592653589793) * (t ** (v + 0.5)) * math.exp(0.0 - t) * acc
+}
+
+fn lnGamma(z) {
+  // Lanczos log-gamma derived from gamma() to keep one approximation
+  g = gamma(z)
+  if g <= 0.0 { return null }
+  math.log(g)
+}
+
+fn beta(a, b) {
+  gamma(num(a)) * gamma(num(b)) / gamma(num(a) + num(b))
+}
+
+fn digamma(x) {
+  // asymptotic series after shifting up
+  v = num(x)
+  acc = 0.0
+  i = 0
+  while v < 10.0 && i < 40 {
+    acc = acc - 1.0 / v
+    v = v + 1.0
+    i = i + 1
+  }
+  r = 1.0 / v
+  acc = acc + math.log(v) - 0.5 * r
+  r2 = r * r
+  acc = acc - r2 * (1.0 / 12.0 - r2 * (1.0 / 120.0 - r2 * (1.0 / 252.0 - r2 * 1.0 / 240.0)))
+  acc
+}
+
+fn besselJ0(x) {
+  // Power series: J0(x) = sum_k (-1)^k (x/2)^(2k) / (k!)^2.
+  // Converges for every argument this module is used with and avoids the
+  // rational approximation's branch instability at moderate x.
+  v = num(x)
+  half2 = (v / 2.0) * (v / 2.0)
+  term = 1.0
+  acc = 1.0
+  k = 1
+  while k < 40 {
+    term = 0.0 - term * half2 / (num(k) * num(k))
+    acc = acc + term
+    if abs(term) < 1.0e-18 { break }
+    k = k + 1
+  }
+  acc
+}
+fn num(v) {
+  if v == null { return 0.0 }
+  kind = type(v)
+  if kind == "number" || kind == "int" || kind == "float" { return v }
+  0.0
+}

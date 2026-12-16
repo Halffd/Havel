@@ -1,0 +1,201 @@
+You accidentally built something closer to “everything is a Python module” instead of what CPython actually does: different layers, different loading mechanisms, different trust levels.
+
+Let’s map your system to CPython properly, because right now you’re ~80% there and 20% away from something very clean.
+
+🔥 The Real Mapping (Your VM vs CPython)
+1. sys.modules → your VM global registry
+
+You already have this implicitly.
+
+api.setGlobal("Array", …)
+api.setGlobal("String", …)
+
+That’s basically your module cache.
+
+👉 Missing piece:
+You don’t have lazy loading / caching control. Everything is eagerly registered.
+
+2. Built-in modules → HostBridge layer
+
+This is where you finally fixed your mistake.
+
+In CPython:
+
+sys, gc, _thread = compiled into interpreter
+Direct access to runtime internals / OS
+
+In your VM:
+
+HostBridge = same role
+
+So this:
+
+clipboard.get
+window.close
+execute()
+
+👉 These are NOT modules
+👉 These are privileged built-ins exposed by the runtime
+
+You nailed this after cleanup.
+
+3. stdlib → pure VM modules (correct now)
+
+This is your:
+
+Math, String, Array, Object, Type, Regex
+
+Exactly like Python’s:
+
+math, string, collections, re
+
+Key property:
+✔ deterministic
+✔ no OS
+✔ no side effects outside VM
+
+You fixed this boundary properly.
+
+4. Extension modules (.so / .pyd) → your Host Services
+
+This is the part you haven’t fully weaponized yet.
+
+In CPython:
+
+os, socket, select → thin wrappers over C
+implemented as shared libraries
+
+In your system:
+
+FileSystemService
+ProcessService
+WindowService
+HotkeyService
+
+These are effectively:
+
+👉 your equivalent of C extensions
+
+But here’s the important difference:
+
+❗ Right now:
+
+They’re hardwired into HostBridge
+
+❗ In CPython:
+
+They are dynamically loadable modules
+
+⚠️ The Subtle Design Flaw You Still Have
+
+You fixed placement, but not loading semantics.
+
+Right now:
+
+Everything is pre-registered
+Everything is always available
+No isolation
+No permission model
+No lazy binding
+
+That’s fine for a prototype.
+It’s a bad idea long-term.
+
+💣 What You’re Missing (The Next Evolution)
+1. Lazy module loading (import system)
+
+Right now:
+
+everything exists at startup
+
+Better:
+
+use clipboard
+use window
+use * // all modules
+use io.* // import module functions directly into current scope
+
+→ triggers HostBridge binding
+
+Why this matters:
+
+startup time
+modular builds
+future sandboxing
+2. Capability / permission boundary
+
+Right now scripts can:
+
+deleteFile("/")
+sendKey("ALT+F4")
+
+No friction.
+
+CPython doesn’t solve this either (lol), but you can.
+
+You already have the perfect insertion point:
+
+HostBridge
+
+Just gate calls there.
+
+3. Service ≠ Module (still easy to mess up again)
+
+You fixed it conceptually, but enforce it structurally:
+
+Bad:
+
+api.registerFunction("clipboard.get", ...)
+
+Better:
+
+hostBridge.register("clipboard", ClipboardService)
+
+Then VM sees:
+
+clipboard.get()
+
+But stdlib never touches it.
+
+4. Dynamic extension loading (this is the big one)
+
+Right now all services are compiled in.
+
+CPython style:
+
+dlopen("libwindow.so")
+
+Your future:
+
+host.load("window")
+
+This gives you:
+
+plugin system
+optional features
+smaller core binary
+5. Async boundary (you half-fixed this)
+
+You moved:
+
+sleep → AsyncService
+
+Good.
+
+But:
+
+time.now
+
+You duplicated between:
+
+stdlib (timestamps)
+host (real time)
+
+That split is correct—but dangerous if inconsistent.
+
+Rule:
+
+stdlib = logical time
+host = wall clock / blocking / async
+
+Stick to it or you’ll create heisenbugs later.

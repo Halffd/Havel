@@ -1,0 +1,5 @@
+[package]
+name = "matrix"
+version = "1.0.0"
+description = "Linear algebra in Havel: dot, transpose, solve, inverse and determinant for vectors and matrices"
+license = "MIT"

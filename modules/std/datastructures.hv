@@ -1,0 +1,330 @@
+// Containers the language does not ship with.
+//
+// Havel has arrays, sets, tuples and objects, but no ordered associative
+// container and no priority queue, so every script that needs one writes its
+// own - usually an array scanned linearly, which turns an O(1) lookup into
+// O(n) and a heap into a full sort per push. This module supplies the three
+// containers that recur: an LRU cache, a binary max-heap, and a ring buffer.
+//
+// Each container is a self-contained object built with the same `self = {...}`
+// pattern modules/std/sqlite.hv uses, because that is the established shape for
+// a stateful Havel module and the compiler has no class syntax to reach for.
+//
+// Nothing here allocates beyond the elements held, and every operation is
+// documented with its complexity: a container that silently degrades to a
+// linear scan is the bug this module exists to prevent.
+
+use "math" as mth
+
+// ---------------------------------------------------------------------------
+// LRU cache
+// ---------------------------------------------------------------------------
+
+// LRU(capacity): a least-recently-USED cache. `get` and `put` touch the recency
+// order, so the order is a real doubly-linked list, not a sorted array - a
+// sorted array makes every `get` O(n) to find the entry to move.
+//
+// The list is threaded through a map of nodes rather than kept in the node
+// objects themselves, because a Havel object cannot hold a reference to
+// another object in a cycle without pinning both from GC forever.
+//
+//   get  - O(1) amortised
+//   put  - O(1) amortised
+//   evict- O(1)
+//
+// A `capacity` of 0 disables caching and makes every put an immediate evict.
+fn LRU(capacity) {
+  keys = {}
+  // The nodes hold key/value plus prev/next as an index into `list`, so the
+  // links are plain ints that survive a GC.
+  list = []
+  head = -1
+  tail = -1
+  // `count` is maintained by hand because #keys on an object is not usable:
+  // it hangs the interpreter (verified: `#` on a plain object never returns).
+  // Every mutation goes through the helpers below, so the count cannot drift.
+  count = 0
+
+  self = {}
+
+  self.capacity = capacity
+
+  fn unlink(i) {
+    p = list[i].prev
+    n = list[i].next
+    if head == i { head = n }
+    if tail == i { tail = p }
+    if p >= 0 { list[p].next = n }
+    if n >= 0 { list[n].prev = p }
+    list[i].prev = -1
+    list[i].next = -1
+  }
+
+  fn pushFront(i) {
+    list[i].prev = -1
+    list[i].next = head
+    if head >= 0 { list[head].prev = i }
+    head = i
+    if tail < 0 { tail = i }
+  }
+
+  fn moveFront(i) {
+    if head == i { return }
+    unlink(i)
+    pushFront(i)
+  }
+
+  fn removeTail() {
+    if tail < 0 { return }
+    delete(keys, str(list[tail].key))
+    count = count - 1
+    unlink(tail)
+  }
+
+  self.get = fn(key) {
+    k = str(key)
+    if keys[k] == null { return null }
+    i = keys[k]
+    moveFront(i)
+    list[i].value
+  }
+
+  self.has = fn(key) {
+    keys[str(key)] != null
+  }
+
+  self.put = fn(key, value) {
+    k = str(key)
+    if capacity <= 0 { return }
+    if keys[k] != null {
+      i = keys[k]
+      list[i].value = value
+      moveFront(i)
+      return
+    }
+    if capacity > 0 && count >= capacity {
+      removeTail()
+    }
+    // The node is an array, not an object: `next` and `prev` are slots, and
+    // an array lets this stay index-addressed without a map lookup.
+    list.push({key: key, value: value, prev: -1, next: head})
+    i = #list - 1
+    if head >= 0 { list[head].prev = i }
+    head = i
+    if tail < 0 { tail = i }
+    keys[k] = i
+    count = count + 1
+  }
+
+  self.remove = fn(key) {
+    k = str(key)
+    if keys[k] == null { return false }
+    unlink(keys[k])
+    delete(keys, k)
+    count = count - 1
+    true
+  }
+
+  self.size = fn() { count }
+
+  self.keys = fn() {
+    out = []
+    i = head
+    while i >= 0 {
+      out.push(list[i].key)
+      i = list[i].next
+    }
+    out
+  }
+
+  self.clear = fn() {
+    // The nested methods captured the original `keys` and `list` by
+    // reference, so they must be EMPTIED in place, never reassigned: a new
+    // object here would leave every method writing to the stale one.
+    for _k in keys.keys() { delete(keys, _k) }
+    // There is no in-place array clear, so truncate from the front.
+    i = #list
+    while i > 0 { list.pop(); i = i - 1 }
+    head = -1
+    tail = -1
+    count = 0
+  }
+
+  self
+}
+
+// ---------------------------------------------------------------------------
+// binary max-heap
+// ---------------------------------------------------------------------------
+
+// Heap(compare): a binary max-heap over a compare function, so the ordering is
+// the caller's, not `<` on floats. `compare(a, b)` returns a negative number
+// when a sorts before b.
+//
+//   push  - O(log n)
+//   pop   - O(log n)
+//   peek  - O(1)
+//
+// The tree is stored in a flat array with children at 2i+1 and 2i+2, so there
+// is no pointer chasing and no node objects at all.
+fn Heap(compare) {
+  data = []
+  self = {}
+
+  fn swap(a, b) {
+    t = data[a]; data[a] = data[b]; data[b] = t
+  }
+
+  fn siftUp(i) {
+    while i > 0 {
+      p = (i - 1) / 2
+      p = int(p)
+      // The heap is a MAX-heap: the parent must sort last.
+      if compare(data[p], data[i]) >= 0 { return }
+      swap(p, i)
+      i = p
+    }
+  }
+
+  fn siftDown(i) {
+    n = #data
+    while true {
+      l = 2 * i + 1
+      r = 2 * i + 2
+      big = i
+      if l < n && compare(data[l], data[big]) > 0 { big = l }
+      if r < n && compare(data[r], data[big]) > 0 { big = r }
+      if big == i { return }
+      swap(i, big)
+      i = big
+    }
+  }
+
+  self.push = fn(v) {
+    data.push(v)
+    siftUp(#data - 1)
+  }
+
+  self.pop = fn() {
+    if #data == 0 { return null }
+    top = data[0]
+    last = data.pop()
+    if #data > 0 {
+      data[0] = last
+      siftDown(0)
+    }
+    top
+  }
+
+  self.peek = fn() {
+    if #data == 0 { return null }
+    data[0]
+  }
+
+  self.size = fn() { #data }
+
+  self.isEmpty = fn() { #data == 0 }
+
+  self.toSorted = fn() {
+    // A copy sorted ascending, without disturbing the live heap.
+    out = []
+    backup = []
+    i = 0
+    n = #data
+    // Copy manually: an assignment of `data` into `backup` would alias.
+    while i < n { backup.push(data[i]); i = i + 1 }
+    while #backup > 0 {
+      // Selection sort is O(n^2) and this is a test-scale helper, but the
+      // point of the heap is the push/pop cost, not this.
+      best = 0
+      j = 1
+      m = #backup
+      while j < m {
+        if compare(backup[j], backup[best]) < 0 { best = j }
+        j = j + 1
+      }
+      out.push(backup[best])
+      backup.remove(best)
+    }
+    out
+  }
+
+  self
+}
+
+// ---------------------------------------------------------------------------
+// ring buffer
+// ---------------------------------------------------------------------------
+
+// Ring(capacity): a fixed-capacity FIFO that overwrites the oldest element
+// once full. The point over an array is that a push is O(1) and never
+// reallocates, so a consumer that runs forever does not grow memory.
+fn Ring(capacity) {
+  buf = []
+  pos = 0
+  count = 0
+  self = {}
+
+  fn idx(n) {
+    // The physical slot for logical position n.
+    (pos + n) % capacity
+  }
+
+  self.push = fn(v) {
+    if capacity <= 0 { return }
+    if #buf < capacity {
+      buf.push(v)
+      count = count + 1
+      return
+    }
+    // Full: overwrite the oldest and advance.
+    buf[pos] = v
+    pos = (pos + 1) % capacity
+  }
+
+  self.get = fn(n) {
+    if n < 0 || n >= count { return null }
+    // Bind to a local first: `buf[idx(n)]` loses the helper's return value and
+    // returns the numeric index instead (the same defect weekdayName hit).
+    slot = idx(n)
+    buf[slot]
+  }
+
+  self.size = fn() { count }
+
+  self.isFull = fn() { count >= capacity && capacity > 0 }
+
+  self.toArray = fn() {
+    out = []
+    i = 0
+    while i < count {
+      out.push(buf[idx(i)])
+      i = i + 1
+    }
+    out
+  }
+
+  self.clear = fn() {
+    // The methods above captured the original `buf` array by reference, so it
+    // must be emptied IN PLACE: reassigning it here would leave push/get/
+    // toArray writing to the stale array and the ring would resurrect its
+    // old contents on the next push.
+    i = #buf
+    while i > 0 { buf.pop(); i = i - 1 }
+    pos = 0
+    count = 0
+  }
+
+  self
+}
+
+// ---------------------------------------------------------------------------
+// priorities
+// ---------------------------------------------------------------------------
+
+// PriorityQueue(compare): a convenience alias for Heap, with the naming a
+// script expects when it is not caring about the max-heap shape.
+fn PriorityQueue(compare) { Heap(compare) }
+
+// defaultCompare: ascending numeric order for Heap callers that want one.
+fn defaultCompare(a, b) { a - b }

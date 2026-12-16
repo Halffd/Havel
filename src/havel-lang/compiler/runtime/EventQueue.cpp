@@ -158,6 +158,29 @@ void EventQueue::onEvent(EventType type, EventHandler handler) {
 }
 
 void EventQueue::processAll() {
+    // Re-entrancy guard. A handler that calls back into the VM reaches
+    // processAll() again through the VM's dispatch loop (which pumps
+    // pending events between chunks). Dispatching from inside a handler
+    // then nests one more VM call per queued event, and a timer that
+    // keeps firing while its own callback runs drives the stack into the
+    // call-depth limit (observed: 15,615 nested frames).
+    //
+    // The nested drain returns without dispatching; the outer drain's
+    // loop picks the remaining events up when it comes back around.
+    bool expected = false;
+    if (!dispatching_.compare_exchange_strong(expected, true,
+                                              std::memory_order_acq_rel)) {
+        return;
+    }
+
+    // The guard must be released on EVERY exit path, including the
+    // exceptions the handlers can throw (a handler that escapes would
+    // otherwise wedge the queue: no further event would ever dispatch).
+    struct DispatchGuard {
+        std::atomic<bool> &flag;
+        ~DispatchGuard() { flag.store(false, std::memory_order_release); }
+    } dispatch_guard{dispatching_};
+
     drainWakeup();
 
     std::unordered_map<uint8_t, EventHandler> local_handlers;

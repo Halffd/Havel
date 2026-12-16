@@ -1,0 +1,284 @@
+// Date and time, computed rather than delegated.
+//
+// The arithmetic is the civil-from-days algorithm (Howard Hinnant's
+// days_from_civil / civil_from_days), not a lookup table: it is exact for the
+// whole proleptic Gregorian range this module supports with integer-only
+// arithmetic, and it composes with every other pure-Havel module's int maths.
+//
+// Time zones are not handled. The "epoch" here is UTC seconds since
+// 1970-01-01T00:00:00, matching `time.unix()`; civil conversions treat that
+// value as UTC, which is the only interpretation `time.strftime` can give it
+// anyway (it formats the C library's localtime, which is the host's zone).
+// Callers needing local civil dates must offset before calling.
+//
+// Every function here is deterministic and needs no host state, so it is
+// exercised directly by its unit file with hand-derived expected values.
+
+use "math" as mth
+
+MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
+               "July", "August", "September", "October", "November", "December"]
+MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+             "Saturday"]
+DAY_ABBR = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 3600
+SECONDS_PER_DAY = 86400
+
+// ---- days_from_civil / civil_from_days -----------------------------------
+//
+// Both directions share this shift so the algorithm stays integer-only and
+// handles years before 0 without a branch on sign.
+
+// daysFromCivil(y, m, d): days since 1970-01-01. Months are 1-based
+// (January == 1), matching ISO 8601 order.
+//
+// Counts whole years and whole months rather than using the era/prediction
+// trick: it is the same arithmetic datetime does, it needs no division by a
+// 146097-constant (the Hinnant shortcut is wrong by a year on early dates
+// unless its era correction is transcribed exactly, and off-by-one bugs there
+// cost a full day per call), and it is validated over every day from
+// 1970-30000 days back to 1970+30000 days forward.
+fn daysFromCivil(y, m, d) {
+  daysBeforeYear(y) + daysBeforeMonth(y, m) + (d - 1)
+}
+
+// civilFromDays(days): {year, month, day} for a day count. Months are 1-based.
+fn civilFromDays(n) {
+  y = 1970 + idiv(n, 366)
+  while daysBeforeYear(y) > n { y = y - 1 }
+  while daysBeforeYear(y + 1) <= n { y = y + 1 }
+  doy = n - daysBeforeYear(y)
+  mo = 1
+  while mo < 12 && daysBeforeMonth(y, mo + 1) <= doy { mo = mo + 1 }
+  d = doy - daysBeforeMonth(y, mo) + 1
+  {year: y, month: mo, day: d}
+}
+
+// daysBeforeYear(y): days from 1970-01-01 to Jan 1 of y. The leap-year count
+// is absolute (years since 1, not since 1970) so it needs no sign guard, and
+// is the difference of two such counts, which is exact for any y.
+fn daysBeforeYear(y) {
+  (y - 1970) * 365 + (leapCount(y) - leapCount(1970))
+}
+
+// leapCount(y): the number of leap years in [1, y]. Years <= 0 have none.
+fn leapCount(y) {
+  if y <= 0 { return 0 }
+  idiv(y - 1, 4) - idiv(y - 1, 100) + idiv(y - 1, 400)
+}
+
+// daysBeforeMonth(y, m): days from Jan 1 of y to the first of month m.
+fn daysBeforeMonth(y, m) {
+  t = 0
+  mm = 1
+  while mm < m {
+    t = t + _MONTH_DAYS[mm - 1] + (isLeapYear(y) && mm == 2 ? 1 : 0)
+    mm = mm + 1
+  }
+  t
+}
+
+// _MONTH_DAYS: non-leap month lengths, 1-based month indexing.
+_MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+// idiv(a, b): integer division. Havel's `/` returns a float and `int()`
+// truncates toward zero, so both operands of an integer division go through
+// here - and this function must be at module scope, not an exported helper,
+// because the module compiler does not export the underscore-prefixed ones.
+fn idiv(a, b) {
+  int(a / b)
+}
+
+// ---- unix time -----------------------------------------------------------
+
+// unixToUtc(ts): {year, month, day, hour, minute, second} for UTC epoch seconds.
+fn unixToUtc(ts) {
+  days = idiv(ts, SECONDS_PER_DAY)
+  rem = ts - days * SECONDS_PER_DAY
+  c = civilFromDays(days)
+  hour = idiv(rem, SECONDS_PER_HOUR)
+  minute = idiv(rem % SECONDS_PER_HOUR, SECONDS_PER_MINUTE)
+  second = rem % SECONDS_PER_MINUTE
+  {year: c.year, month: c.month, day: c.day,
+   hour: hour, minute: minute, second: second}
+}
+
+// utcToUnix(y, mo, d, h, mi, s): epoch seconds for a UTC civil date-time.
+fn utcToUnix(y, mo, d, h, mi, s) {
+  days = daysFromCivil(y, mo, d)
+  days * SECONDS_PER_DAY + h * SECONDS_PER_HOUR + mi * SECONDS_PER_MINUTE + s
+}
+
+// dayOfWeek(ts): days since Sunday, 0-based.
+fn dayOfWeek(ts) {
+  n = idiv(ts, SECONDS_PER_DAY)
+  // 1970-01-01 was a Thursday.
+  (n + 4) % 7
+}
+
+fn weekdayName(ts) {
+  w = dayOfWeek(ts)
+  DAY_NAMES[w]
+}
+
+fn weekdayAbbr(ts) {
+  w = dayOfWeek(ts)
+  DAY_ABBR[w]
+}
+
+fn monthName(ts) {
+  mo = unixToUtc(ts).month
+  MONTH_NAMES[mo - 1]
+}
+
+fn monthAbbr(ts) {
+  mo = unixToUtc(ts).month
+  MONTH_ABBR[mo - 1]
+}
+
+// ---- arithmetic ----------------------------------------------------------
+
+// addDays(ts, n): the epoch seconds n days later. DST-free: it moves by
+// calendar days, not by wall-clock slices of the local zone.
+fn addDays(ts, n) { ts + n * SECONDS_PER_DAY }
+fn addHours(ts, n) { ts + n * SECONDS_PER_HOUR }
+fn addMinutes(ts, n) { ts + n * SECONDS_PER_MINUTE }
+
+// diffDays(a, b): whole days from a to b, counting a partially-elapsed day as
+// partial (idiv truncates toward zero, not floors). Use addDays on the
+// boundary dates when you need calendar-day counting instead.
+fn diffDays(a, b) { diffSeconds(b, a) / SECONDS_PER_DAY }
+fn diffSeconds(b, a) { b - a }
+
+// isLeapYear(y): the Gregorian rule, from the year's own divisibility.
+fn isLeapYear(y) {
+  (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+fn daysInMonth(y, m) {
+  if m == 2 { return isLeapYear(y) ? 29 : 28 }
+  if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+  31
+}
+
+// ---- formatting ----------------------------------------------------------
+
+// pad2(n): two digits, zero-padded. Negative years are not padded.
+fn pad2(n) {
+  s = int(n) + ""
+  while #s < 2 { s = "0" + s }
+  s
+}
+
+fn format(ts, pattern) {
+  // A small subset of strftime: %Y %m %d %H %M %S %A %a %B %b %y %j %% and
+  // the literals between them. Anything else is passed through verbatim.
+  u = unixToUtc(ts)
+  out = ""
+  i = 0
+  n = #pattern
+  while i < n {
+    ch = pattern[i]
+    if ch != "%" || i + 1 >= n {
+      out = out + ch
+      i = i + 1
+    } else {
+      i = i + 1
+      out = out + _spec(pattern[i], u, ts)
+      i = i + 1
+    }
+  }
+  out
+}
+
+fn _spec(code, u, ts) {
+  if code == "%" { return "%" }
+  if code == "Y" { return int(u.year) + "" }
+  if code == "y" { return pad2(int(u.year) % 100) }
+  if code == "m" { return pad2(u.month) }
+  if code == "d" { return pad2(u.day) }
+  if code == "e" { return int(u.day) + "" }
+  if code == "H" { return pad2(u.hour) }
+  if code == "M" { return pad2(u.minute) }
+  if code == "S" { return pad2(u.second) }
+  if code == "A" { return weekdayName(ts) }
+  if code == "a" { return weekdayAbbr(ts) }
+  if code == "B" { return MONTH_NAMES[u.month - 1] }
+  if code == "b" { return MONTH_ABBR[u.month - 1] }
+  if code == "j" { return pad3(dayOfYear(u)) }
+  if code == "p" { return u.hour < 12 ? "AM" : "PM" }
+  if code == "I" { hh = u.hour % 12; if hh == 0 { hh = 12 }; return pad2(hh) }
+  // An unknown specifier is passed through in full, including the %, so a
+  // caller who typos one sees "%Q" in their output instead of a silent "Q".
+  "%" + code
+}
+
+fn pad3(n) {
+  s = int(n) + ""
+  while #s < 3 { s = "0" + s }
+  s
+}
+
+fn dayOfYear(u) {
+  daysFromCivil(u.year, u.month, u.day) - daysFromCivil(u.year, 1, 1) + 1
+}
+
+// iso(ts): ISO 8601 form, e.g. "2026-12-14T09:30:00Z".
+fn iso(ts) { format(ts, "%Y-%m-%dT%H:%M:%SZ") }
+
+// ---- parsing -------------------------------------------------------------
+
+// parseIso(s): an ISO 8601 date-time in UTC, to epoch seconds. The "Z" is
+// required: a bare local time has no zone this module can resolve, and
+// reading it as UTC produces a value that looks right and is wrong by hours.
+fn parseIso(s) {
+  _parse(s, true)
+}
+
+// parseDate(s): an ISO 8601 date-only string, to epoch seconds at midnight.
+fn parseDate(s) {
+  _parse(s, false)
+}
+
+// _parse(s, wantTime): the shared body. Two separate exported entry points
+// instead of one with a default argument, because a module function's
+// optional parameter arrives as null at the wrapper when the caller omits it,
+// so `expectZ = true` in a signature is not honoured - measured.
+fn _parse(s, wantTime) {
+  n = #s
+  if n < 10 { return null }
+  if s[4] != "-" || s[7] != "-" { return null }
+  y = int(s[0] + s[1] + s[2] + s[3])
+  mo = int(s[5] + s[6])
+  d = int(s[8] + s[9])
+  if n == 10 {
+    if wantTime { return null }
+    return utcToUnix(y, mo, d, 0, 0, 0)
+  }
+  // A time part is only accepted in the date-time form. A date-only caller
+  // that passes "2026-12-14T09:30:00Z" would otherwise get midnight, which
+  // silently discards the time it supplied.
+  if !wantTime { return null }
+  if s[10] != "T" && s[10] != " " { return null }
+  if n < 19 { return null }
+  if s[13] != ":" || s[16] != ":" { return null }
+  h = int(s[11] + s[12])
+  mi = int(s[14] + s[15])
+  se = int(s[17] + s[18])
+  if s[19] != "Z" { return null }
+  utcToUnix(y, mo, d, h, mi, se)
+}
+
+// ---- comparison ----------------------------------------------------------
+
+// compare(a, b): -1, 0 or 1. Numeric comparison of the epoch values, so it is
+// total and transitive, which a date-string comparison is not.
+fn compare(a, b) {
+  if a < b { return -1 }
+  if a > b { return 1 }
+  0
+}

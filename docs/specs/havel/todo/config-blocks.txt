@@ -1,0 +1,128 @@
+On bytecode VM support this:
+Declarative configuration blocks with expression support:
+
+```havel
+// Basic config section
+general {
+  log = true
+  name = "my-config"
+}
+
+// Expression evaluation
+let brightnessStep = 2
+brightness {
+  step = num(brightnessStep) / 10  // 0.2
+  current = brightnessManager.getBrightness()
+}
+
+// Hyprland-style arguments
+monitor "HDMI-0" "primary" {
+  brightness = 0.8
+  enabled = true
+}
+
+// Access via config
+print(config.general.log)           // true
+print(config.brightness.step)       // 0.2
+print(config.monitor.brightness)    // 0.8
+// config gets automaticly saved from config blocks
+```
+Config changes that get automatically saved with debounce:
+
+```havel
+config.debounce(800)
+// Multiple config changes trigger single save
+config.set("General.Key1", "value1")
+config.set("General.Key2", "value2")
+config.set("General.Key3", "value3")
+
+// Force immediate save
+config.save()
+
+// Batch mode
+config.begin()
+config.set("A", "1", true)
+config.set("B", "2", true)
+config.end()  // Single save
+
+Complete mode system to bytecode VM
+### Modes Condition Functions
+
+Define conditions once, reuse everywhere:
+
+```havel
+// Define reusable conditions
+let isGame = (class in config.gaming.classes || title in config.gaming.titles)
+          && !(class in config.gaming.exclude)
+
+let isTerminal = exe in ["kitty", "alacritty", "wezterm",
+                         "gnome-terminal", "tilix", "xterm"]
+
+// Use in modes
+mode gaming {
+    condition = isGame()
+    enter { 
+      print("Entering gaming mode")
+      run("discord")
+    }
+}
+
+mode terminal {
+    condition = isTerminal()
+    enter { 
+        print("Entering terminal mode")
+        window.opacity(0.8)
+    }
+}
+
+F1 if mode == "terminal" {
+    print("Terminal mode is active")
+}
+F2 if mode == "gaming" && title == "Minecraft" {
+    window.fullscreen()
+    print("Minecraft detected")
+}
+```
+
+---
+
+### Mode Groups
+
+Batch operations on multiple modes:
+
+```havel
+group "productivity" {
+    modes: ["coding", "terminal", "typing"]
+
+    on enter {
+        brightness(80)
+        workspace.set(2)
+    }
+}
+
+// Apply to all modes in group
+for mode in group.productivity {
+    mode.enter {
+        do_not_disturb(true)
+    }
+}
+```
+
+---
+
+### Temporary Mode Overrides
+
+High-priority temporary modes:
+
+```havel
+// Higher priority overrides other modes
+mode meeting {
+    condition = exe == "zoom" || exe == "teams"
+    priority = 10  // Higher than normal modes
+
+    enter {
+        notify("Meeting mode: muted notifications")
+        do_not_disturb(true)
+    }
+}
+```

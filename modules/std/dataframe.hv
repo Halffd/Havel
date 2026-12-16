@@ -1,0 +1,516 @@
+// dataframe.hv — tabular data in Havel, over array and object
+//
+// A DataFrame is a list of objects with a shared key set, and every operation
+// here is written on those primitives. There is no pandas, no numpy, no Python:
+// the groupBy aggregation, the join loop and the describe statistics are loops
+// in this file, which is the whole point.
+//
+// The conventions follow the repo's language rules: `fn` on every class method,
+// no explicit `self`, implicit return of the last expression.
+
+use "math"
+
+// ============================================================
+// Series — one column of numbers
+// ============================================================
+
+class Series {
+  name, values
+
+  fn @(values, name = null) {
+    @values = values
+    @name = name
+  }
+
+  fn at(i) { @values[i] }
+
+  fn length() { #@values }
+
+  fn sum() {
+    acc = 0.0
+    i = 0
+    while i < #@values { acc = acc + @values[i]; i = i + 1 }
+    acc
+  }
+
+  fn mean() {
+    if #@values == 0 { return null }
+    @sum() / #@values
+  }
+
+  fn min() {
+    if #@values == 0 { return null }
+    m = @values[0]
+    i = 1
+    while i < #@values {
+      if @values[i] < m { m = @values[i] }
+      i = i + 1
+    }
+    m
+  }
+
+  fn max() {
+    if #@values == 0 { return null }
+    m = @values[0]
+    i = 1
+    while i < #@values {
+      if @values[i] > m { m = @values[i] }
+      i = i + 1
+    }
+    m
+  }
+
+  // Population variance and its square root, in Havel.
+  fn variance() {
+    n = #@values
+    if n == 0 { return null }
+    mu = @mean()
+    acc = 0.0
+    i = 0
+    while i < n {
+      d = @values[i] - mu
+      acc = acc + d * d
+      i = i + 1
+    }
+    acc / n
+  }
+
+  fn stdev() {
+    v = @variance()
+    if v == null { return null }
+    math.sqrt(v)
+  }
+}
+
+// ============================================================
+// DataFrame — objects sharing a key set
+// ============================================================
+
+class DataFrame {
+  rows, columns
+
+  fn @(rows, columns = null) {
+    @rows = rows
+    @columns = columns
+    if @columns == null {
+      @columns = []
+      if #rows > 0 {
+        i = 0
+        for k in sorted(keys(rows[0])) {
+          @columns.push(k)
+        }
+      }
+    }
+  }
+
+  fn length() { #@rows }
+
+  fn at(i) { @rows[i] }
+
+  fn column(name) {
+    out = []
+    i = 0
+    while i < #@rows { out.push(@rows[i][name]); i = i + 1 }
+    out
+  }
+
+  fn series(name) {
+    Series(@column(name), name)
+  }
+
+  // project(): a new frame with only the named columns. Named `project`
+  // because `select` is reserved in method position.
+  fn project(columns) {
+    out = []
+    i = 0
+    while i < #@rows {
+      row = {}
+      j = 0
+      while j < #columns {
+        c = columns[j]
+        if row has c { row[c] = @rows[i][c] } else { row[c] = null }
+        j = j + 1
+      }
+      out.push(row)
+      i = i + 1
+    }
+    DataFrame(out, columns)
+  }
+
+  // filter(fn): keep the rows the callback returns true for.
+  fn filter(f) {
+    out = []
+    i = 0
+    while i < #@rows {
+      if f(@rows[i]) { out.push(@rows[i]) }
+      i = i + 1
+    }
+    DataFrame(out, @columns)
+  }
+
+  // map(fn): apply f to each ROW, collecting the results.
+  fn map(f) {
+    out = []
+    i = 0
+    while i < #@rows { out.push(f(@rows[i])); i = i + 1 }
+    out
+  }
+
+  // groupBy(column): an object whose keys are the column's distinct values and
+  // whose values are the rows sharing that value. Insertion order is the first
+  // appearance of each key, which is what a reader expects.
+  fn groupBy(column) {
+    groups = []
+    keys = []
+    i = 0
+    while i < #@rows {
+      row = @rows[i]
+      key = str(row[column])
+      // Find this key's slot, appending a new one the first time it is seen.
+      // An array accumulator (rather than an object with array values) keeps
+      // every push on a local name, which is what Havel's method calls need.
+      slot = -1
+      x = 0
+      while x < #keys {
+        if keys[x] == key { slot = x }
+        x = x + 1
+      }
+      if slot < 0 {
+        keys.push(key)
+        groups.push([row])
+      } else {
+        groups[slot].push(row)
+      }
+      i = i + 1
+    }
+    // Convert to the object a caller expects. Built as one literal from two
+    // parallel arrays, so no subscripted method call and no empty-literal
+    // followed by statements.
+    out = {}
+    x = 0
+    while x < #keys { out[keys[x]] = groups[x]; x = x + 1 }
+    out
+  }
+
+  // join(other, onColumn, how): a hash join. onColumn is a name present in both,
+  // matched by string equality. Supported how values are "inner" and "left".
+  fn join(other, onColumn, how = "inner") {
+    // Index the right side by its join key. Two parallel arrays rather than an
+    // object keyed by the join value: every push stays on a local name, which
+    // is what a Havel method call requires, and the key is a string that may
+    // contain anything without colliding with reserved words.
+    jkeys = []
+    jrows = []
+    j = 0
+    while j < #other.rows {
+      row = other.rows[j]
+      k = str(row[onColumn])
+      slot = -1
+      x = 0
+      while x < #jkeys {
+        if jkeys[x] == k { slot = x }
+        x = x + 1
+      }
+      if slot < 0 {
+        jkeys.push(k)
+        jrows.push([row])
+      } else {
+        jrows[slot].push(row)
+      }
+      j = j + 1
+    }
+    out = []
+    i = 0
+    while i < #@rows {
+      left = @rows[i]
+      k = str(left[onColumn])
+      candidates = []
+      slot = -1
+      x = 0
+      while x < #jkeys {
+        if jkeys[x] == k { slot = x }
+        x = x + 1
+      }
+      if slot >= 0 { candidates = jrows[slot] }
+      if #candidates == 0 {
+        if how == "left" {
+          merged = {}
+          x = 0
+          while x < #@columns { merged[@columns[x]] = left[@columns[x]]; x = x + 1 }
+          y = 0
+          while y < #other.columns {
+            c = other.columns[y]
+            if c != onColumn {
+              if merged has c {
+              } else {
+                merged[c] = null
+              }
+            }
+            y = y + 1
+          }
+          out.push(merged)
+        }
+      } else {
+        m = 0
+        while m < #candidates {
+          merged = {}
+          x = 0
+          while x < #@columns { merged[@columns[x]] = left[@columns[x]]; x = x + 1 }
+          y = 0
+          while y < #other.columns {
+            c = other.columns[y]
+            if c != onColumn { merged[c] = candidates[m][c] }
+            y = y + 1
+          }
+          out.push(merged)
+          m = m + 1
+        }
+      }
+      i = i + 1
+    }
+    DataFrame(out, columnsOf(out, @columns, other.columns, onColumn))
+  }
+
+  // describe(column): count/mean/min/max/stdev of one column, as an object.
+  fn describe(column) {
+    s = @series(column)
+    {
+      count: #s.values,
+      mean: s.mean(),
+      min: s.min(),
+      max: s.max(),
+      stdev: s.stdev()
+    }
+  }
+
+  // sortBy(column): ascending sort, stable in the sense that equal keys keep
+  // their input order (a hand-written insertion sort, so no library call).
+  fn sortBy(column) {
+    out = _copyRows(@rows)
+    n = #out
+    i = 1
+    while i < n {
+      key = out[i]
+      j = i - 1
+      while j >= 0 && out[j][column] > key[column] {
+        out[j + 1] = out[j]
+        j = j - 1
+      }
+      out[j + 1] = key
+      i = i + 1
+    }
+    DataFrame(out, @columns)
+  }
+}
+
+// ============================================================
+// module functions
+// ============================================================
+
+// readCsv(text): parse CSV into a DataFrame. The header row names the columns;
+// values are kept as text, so numeric work goes through num() explicitly.
+fn readCsv(text) {
+  lines = []
+  rest = text
+  // split on newlines without regex, so the parser stays simple and the
+  // behaviour is visible here
+  while #rest > 0 {
+    nl = indexOf(rest, "\n")
+    if nl < 0 {
+      lines.push(rest)
+      rest = ""
+    } else {
+      lines.push(rest[0:nl])
+      rest = rest[nl + 1:]
+    }
+  }
+  if #lines == 0 { return DataFrame([], []) }
+  header = splitLine(lines[0])
+  // A header row whose cells are all blank (empty or whitespace-only input)
+  // names no columns. splitLine returns [""] for "", so the test is on the
+  // cell content, not the cell count.
+  if #header == 1 && header[0].trim() == "" { return DataFrame([], []) }
+  rows = []
+  i = 1
+  while i < #lines {
+    if #lines[i] > 0 {
+      cells = splitLine(lines[i])
+      row = {}
+      c = 0
+      while c < #header && c < #cells {
+        row[header[c]] = cells[c]
+        c = c + 1
+      }
+      rows.push(row)
+    }
+    i = i + 1
+  }
+  DataFrame(rows, header)
+}
+
+// writeCsv(df): the inverse, producing text with a header row.
+fn writeCsv(frame) {
+  if #frame.rows == 0 { return "" }
+  out = joinCells(frame.columns)
+  i = 0
+  while i < #frame.rows {
+    cells = []
+    c = 0
+    while c < #frame.columns {
+      v = frame.rows[i][frame.columns[c]]
+      if v == null { cells.push("") } else { cells.push(str(v)) }
+      c = c + 1
+    }
+    out = out + "\n" + joinCells(cells)
+    i = i + 1
+  }
+  out
+}
+
+// fromColumns(columns): build a frame from an object of parallel arrays.
+fn fromColumns(data) {
+  keys = sorted(keys(data))
+  n = #data[keys[0]]
+  rows = []
+  i = 0
+  while i < n {
+    row = {}
+    k = 0
+    while k < #keys {
+      row[keys[k]] = data[keys[k]][i]
+      k = k + 1
+    }
+    rows.push(row)
+    i = i + 1
+  }
+  DataFrame(rows, keys)
+}
+
+// toColumns(df): the inverse - an object of parallel arrays.
+fn toColumns(frame) {
+  out = {}
+  c = 0
+  while c < #frame.columns {
+    out[frame.columns[c]] = frame.column(frame.columns[c])
+    c = c + 1
+  }
+  out
+}
+
+// ============================================================
+// helpers
+// ============================================================
+
+fn columnsOf(rows, leftColumns, rightColumns, onColumn) {
+  out = []
+  c = 0
+  while c < #leftColumns { out.push(leftColumns[c]); c = c + 1 }
+  c = 0
+  while c < #rightColumns {
+    name = rightColumns[c]
+    if name != onColumn {
+      found = false
+      x = 0
+      while x < #out {
+        if out[x] == name { found = true }
+        x = x + 1
+      }
+      if !found { out.push(name) }
+    }
+    c = c + 1
+  }
+  out
+}
+
+fn _copyRows(rows) {
+  out = []
+  i = 0
+  while i < #rows { out.push(rows[i]); i = i + 1 }
+  out
+}
+
+fn splitLine(line) {
+  cells = []
+  cell = ""
+  i = 0
+  while i < #line {
+    ch = line[i]
+    if ch == "\"" {
+      // a quoted cell: take content verbatim until the closing quote
+      i = i + 1
+      content = ""
+      while i < #line && line[i] != "\"" {
+        content = content + line[i]
+        i = i + 1
+      }
+      cell = content
+    } else if ch == "," {
+      cells.push(cell)
+      cell = ""
+    } else {
+      cell = cell + ch
+    }
+    i = i + 1
+  }
+  cells.push(cell)
+  cells
+}
+
+fn joinCells(cells) {
+  out = ""
+  i = 0
+  while i < #cells {
+    if i > 0 { out = out + "," }
+    v = cells[i]
+    // quote only when the value itself contains a comma or a quote
+    if indexOf(v, ",") >= 0 || indexOf(v, "\"") >= 0 {
+      out = out + "\"" + replaceAll(v, "\"", "\"\"") + "\""
+    } else {
+      out = out + v
+    }
+    i = i + 1
+  }
+  out
+}
+
+fn indexOf(s, needle) {
+  if needle == "" { return 0 }
+  n = #needle
+  i = 0
+  while i + n <= #s {
+    j = 0
+    while j < n && s[i + j] == needle[j] { j = j + 1 }
+    if j == n { return i }
+    i = i + 1
+  }
+  -1
+}
+
+fn replaceAll(s, needle, replacement) {
+  if needle == "" { return s }
+  out = ""
+  i = 0
+  while i < #s {
+    if sub(s, i, #needle) == needle {
+      out = out + replacement
+      i = i + #needle
+    } else {
+      out = out + s[i]
+      i = i + 1
+    }
+  }
+  out
+}
+
+fn sub(s, start, length) {
+  if start < 0 { start = 0 }
+  if start + length > #s { length = #s - start }
+  if length <= 0 { return "" }
+  out = ""
+  i =0
+  while i < length {
+    out = out + s[start + i]
+    i = i + 1
+  }
+  out
+}

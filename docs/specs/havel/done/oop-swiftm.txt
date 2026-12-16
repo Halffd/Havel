@@ -1,0 +1,480 @@
+The clean model (don’t overthink it)
+
+Steal the Swift model. It’s one of the few that didn’t age badly:
+
+1. struct = value type (fast, dumb, predictable)
+struct Point {
+  x, y
+}
+
+let a = Point { x: 10, y: 20 }
+let b = a
+
+b.x = 99
+
+// a.x is still 10
+
+Characteristics:
+
+copied on assignment
+fixed layout (you can optimize this hard in the VM)
+no inheritance
+minimal magic
+ideally no dynamic fields
+
+This maps perfectly to:
+
+geometry (Point, Rect)
+colors
+layout data
+anything hot-path
+2. class = reference type (stateful, shared, behavioral)
+class Window {
+  x, y
+
+  fn moveTo(x, y) {
+    self.x = x
+    self.y = y
+  }
+}
+
+let a = Window()
+let b = a
+
+b.moveTo(50, 50)
+
+// a ALSO moved
+
+Characteristics:
+
+shared reference
+identity matters
+methods matter
+extensibility matters
+future: events, hooks, maybe inheritance
+
+This maps to:
+
+windows
+apps
+input handlers
+anything with lifecycle
+Why this split is actually important (not just aesthetic)
+
+Because your domain (WM scripting) has two completely different performance profiles:
+
+Hot path (needs structs)
+layout calculations
+tiling algorithms
+collision / bounds checks
+
+If you make these classes → you get:
+
+pointer chasing
+heap pressure
+cache misses
+
+Congrats, your WM stutters when resizing windows 👍
+
+Control layer (needs classes)
+reacting to events
+managing windows
+scripting behavior
+
+If you make these structs → you get:
+
+accidental copies
+state bugs
+“why didn’t my window move” moments
+
+Your current instinct (keep struct, maybe add class later)
+
+This is the only dangerous take you had.
+
+“we’ll add class later if needed”
+
+That’s how languages end up with:
+
+half-baked type systems
+inconsistent semantics
+migration pain
+
+If you know you’ll need reference types (you will), define them early.
+
+Minimal, sane design (no feature creep)
+
+Start with:
+
+struct
+value semantics
+fixed fields
+no inheritance
+maybe methods (but no dynamic dispatch needed)
+class
+reference semantics
+methods
+no inheritance yet (seriously, delay this)
+no monkey patching
+no runtime shape changes
+
+That’s it.
+
+No:
+
+traits
+interfaces
+metaclasses
+Ruby wizardry
+
+You don’t need any of that yet.
+
+One more important call (you didn’t mention it)
+Mutation syntax must reflect semantics
+
+This is where most languages screw up.
+
+If both look identical:
+
+a = b
+
+But behave differently depending on type…
+
+You’re relying on the programmer remembering invisible rules.
+
+That’s fragile.
+
+Consider making it explicit later:
+
+maybe copy keyword
+or immutable-by-default structs
+
+Not urgent, but don’t ignore it forever.
+
+Final take
+Keep struct → for speed and data
+Add class → for identity and behavior
+Do NOT mix the two models
+
+
+you don’t have a type system yet — you have a runtime value model pretending to be one.
+
+So yeah, “compile-time structs” sounds illegal in your current setup… but it’s not. You just need to stop thinking in binaries (dynamic vs static) and think in representation strategies.
+
+First: kill this confusion
+
+“If it has variables + functions is it a class?”
+
+No.
+
+That’s just:
+
+an object with methods
+
+Right now your system is basically:
+
+everything = Map<String, Value>
+
+Which means:
+
+“object” = map
+“module” = map
+“namespace” = map
+“fake struct” = map
+
+That’s your real issue. Not syntax.
+
+What you actually need
+
+You need multiple internal object representations, even if the language stays dynamic.
+
+Think like this:
+
+Concept	User syntax	Runtime representation
+struct	struct	fixed layout (array/slots)
+class instance	class	object with methods + fields
+map/object	{}	hash map
+module	module	frozen map / namespace
+
+Same language. Different storage.
+
+“Compile-time struct” in a dynamic VM?
+
+Totally doable. You just fake it.
+
+Step 1 — Define struct types at runtime (but lock them)
+struct Point { x, y }
+
+Internally:
+
+struct StructType {
+  name: "Point"
+  fields: ["x", "y"]
+  fieldIndex: { "x": 0, "y": 1 }
+}
+Step 2 — Instances are NOT maps
+let p = Point { x: 10, y: 20 }
+
+Internally:
+
+struct StructInstance {
+  type: Point
+  data: [10, 20]   // indexed, not hashed
+}
+
+No string lookup. No hash. Just index.
+
+Step 3 — Access becomes indexed
+p.x
+
+Instead of:
+
+map["x"]   // slow
+
+You do:
+
+data[0]    // fast
+Key insight
+
+“compile-time struct” doesn’t mean static language
+it means layout known before execution of that code path
+
+Even in an interpreter.
+
+What about your current map-objects?
+
+Keep them.
+
+But stop pretending they’re everything.
+
+Right now you have:
+let obj = { x: 10 }
+
+That stays:
+
+dynamic
+flexible
+slow-ish
+
+Good for:
+
+configs
+JSON-like stuff
+scripting glue
+So where does class fit?
+
+If you add class, it should NOT be “map with functions”.
+
+That’s what you already have.
+
+Make it intentional:
+
+Class = structured object + behavior
+
+Internally:
+
+struct ClassInstance {
+  fields: vector<Value>     // like struct (fast-ish)
+  methods: pointer to class
+}
+
+So:
+
+fields → indexed (like struct)
+methods → looked up via class
+Do this:
+
+Keep {} → map (current behavior)
+Add struct → optimized layout
+Later add class → structured + methods
+Keep modules as maps
+Brutal truth
+
+If you don’t do this separation:
+
+your VM will stay slow
+everything will be “kind of dynamic”
+optimization becomes impossible
+bugs become “why is this key missing at runtime”
+
+If you do it:
+
+hot paths become fast (structs)
+behavior becomes clean (classes)
+scripting stays flexible (maps)
+One warning (important)
+
+Don’t do this halfway.
+
+If struct internally still uses a map:
+
+you gained syntax, not performance
+
+And now you have two systems that behave the same but confuse users.
+
+Bottom line
+You can have “compile-time structs” in a dynamic VM → it’s about layout, not typing
+Not everything with fields + functions is a class → that’s just your current map abuse
+Keep maps, but demote them to “dynamic object”
+Add:
+struct → fixed layout
+class → reference + behavior
+
+Right now you have 3 overlapping concepts pretending to be 1:
+
+1. Host functions
+print()
+struct.define()
+2. Objects-as-maps (your current runtime reality)
+obj.foo = 123
+obj["bar"] = 456
+3. “Modules” (also maps)
+struct.define
+array.map
+system.gc
+
+These are ALL the same thing under the hood:
+
+std::unordered_map<string, Value>
+
+But your compiler treats them differently depending on mood.
+
+That’s the root problem.
+
+🧠 The uncomfortable truth
+
+You don’t actually have:
+
+structs
+classes
+modules
+
+You have:
+
+dynamic objects + some special-cased names
+
+Everything else is illusion.
+
+🧭 So what should you do?
+Option A (clean, scalable): embrace the reality
+
+Unify everything as objects + functions
+
+Then layer syntax on top.
+
+Example mental model:
+// everything is an object
+struct   // object
+array    // object
+system   // object
+
+// everything inside is just fields
+struct.define   // function
+array.map       // function
+
+Then your compiler rule becomes:
+
+Member call = evaluate object → lookup property → call result
+
+No special casing.
+
+💣 Your current mistake
+
+You’re doing this:
+
+if (receiver == "struct") {
+  emit CALL_HOST "struct.define"
+}
+
+That does not scale.
+
+You’ll end up with:
+
+if (receiver == "array") ...
+if (receiver == "system") ...
+if (receiver == "window") ...
+if (receiver == "god_object") ...
+
+Congrats, you just reinvented hardcoded scripting.
+
+🧠 Better approach (seriously do this)
+
+You already have:
+
+HostFunctionRef { name }
+
+So lean into it:
+
+At runtime:
+struct = {
+  define: HostFunctionRef("struct.define"),
+  new: HostFunctionRef("struct.new")
+}
+Then compiler:
+struct.define("Point", ["x", "y"])
+
+becomes:
+
+LOAD_GLOBAL "struct"
+OBJECT_GET "define"
+CALL (generic)
+And VM:
+if (callee is HostFunctionRef) → CALL_HOST
+else → CALL
+
+💥 Done. No special cases. Ever.
+
+🚫 Kill this immediately
+
+This part:
+
+static const std::unordered_set<std::string> host_functions = {
+  "print", "struct.define", ...
+};
+
+This is fragile garbage long-term.
+
+Why?
+
+You now have two sources of truth
+VM registration
+Compiler list
+They WILL desync
+Bugs will be “function exists but compiler doesn’t know it”
+
+You already felt that pain.
+
+🧩 About your original question (struct vs class)
+
+Now that we see the real system:
+
+Your current “struct” is:
+just a namespace for host functions
+not a real type system feature yet
+
+So calling it struct is… kinda fake right now.
+
+💡 What you should do
+Phase 1 (now)
+Everything = object + function
+
+Phase 2 (real structs)
+
+Add syntax:
+
+struct Point { x, y }
+
+Compile to:
+
+type descriptor
+fixed field layout
+optimized storage
+
+That’s when “struct” actually earns its name.
+
+Phase 3 classes
+shared mutable state
+methods
+no inheritance yet
+class Window {
+  fn move() {}
+}

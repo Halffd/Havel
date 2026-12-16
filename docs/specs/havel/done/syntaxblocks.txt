@@ -1,0 +1,111 @@
+// Cuurrent:
+fn func(arg) {
+    if arg == null {
+        print "arg is null"
+        return null
+    }
+    for i in arg {
+        print i
+    }
+    return arg
+}
+suport this?
+fn func(arg):
+    if arg == null:
+        print "arg is null"
+        return null
+    for i in arg:
+        print i
+    return arg
+or
+fn func(arg)
+    if arg == null
+        print "arg is null"
+        null
+    for i in arg
+        print i
+    arg
+or 
+fn func(arg)
+    if arg == null then
+        print "arg is null"
+        return null
+    end
+    for i in arg do
+        print i
+    end
+    return arg
+end
+
+or
+fn func(arg):
+    if arg == null:
+        print "arg is null"
+        return null
+    end
+    for i in arg:
+        print i
+    end
+    return arg
+end
+or
+fn func(arg)
+    if arg == null
+        print "arg is null"
+        null
+    end
+    for i in arg
+        print i
+    end
+    arg
+end
+or
+fn func(arg)
+    if arg == null
+        print "arg is null"
+        null
+    ;
+    for i in arg print i
+    arg
+;
+
+or
+fn func(arg)
+    if arg == null
+        print "arg is null"
+        null
+    .
+    for i in arg print i
+    arg
+.
+or:
+fn func (arg)
+    if arg == null
+        do
+            (print "arg is null"
+            null)
+        do
+            for i in arg (print i)
+            arg
+or:
+fn func arg =
+    if arg == null
+        print "arg is null";
+        null
+    else
+        for i in arg do
+            print i
+        done
+        arg
+    end
+or:
+fn func arg
+    | arg == null ->
+        print "arg is null"
+        null
+    | else ->
+        for i in arg
+            print i
+        end
+        arg
+    end

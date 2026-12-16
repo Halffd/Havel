@@ -1,0 +1,5 @@
+[package]
+name = "sql"
+version = "1.0.0"
+description = "SQL query building: fluent SELECT/INSERT/UPDATE/DELETE with bound parameters over the sqlite ffi module"
+license = "MIT"

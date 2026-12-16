@@ -1,0 +1,906 @@
+This example actually reinforces the point.
+
+You already have:
+
+```havel
+go fn update() {
+  loop {
+    win = window.active()
+    [title_, class_, cmd, wid, wpid] =
+      [win.title, win.class, win.cmdline, win.id, win.pid]
+
+    if wid != lwid {
+      ...
+      modeEval(win)
+    }
+
+    sleep(1000)
+  }
+}
+```
+
+which means:
+
+```havel
+title_
+class_
+cmd
+wid
+wpid
+mode
+```
+
+are not VM-maintained reactive globals.
+
+They're script-maintained state.
+
+The script itself is the source of truth.
+
+So when you write:
+
+```havel
+Enter if title_ == "Chatterino" => ...
+```
+
+the natural implementation is:
+
+```text
+keypress
+  ↓
+evaluate title_ == "Chatterino"
+  ↓
+run action
+-> ungrab key when not
+```
+
+using whatever the current VM globals happen to be.
+
+No watcher needed.
+
+No dependency tracker needed.
+
+No `VAR_CHANGED`.
+
+No `WindowMonitorModule::setupDynamicWindowGlobals()`.
+
+---
+
+Likewise:
+
+```havel
+^v if title_ ~ "hatterino" => ...
+```
+
+is just:
+
+```text
+Ctrl+V
+  ↓
+condition callback
+  ↓
+title_ contains "hatterino" ?
+```
+
+Again, completely event-driven.
+
+---
+
+The only construct in your example that genuinely wants reactive behavior is:
+
+```havel
+when title_ ~ "hatterino" {
+  print("Chatterino is active")
+}
+```
+
+because that's saying:
+
+> Run this when the condition becomes true.
+
+That's exactly what `WatcherRegistry` was built for.
+
+---
+
+What's interesting is that your script is already implementing its own state transition detection:
+
+```havel
+if wid != lwid {
+  ...
+  modeEval(win)
+}
+```
+
+and inside:
+
+```havel
+if (...) && mode != "gaming" {
+    mode = "gaming"
+}
+else if mode != "default" {
+    mode = "default"
+}
+```
+
+This is already edge-triggered logic.
+
+You're manually doing:
+
+```text
+window change
+    ↓
+evaluate state
+    ↓
+detect transition
+    ↓
+run enter/exit actions
+```
+
+which is conceptually the same thing `WatcherRegistry` does.
+
+---
+
+So there are actually three condition systems visible here:
+
+### 1. Conditional hotkeys
+
+```havel
+^v if title_ ~ "hatterino"
+```
+
+Trigger:
+
+```text
+keypress
+```
+
+Evaluation:
+
+```text
+on demand
+```
+
+---
+
+### 2. Reactive `when`
+
+```havel
+when title_ ~ "hatterino"
+```
+
+Trigger:
+
+```text
+variable change
+```
+
+Evaluation:
+
+```text
+automatic re-evaluation
+```
+
+---
+
+### 3. Manual polling state machine
+
+```havel
+go fn update() {
+    ...
+    modeEval(win)
+}
+```
+
+Trigger:
+
+```text
+polling loop
+```
+
+Evaluation:
+
+```text
+manual
+```
+
+---
+
+And honestly, your script suggests something even more radical:
+
+If users are already writing:
+
+```havel
+go fn update() {
+    ...
+}
+```
+
+to derive state like:
+
+```havel
+mode
+title_
+class_
+```
+
+then the VM-level special globals:
+
+```cpp
+title
+class
+exe
+pid
+```
+
+look less essential than they first appeared.
+
+Because the script is already maintaining richer state than the host bridge.
+
+You have:
+
+```havel
+title_
+class_
+cmd
+wid
+wpid
+mode
+lastWin
+```
+
+which are more useful than the four hardcoded globals coming from `WindowMonitorModule`.
+
+That's why the architecture feels split:
+
+```text
+WindowMonitorModule
+    ↓
+title/class/exe/pid globals
+
+and
+
+update() script
+    ↓
+title_/class_/cmd/wid/wpid/mode
+```
+
+Two different sources of window state.
+
+If I were tracing architectural drift, I'd suspect the VM-global window variables are an older mechanism, while your current scripts are already evolving toward:
+
+```text
+window.active()
+      ↓
+user-defined state
+      ↓
+conditions
+      ↓
+hotkeys / when / modes
+```
+
+which removes a lot of special-case runtime machinery.
+
+Yes. Based on the flow you posted, there is a very important architectural conclusion:
+
+```text
+ConditionalHotkey
+    ↓
+hotkey.register_conditional
+    ↓
+hotkey_condition_callback_id
+    ↓
+ExecutionEngine::executeFrame()
+```
+
+is already a complete execution model.
+
+The condition callback is evaluated at the moment the hotkey goroutine runs.
+
+Nothing in that path touches:
+
+```text
+WatcherRegistry
+DependencyTracker
+VAR_CHANGED
+evaluateConditionBytecode()
+```
+
+which means conditional hotkeys are already architecturally separate from reactive conditions.
+
+---
+
+The thing that stands out now is this compiler coupling:
+
+```cpp
+when_condition_func_index_
+```
+
+because it is serving two unrelated purposes:
+
+### Purpose 1: Reactive `when`
+
+```havel
+when title_ ~ "hatterino" {
+    ...
+}
+```
+
+Needs:
+
+```text
+compile condition
+register watcher
+track dependencies
+re-evaluate on change
+edge trigger
+```
+
+---
+
+### Purpose 2: Conditional hotkeys
+
+```havel
+^v if title_ ~ "hatterino" => ...
+```
+
+Needs:
+
+```text
+compile condition
+store callback
+evaluate on keypress
+```
+
+That's it.
+
+---
+
+The interesting consequence is that your example script demonstrates that the VM window globals are no longer the center of the system.
+
+You have:
+
+```havel
+go fn update() {
+    win = window.active()
+
+    [title_, class_, cmd, wid, wpid] =
+        [win.title, win.class, win.cmdline, win.id, win.pid]
+
+    modeEval(win)
+}
+```
+
+and then all conditions reference:
+
+```havel
+title_
+class_
+mode
+wid
+wpid
+```
+
+not:
+
+```havel
+title
+class
+exe
+pid
+```
+
+So the actual data flow today looks more like:
+
+```text
+window.active()
+       ↓
+update()
+       ↓
+script state
+       ↓
+conditional hotkeys
+       ↓
+when blocks
+       ↓
+mode logic
+```
+
+rather than:
+
+```text
+WindowMonitorModule
+       ↓
+dynamic globals
+       ↓
+everything else
+```
+
+---
+
+That is why the architecture feels split.
+
+You effectively have:
+
+### Old model
+
+```text
+WindowMonitorModule
+    ↓
+title/class/exe/pid globals
+    ↓
+WatcherRegistry
+```
+
+### New model
+
+```text
+window.active()
+    ↓
+user code
+    ↓
+derived state
+    ↓
+conditions
+```
+
+And your script is already using the second model almost exclusively.
+
+---
+
+The other thing your example reveals is that `mode` is not really a runtime subsystem anymore.
+
+You derive it from window state:
+
+```havel
+modeEval(win)
+```
+
+which computes:
+
+```havel
+mode = "gaming"
+```
+
+or
+
+```havel
+mode = "default"
+```
+
+based on application state.
+
+Then hotkeys consume:
+
+```havel
++s if mode == "gaming" => ...
+```
+
+That means:
+
+```text
+window state
+    ↓
+modeEval()
+    ↓
+mode variable
+    ↓
+conditional hotkeys
+```
+
+which is much cleaner than:
+
+```text
+WindowMonitor
+    ↓
+ModeManager
+    ↓
+ConditionalHotkeyManager
+    ↓
+HotkeyManager
+```
+
+---
+
+So the architecture I would infer from the current codebase is:
+
+```text
+Reactive system
+---------------
+when condition { }
+signals
+watchers
+dependency tracking
+
+Hotkey system
+-------------
+key
+condition callback
+action callback
+
+Application state
+-----------------
+window.active()
+user-defined globals
+modeEval()
+```
+
+The hotkey side already looks close to the target architecture.
+
+The reactive side is the one that genuinely needs `WatcherRegistry`.
+
+The main remaining smell is that the compiler still treats them as cousins via `when_condition_func_index_`, even though at runtime they have become two completely different systems.
+
+
+
+
+
+
+I agree. Looking at the full pipeline, the surprising part isn't that conditional hotkeys exist—it's that they got pulled into the **WatcherRegistry / reactive condition infrastructure at all**.
+
+There are really **two completely different condition systems** here:
+
+### System A: Event-triggered hotkey gating
+
+```havel
+"a" if mode == "gaming" => click()
+```
+
+Compiles to:
+
+```text
+OS key press
+    ↓
+hotkeyManager
+    ↓
+evaluate condition callback
+    ↓
+run action or don't
+```
+
+That is a simple predicate.
+
+The condition only matters when the hotkey is pressed.
+
+No watcher.
+No dependency tracking.
+No edge detection.
+No VAR_CHANGED.
+No fiber suspension.
+
+Just:
+
+```cpp
+if (condition()) {
+    action();
+}
+```
+
+---
+
+### System B: Reactive `when`
+
+```havel
+when mode == "gaming" {
+    notify("Gaming mode")
+}
+```
+
+This is fundamentally different:
+
+```text
+variable changes
+    ↓
+dependency tracking
+    ↓
+watchers
+    ↓
+re-evaluate condition
+    ↓
+false → true edge
+    ↓
+run body
+```
+
+This genuinely needs:
+
+```cpp
+DependencyTracker
+WatcherRegistry
+evaluateConditionBytecode()
+VAR_CHANGED
+```
+
+because the trigger is not a key press.
+
+The trigger is a state transition.
+
+---
+
+## The architectural smell
+
+The compiler currently treats both as:
+
+```text
+condition expression
+    ↓
+compile function
+    ↓
+store function id
+```
+
+which looks similar.
+
+But after that they diverge completely.
+
+Yet the implementation has partially merged them.
+
+---
+
+The giveaway is here:
+
+```cpp
+compileWhenBlock()
+```
+
+special-cases:
+
+```cpp
+HotkeyBinding
+ConditionalHotkey
+HotkeyExpression
+```
+
+and then injects:
+
+```cpp
+when_condition_func_index_
+```
+
+into hotkey compilation.
+
+That's effectively saying:
+
+> "Hotkeys inside a when block become conditional hotkeys."
+
+Which is already a weird semantic transformation.
+
+---
+
+## What should probably happen
+
+A normal conditional hotkey:
+
+```havel
+"a" if mode == "gaming" => click()
+```
+
+should compile to something closer to:
+
+```text
+condition function
+action function
+↓
+hotkey.register_conditional
+```
+
+and stop there.
+
+Exactly what your host bridge already supports:
+
+```cpp
+hotkey.register_conditional(
+    key,
+    actionFn,
+    conditionFn
+);
+```
+
+The hotkey manager evaluates the condition on press.
+
+Done.
+
+---
+
+## The really suspicious part
+
+This section:
+
+```cpp
+g->hotkey_condition_callback_id = conditionCb;
+```
+
+is actually a clean design.
+
+The goroutine already owns:
+
+```cpp
+action callback
+condition callback
+```
+
+So the scheduler can do:
+
+```cpp
+if (condition()) {
+    run action
+}
+```
+
+when the key fires.
+
+That alone is sufficient.
+
+Nothing in that mechanism requires:
+
+```cpp
+WatcherRegistry
+DependencyTracker
+VAR_CHANGED
+```
+
+at all.
+
+---
+
+## Another clue
+
+Your dynamic globals:
+
+```cpp
+title
+class
+exe
+pid
+```
+
+exist primarily because of reactive conditions.
+
+They make perfect sense for:
+
+```havel
+when title == "Firefox" {
+    ...
+}
+```
+
+because the VM needs to know when the condition may have changed.
+
+But for:
+
+```havel
+F1 if title == "Firefox" => ...
+```
+
+you don't need notification.
+
+When F1 is pressed:
+
+```cpp
+current title?
+```
+
+evaluate
+
+```havel
+title == "Firefox"
+```
+
+right then.
+
+No watcher required.
+
+---
+
+## The likely historical evolution
+
+What I suspect happened:
+
+### Phase 1
+
+Conditional hotkeys:
+
+```havel
+"a" if expr => ...
+```
+
+implemented as runtime predicates.
+
+---
+
+### Phase 2
+
+Reactive `when` introduced.
+
+Needed:
+
+```cpp
+DependencyTracker
+WatcherRegistry
+VAR_CHANGED
+```
+
+---
+
+### Phase 3
+
+Compiler authors noticed both use:
+
+```cpp
+Expression
+```
+
+and started sharing infrastructure.
+
+Eventually:
+
+```cpp
+ConditionalHotkey
+```
+
+and
+
+```cpp
+WhenBlock
+```
+
+became partially entangled.
+
+---
+
+## The question I'd ask
+
+Can you find anywhere that:
+
+```cpp
+hotkey_condition_callback_id
+```
+
+causes a watcher to be registered?
+
+Because from the flow you posted:
+
+```text
+ConditionalHotkey
+    ↓
+condition function
+    ↓
+hotkey.register_conditional
+    ↓
+store callback on goroutine
+    ↓
+evaluate on keypress
+```
+
+already forms a complete system.
+
+If that's true, then conditional hotkeys don't need:
+
+```cpp
+WatcherRegistry
+DependencyTracker
+evaluateConditionBytecode()
+VAR_CHANGED
+```
+
+at all.
+
+Those belong exclusively to:
+
+```havel
+when condition {
+    ...
+}
+```
+
+In other words, the architecture naturally wants:
+
+```text
+ConditionalHotkey
+    ↓
+keypress-triggered predicate
+
+WhenBlock
+    ↓
+state-change-triggered predicate
+```
+
+and the fact that both currently travel through "condition function" bytecode is fine—but they should stop sharing machinery after compilation.

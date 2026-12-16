@@ -1,0 +1,170 @@
+// ocr.hv — PaddleOCR backend for Havel
+//
+// Ports src/engine/ocr.py from TeyvatTranslator. The source app runs
+// PaddleOCR's PP-OCRv6 "ch" profile, which recognizes both Simplified and
+// Traditional Chinese; the two scripts reuse one engine and differ only in
+// how a private lookup copy is normalized.
+//
+// Havel's std/ocr module is Tesseract-only. This module adds the PaddleOCR
+// path. Images arrive as base64 PNGs because the bridge converts strings and
+// lists natively but has no zero-copy binary path.
+//
+// Heavy work lives in Python (_hml_backend.py): py.run cannot return a value
+// and py.call only imports modules, so the bridge is py.import("_hml_backend").
+
+use py
+use json
+use "app/image" as image
+use "fs"
+
+// The shared Chinese profile from the source app's language_config.py.
+PADDLE_LANGUAGE = "ch"
+// Resolution contract from the source app's preprocessing.
+TARGET_MAX_SIDE = 1280
+MIN_SIDE = 900
+// PaddleOCR 3.x treats text below this confidence as noise.
+MIN_CONFIDENCE = 0.35
+
+_state = {ready: false, failed: null, handle: null, warmup: false, lastConfidence: 0, lastWords: []}
+_seq = 0
+
+// py.import materializes the backend's callables; a helper that returns null
+// (module absent, optional dependency missing) must not be fed to json.parse,
+// which throws on null.
+fn _parseJson(value) {
+  if value == null { return null }
+  if type(value) != "string" { return null }
+  if value == "" { return null }
+  json.parse(value)
+}
+
+fn _backend() {
+  if _state.handle != null { return _state.handle }
+  if _state.failed != null && _state.failed != "" { return null }
+  if !py.available() {
+    _state.failed = "py bridge unavailable"
+    return null
+  }
+  _h = py.import("_hml_backend")
+  if _h == null {
+    _state.failed = "_hml_backend not importable"
+    return null
+  }
+  _state.handle = _h
+  _h
+}
+
+fn available() {
+  _backend() != null
+}
+
+// Constructs the engine once; the same instance serves both scripts, exactly
+// as the source app specifies, so switching source language must not rebuild.
+fn init(sourceLang) {
+  if _state.ready { return _state.handle }
+  _h = _backend()
+  if _h == null { return null }
+  _status = _parseJson(_h.load_paddle())
+  if _status == null || !_status.ok {
+    _state.failed = _status != null && _status.error != null ? _status.error : "paddle load failed"
+    return null
+  }
+  _state.ready = true
+  _state.failed = null
+  _state.handle
+}
+
+fn backend() {
+  if _state.ready { return "PaddleOCR" }
+  "Tesseract"
+}
+
+fn close(engine) {
+  _state.ready = false
+  _state.handle = null
+  _h = _backend()
+  if _h != null { _h.unload_paddle() }
+  null
+}
+
+// The RGBA buffer is converted to a base64 PNG by walking the pixels in
+// Havel and encoding through json's base64 helper, then the Python side
+// decodes it and runs recognition.
+// The RGBA buffer is written to a temp PNG and the PATH is handed to Python,
+// which reads the bytes itself. The bridge converts strings and lists but has
+// no zero-copy binary path, and routing the bytes through a Havel string
+// would mangle them.
+fn _saveTempPng(frame) {
+  if frame == null { return null }
+  _tmp = "/tmp/havel_paddle_" + str(_seq) + ".png"
+  _seq += 1
+  if !image.save(frame, _tmp) { return null }
+  _tmp
+}
+
+// Recognizes text in a frame, returning the newline-joined lines. The raw
+// per-line scores and boxes are available through lastConfidence() and
+// lastWords(), mirroring std/ocr's interface.
+fn recognize(engine, frame) {
+  if engine == null || frame == null { return "" }
+  _h = _backend()
+  if _h == null { return "" }
+  _prepareFirstRun()
+  _path = _saveTempPng(frame)
+  if _path == null { return "" }
+  _result = _parseJson(_h.ocr_file(_path, frame.width, frame.height, TARGET_MAX_SIDE, MIN_SIDE))
+  fs.delete(_path)
+  if _result == null || !_result.ok {
+    _state.failed = _result != null && _result.error != null ? _result.error : "recognize failed"
+    return ""
+  }
+  _state.lastConfidence = _meanConfidence(_result.scores)
+  _state.lastWords = _buildWords(_result.lines, _result.scores)
+  _out = ""
+  i = 0
+  while i < #_result.lines {
+    _out = _out + (i > 0 ? "\n" : "") + str(_result.lines[i])
+    i = i + 1
+  }
+  _out
+}
+
+fn _meanConfidence(scores) {
+  if scores == null || #scores == 0 { return 0 }
+  total = 0
+  i = 0
+  while i < #scores { total = total + scores[i]; i = i + 1 }
+  total / #scores
+}
+
+fn _buildWords(lines, scores) {
+  words = []
+  i = 0
+  while i < #lines {
+    conf = 0
+    if scores != null && i < #scores { conf = scores[i] }
+    words.push({text: str(lines[i]), confidence: conf})
+    i = i + 1
+  }
+  words
+}
+
+fn lastConfidence() {
+  _state.lastConfidence != null ? _state.lastConfidence : 0
+}
+
+fn lastWords() {
+  _state.lastWords != null ? _state.lastWords : []
+}
+
+fn _prepareFirstRun() {
+  if _state.warmup { return }
+  _state.warmup = true
+  _white = image.create(32, 32, 255, 255, 255, 255)
+  _path = _saveTempPng(_white)
+  if _path != null {
+    _h = _backend()
+    if _h != null { _h.ocr_file(_path, 32, 32, TARGET_MAX_SIDE, MIN_SIDE) }
+    fs.delete(_path)
+  }
+}

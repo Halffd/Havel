@@ -1,0 +1,8 @@
+window methods: 
+wait, resize, active, focus, snap, filter, minimize, count, move, any, each, list, moveResize, find, restore, close, maximize, center, fullscreen, map, pin, setAlwaysOnTop, pos, sort, moveToMonitor, title, class, exe, pid, cmd, id, time, area
+
+group module methods:
+add, remove, get, list, find,findBy
+
+display module methods:
+monitors, monitorsArea, monitorsCount, isX11, isWayland, isWindows, protocol, open, monitorsResolution, wm, displayNum

@@ -29,6 +29,7 @@ namespace havel {
 #if HAVEL_PLATFORM_POSIX
 Display *DisplayManager::display = nullptr;
 ::Window DisplayManager::root = 0;
+std::recursive_mutex DisplayManager::displayMutex;
 #endif
 bool DisplayManager::initialized = false;
 bool DisplayManager::headlessMode = false;
@@ -49,6 +50,9 @@ void DisplayManager::Initialize() {
   initialized = true;
   registerExitCleanup([]() { DisplayManager::Close(); });
 #else
+  // The same mutex Close() takes: opening a connection publishes the
+  // pointer, and a concurrent close must not free it halfway through.
+  std::lock_guard<std::recursive_mutex> lock(displayMutex);
   const char* displayName = std::getenv("DISPLAY");
     if (!displayName || displayName[0] == '\0') {
       displayName = ":0";
@@ -73,6 +77,12 @@ void DisplayManager::Initialize() {
 
 #if HAVEL_PLATFORM_POSIX
 void DisplayManager::Close() {
+  // Take the display mutex before touching the connection. Without it,
+  // Close() can free the Display* while another thread is between its
+  // liveness check and its X request (X11IOBackend::Cleanup, the REPL's
+  // grab-suspend callback), and that request then runs against freed
+  // memory - SIGSEGV in _XReply.
+  std::lock_guard<std::recursive_mutex> lock(displayMutex);
   if (display) {
     XUngrabKeyboard(display, CurrentTime);
     XUngrabPointer(display, CurrentTime);
@@ -85,11 +95,33 @@ void DisplayManager::Close() {
     cached_monitors.clear();
   }
 }
+
+Display *DisplayManager::WithDisplay(const std::function<void(Display *)> &fn) {
+  std::lock_guard<std::recursive_mutex> lock(displayMutex);
+  if (!display) {
+    return nullptr;
+  }
+  fn(display);
+  return display;
+}
+#else
+void DisplayManager::Close() {
+  // Windows owns no X connection: Initialize() only sets the "initialized"
+  // flag and monitor enumeration goes through EnumDisplayMonitors. Close()
+  // still has to exist - Initialize() registers it as an exit cleanup and
+  // the header declares it unconditionally - so it only clears the flag.
+  initialized = false;
+}
 #endif
 
 #if HAVEL_PLATFORM_POSIX
 Display *DisplayManager::GetDisplay() {
   Initialize();
+  // The mutex keeps the pointer read consistent with a concurrent Close().
+  // The caller still gets a raw pointer: it must not assume the connection
+  // stays alive after this returns. Use WithDisplay() when the pointer is
+  // used for X traffic.
+  std::lock_guard<std::recursive_mutex> lock(displayMutex);
   if (!display || display == (Display *)0xbebebebebebebebe) {
         havel::error("X11 display is invalid or corrupted");
     return nullptr;
@@ -363,6 +395,11 @@ std::vector<DisplayManager::MonitorInfo> DisplayManager::GetMonitorsWindows() {
 
 DisplayManager::Cleanup::~Cleanup() {
 #if HAVEL_PLATFORM_POSIX
+  // Same mutex Close() takes: this destructor frees the connection, so it
+  // must not run while another thread is using it. The destructor was
+  // previously an unsynchronised XCloseDisplay - a second way to free the
+  // connection under a live user.
+  std::lock_guard<std::recursive_mutex> lock(displayMutex);
   if (display) {
     XCloseDisplay(display);
     display = nullptr;

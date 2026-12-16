@@ -763,6 +763,65 @@ Do NOT assume Python, Lua, JavaScript, Ruby or C++ method semantics.
 
 Only classes using `@` have receiver semantics.
 
+## Standard library modules are implemented in Havel
+
+A stdlib module is `.hv` source whose logic is Havel. It may call host
+functions for what only C can do: syscalls, GL, and FFI to a foreign
+library with a stable C ABI.
+
+It may NOT be a wrapper around another language's package ecosystem.
+
+The repo already demonstrates the correct shape, and it predates any
+recent work:
+
+- `modules/std/sqlite.hv` ffi-opens `libsqlite3.so` and calls
+  `sqlite3_open`/`prepare_v2`/`step`. The C library is the dependency,
+  and the query logic is Havel.
+- `modules/std/net/http.hv` implements `parseUrl`, `request`, `get`,
+  `post`, `postJson` and an HTTP server in Havel.
+- `modules/std/net/tls.hv`, `websocket.hv`, `graphql.hv` - protocols,
+  not Python package names.
+- `modules/ml/scipy.hv` and `modules/ml/torch.hv` implement linear
+  algebra and tensors in pure Havel over a raw ffi buffer, with **zero**
+  references to any Python module.
+
+What is not a stdlib module:
+
+- `modules/ml/numpy.hv` that is `py.import("numpy")` with a wrapper on
+  top. Delete it and extend `matrix.hv`, or bind BLAS via FFI for the
+  hot path.
+- `modules/ml/pandas.hv` that wraps `py.import("pandas")` when a
+  `dataframe.hv` over `array` and `object` belongs there instead.
+- `modules/ml/boto3.hv` when `modules/std/net/http.hv` plus
+  `modules/std/crypto.hv` (base64Encode, hexEncode) can sign an AWS
+  request in Havel directly.
+- `modules/ml/docker.hv` wrapping a Python SDK when the Docker HTTP API
+  is REST over the existing `http.hv`.
+- FFI to Python, Ruby, Node or any language runtime as the
+  implementation of a stdlib module. There is no `py.import` in the
+  in-repo precedent for any stdlib module.
+
+The CPython bridge (`src/modules/python/PythonModule.cpp`) exists for
+user scripts calling Python code the user already has. It is not a
+foundation for the stdlib, and its presence is not a licence to ship
+Python packages as `.hv` files.
+
+The test, applied to every module you write: **if you delete the runtime
+the module wraps, does it still have logic?** If the answer is no, it is
+a shim. Delete it and write the module in Havel.
+
+This is the same failure the rest of this file already forbids - the WM
+as C++ with Havel bindings instead of Havel over the compositor, a
+second Qt UI instead of the UI module, a new event loop instead of the
+fiber scheduler. Each one treats Havel as an interface layer over some
+other system. A `.hv` file that calls `py.import` is that mistake with a
+file extension on it.
+
+A test-coverage gap is the tell, not the excuse. A stdlib module that
+is Havel can be exercised directly; one that is a Python shim needs a
+multi-gigabyte dependency chain installed before a single assertion can
+run, so its tests get written as "skip if not installed" and never run.
+
 1. Every test fails first	If it passes on first run, it's useless
 2. Every test has an assertion	print("hello") is not a test
 3. Test one thing at a time	One test = one feature/bug

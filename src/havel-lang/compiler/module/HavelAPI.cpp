@@ -403,4 +403,17 @@ extern "C" void* havel_get_global_c_api(void) {
     return &g_havelAPI;
 }
 
+void cleanupCApiHandleRegistry() {
+    std::unordered_map<int64_t, HavelValue*> registry;
+    {
+        std::lock_guard<std::mutex> lk(g_handle_registry_mutex);
+        registry.swap(g_handle_registry);
+    }
+    // Release the reference the registry pinned for each handle. The
+    // value's own destructor runs when its last reference goes.
+    for (auto& entry : registry) {
+        havel_decref(entry.second);
+    }
+}
+
 } /* namespace havel::compiler */

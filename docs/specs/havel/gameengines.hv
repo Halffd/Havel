@@ -1,0 +1,82 @@
+The C++ classes are just wrappers around rendering and input. The game logic, AI, state management - all of that could live in Havel scripts.
+
+What the C++ layer actually needs to provide:
+
+Window management (GLFW)
+
+OpenGL engine
+
+What could move to Havel:
+
+Game state (ball position, paddle positions, scores, snake segments)
+
+Collision detection
+
+Scoring logic
+
+AI (already in Havel)
+
+Game rules (win conditions, reset logic)
+
+Rendering API
+
+Input polling (keyboard/mouse)
+
+// Expose to Havel:
+- rect(x, y, w, h, color) -> gameobject
+- circle(x, y, r, color) -> gameobject
+- texture(path) -> texture
+- keyDown/keyUp(key) -> bool
+- delta() -> dt num
+- window(title,x,y,w,h) -> window
+- getWin() -> title,x,y,w,h
+- sprite(textures,x,y,w,h,rot) -> gameobject
+- shader(code) -> shader
+- buffer(data, size)
+- draw(drawable, x, y, rot, w, h)
+- gameobject.pos, .scale, .color, .rot, .shader
+- fn update(dt) -> runs directly on c++ event loop
+- fn init() -> on start
+- fn awake()
+- fn render()The C++ classes are just wrappers around rendering and input. The game logic, AI, state management - all of that could live in Havel scripts.
+
+What the C++ layer actually needs to provide:
+
+Window management (GLFW)
+
+OpenGL engine
+
+What could move to Havel:
+
+Game state (ball position, paddle positions, scores, snake segments)
+
+Collision detection
+
+Scoring logic
+
+AI (already in Havel)
+
+Game rules (win conditions, reset logic)
+
+Rendering API
+
+Input polling (keyboard/mouse)
+
+// Expose to Havel:
+- rect(x, y, w, h, color) -> gameobject
+- circle(x, y, r, color) -> gameobject
+- texture(path) -> texture
+- keyDown/keyUp(key) -> bool
+- delta() -> dt num
+- window(title,x,y,w,h) -> window
+- getWin() -> title,x,y,w,h
+- sprite(textures,x,y,w,h,rot) -> gameobject
+- shader(code) -> shader
+- buffer(data, size)
+- draw(drawable, x, y, rot, w, h)
+- gameobject.pos, .scale, .color, .rot, .shader
+- fn update(dt) -> runs directly on c++ event loop
+- fn init() -> on start
+- fn awake()
+- fn render()
+- fn input()

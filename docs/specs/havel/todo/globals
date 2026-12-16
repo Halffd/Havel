@@ -1,0 +1,107 @@
+For Havel, _G would be:
+javascript
+// _G is the global namespace object
+_G.print("hello")
+_G.myGlobal = 42
+
+// Same as:
+print("hello")      // print is just _G.print
+myGlobal = 42       // myGlobal is _G.myGlobal
+
+// You can inspect globals
+for name, value in _G {
+    print(name + " = " + value)
+}
+Implementation
+In VM:
+
+cpp
+class VM {
+    ObjectRef globals_;  // _G object
+    
+    void init() {
+        globals_ = heap_.allocateObject();
+        
+        // Register built-ins as fields in _G
+        setHostObjectField(globals_, "print", 
+            Value::makeHostFuncId(getHostFunctionIndex("print")));
+        setHostObjectField(globals_, "math", math_obj);
+        // ...
+    }
+    
+    void setGlobal(const std::string& name, Value value) {
+        setHostObjectField(globals_, name, value);
+    }
+    
+    Value getGlobal(const std::string& name) {
+        return getHostObjectField(globals_, name);
+    }
+};
+In Havel scripts:
+
+javascript
+// User code
+myVar = 42           // Sets _G.myVar = 42
+
+// Access via _G explicitly
+_G.myVar = 43
+print(_G.myVar)      // 43
+
+// Iterate globals
+for name, value in _G {
+    print(name)
+}
+
+// Check if global exists
+if _G.has("myVar") {
+    print("myVar exists")
+}
+
+// Delete global
+_G.delete("myVar")
+Benefits of _G
+Feature	Benefit
+Introspection	See all globals at runtime
+Metaprogramming	Add/remove globals dynamically
+Sandboxing	Replace _G with restricted table
+Debugging	_G.dump() to inspect state
+Module system	module._G for isolated environments
+Sandboxing Example
+javascript
+// Create sandbox with only safe functions
+let sandbox = {}
+sandbox.print = print
+sandbox.math = math
+
+// Run untrusted code with custom _G
+runInContext(code, sandbox)
+Module System with _G
+javascript
+// module.hv
+let privateVar = 10  // not in _G (local)
+
+export function publicFn() { ... }  // added to _G
+
+// main.hv
+import "module"  // merges module's exports into _G
+publicFn()       // works
+The _G object in Havel
+javascript
+// _G is just an object
+print(_G)  // {print: function, math: {...}, ...}
+
+// You can even replace it
+_G = {myCustomGlobal: 42}
+print(print)  // undefined! (print was in old _G)
+Warning: Replacing _G breaks everything. Don't do it unless you're sandboxing.
+
+Implementation in Bytecode
+Global variable access becomes:
+
+cpp
+// Before: LOAD_GLOBAL "print"
+// After: LOAD_THIS "_G", OBJECT_GET "print"
+
+// But for performance, keep LOAD_GLOBAL as sugar for _G lookup
+_G is a powerful feature for introspection and metaprogramming. Add it!
+

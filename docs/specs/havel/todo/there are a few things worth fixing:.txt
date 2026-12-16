@@ -1,0 +1,71 @@
+there are a few things worth fixing:
+
+registerFunction signature exposes internals:
+
+// current — leaks havel::VM and havel::Value into the game engine's API
+void registerFunction(const std::string& name, 
+    std::function<havel::Value(havel::VM&, const std::vector<havel::Value>&)> fn);
+
+// better — wrap it so the game engine doesn't need havel headers
+void registerFunction(const std::string& name,
+    std::function<std::string(const std::vector<std::string>&)> fn);
+
+shutdown() prints even when never initialized:
+
+void HavelScriptIntegration::shutdown() {
+    if (!impl->initialized) return; // add this
+    // ...
+    std::cout << "[Havel] Scripting engine shutdown" << std::endl;
+}
+
+callFunction with no args only — should support args:
+
+// current
+bool callFunction(const std::string& functionName);
+
+// should be
+bool callFunction(const std::string& name, 
+                  const std::vector<havel::Value>& args = {});
+
+missing reload for hot-reload during development:
+
+bool reload(const std::string& filepath) {
+    shutdown();
+    if (!initialize()) return false;
+    return executeFile(filepath);
+}
+
+that last one is huge for game dev — script hot-reload without restarting the engine is standard
+
+the real problem is just linking. check this first:
+
+# does the constructor symbol actually exist in the lib?
+nm -C /path/to/libhavel_core.a | grep "VM::VM"
+
+# what symbols ARE exported?
+nm -C /path/to/libhavel_core.a | grep "havel::" | head -20
+
+three likely culprits:
+
+# 1. needs -fPIC rebuild
+cd /home/all/repos/havel
+CXXFLAGS='-fPIC' cmake --build build -j4
+
+# 2. missing transitive deps — havel probably needs these
+target_link_libraries(game_engine PRIVATE
+    havel_core
+    havel_lang
+    dl        # dlopen for FFI
+    pthread
+    stdc++fs
+)
+
+# 3. wrong lib order — linker is order-sensitive
+# havel_lang BEFORE havel_core if lang depends on core
+
+and the HavelIntegration.cpp you showed has one actual bug — #include <chrono> is missing but get_time uses std::chrono:
+
+#include <chrono>   // add this
+#include <cmath>    // for std::sqrt
+
+what does the actual linker error say? paste the undefined reference lines and we can pinpoint exactly which symbols are missing

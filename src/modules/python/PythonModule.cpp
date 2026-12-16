@@ -286,6 +286,24 @@ PyObject *toPython(const VMApi &api, const Value &v) {
   if (v.isNull()) {
     Py_RETURN_NONE;
   }
+  // A wrapper object (from py.import or py.call) carries its live Python object
+  // in __py_id. Unwrap it here so a handle can be passed as an ARGUMENT, not
+  // only as a receiver: without this the generic object branch below converts
+  // the wrapper to a plain dict, and every "np.dot(a, b)" reached Python as
+  // "dict" - the TypeError the callers saw.
+  // Only an actual __py_id counts: an ordinary Havel object that happens to have
+  // such a field is not a handle, and the id would index an unrelated object.
+  if (v.isObjectId() && api.hasField(v, "__py_id")) {
+    Value idVal = api.getField(v, "__py_id");
+    if (idVal.isInt()) {
+      PyObject *target = lookupHandle(idVal.asInt());
+      if (target) {
+        Py_INCREF(target);
+        return target;
+      }
+      PyErr_Clear();
+    }
+  }
   if (v.isBool()) {
     return PyBool_FromLong(v.asBool() ? 1 : 0);
   }

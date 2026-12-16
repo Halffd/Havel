@@ -1,0 +1,5 @@
+[package]
+name = "docker"
+version = "1.0.0"
+description = "The Docker Engine API client: container list, start, stop, restart and logs over HTTP and JSON"
+license = "MIT"

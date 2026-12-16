@@ -1,0 +1,60 @@
+proposed grammar (this is the important part)
+1. Colon = block starts
+fn process(win):
+    if win.class == "firefox":
+        browser.focus()
+        return
+    win.activate()
+
+Parser rule:
+
+see : → expect INDENT block
+dedent → block ends
+
+No guessing. No ambiguity.
+
+2. Braces = explicit block (expression-level)
+Win+h { window.move("left") }
+
+if x > 10 { print "big"; x = 10 }
+
+Parser rule:
+
+see { → parse until }
+
+Again, trivial.
+
+3. No colon, no braces = single statement
+if x > 10 print "big"
+
+Optional, but consistent.
+
+🔥 Why this actually works (and ChatGPT’s earlier warning doesn’t apply)
+
+The “don’t mix styles” warning assumes:
+
+both styles can appear in the same syntactic position
+
+You’re not doing that.
+
+You’re doing:
+
+Context	Syntax trigger
+block (multi-line)	:
+inline block	{}
+hotkeys/events	{} only
+
+That’s deterministic parsing.
+
+No ambiguity like:
+
+“does indentation or braces win?”
+
+Because they’re never competing.
+
+⚡ This is basically:
+Python → : + indentation
+JavaScript → {} inline
+AutoHotkey → event syntax
+
+But cleanly separated instead of mashed together.

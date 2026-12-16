@@ -21,20 +21,35 @@ void registerExitCleanup(std::function<void()> fn) {
 }
 
 void runExitCleanups() {
-  // LIFO, and move the list out first so the teardown is idempotent
-  // (havel::exit() and main() can both call this; a stack Havel's
-  // destructor may also have run cleanup() before main() gets here).
-  // Order is load-bearing: registration is NOT ownership order. The X
-  // connection's OWNER (DisplayManager::Close, registered during
-  // Initialize) is registered BEFORE its USERS (IO::cleanup ->
-  // X11IOBackend::Cleanup, which still issues XSync on the Display*).
-  // FIFO freed the connection while IO::cleanup still held a Display*,
-  // producing the REPL-exit SIGSEGV (coredump 3006494: PumpOnce ->
-  // havel::exit -> runExitCleanups -> IO::cleanup -> XSync -> _XReply).
-  // Reversed order runs users before the owner. Same fix as
-  // havel-3 37d628276c.
+  // Reverse registration order (LIFO), not registration order (FIFO).
+  //
+  // A cleanup registered later depends on resources owned by an earlier one,
+  // so the later one must be torn down FIRST. The exit path registers
+  // DisplayManager::Close() early (it opens the X connection) and the
+  // X-using subsystems later (IO::cleanup, the X11 adapter's ungrab, the
+  // window backend). Running them in registration order therefore freed the
+  // X connection while the subsystems still held a Display* and still
+  // intended to issue X requests - the process then died in _XReply:
+  //
+  //   runExitCleanups -> IO::cleanup -> X11IOBackend::Cleanup
+  //                    -> XSync -> _XReply   (SIGSEGV)
+  //
+  // LIFO makes the X-using subsystems unwind first, while the connection
+  // they need is still alive, and DisplayManager::Close() - which frees it
+  // - runs last.
+  //
+  // The reverse order is also the natural ownership order: a subsystem
+  // registers its cleanup when it acquires the resource it needs, and
+  // releases it when it goes away.
+  //
+  // The list is moved out before running, so a cleanup that registers
+  // another cleanup cannot make this loop re-run the ones already done,
+  // and a second call to runExitCleanups() does not repeat the teardown.
+  // Both paths exist in the tree: havel::exit() runs the cleanups, and
+  // main() runs them again after launcher.run() returns.
   auto cleanups = std::move(g_exit_cleanups);
   g_exit_cleanups.clear();
+
   for (auto it = cleanups.rbegin(); it != cleanups.rend(); ++it) {
     try {
       (*it)();

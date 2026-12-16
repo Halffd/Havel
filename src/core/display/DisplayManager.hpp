@@ -3,6 +3,9 @@
 #include "types.hpp"
 #include "havel-lang/common/Export.hpp"
 
+#include <functional>
+#include <mutex>
+
 namespace havel {
 // In DisplayManager.hpp - Add monitor geometry methods:
 class HAVEL_EXPORT DisplayManager {
@@ -31,6 +34,21 @@ class HAVEL_EXPORT DisplayManager {
         static ::Window root;
         static Display* GetDisplay();
         static ::Window GetRootWindow();
+
+        // The X connection's lifetime is shared: DisplayManager::Close() frees
+        // it while other threads (the exit path, the REPL's grab-suspend
+        // callback) may still be issuing X requests through a Display* they
+        // cached earlier. Checking IsInitialized() and then using the pointer
+        // is a check-then-use race - the close can land between the two, and
+        // the request then runs against freed memory (SIGSEGV in _XReply).
+        //
+        // WithDisplay() closes that hole: it holds the display mutex for as
+        // long as the caller uses the returned pointer, and Close() takes the
+        // same mutex before freeing the connection. A caller that gets a
+        // non-null Display* from it owns a live connection for the duration
+        // of its use.
+        static std::recursive_mutex displayMutex;
+        static Display* WithDisplay(const std::function<void(Display*)>& fn);
 #endif
         static bool IsInitialized();
         

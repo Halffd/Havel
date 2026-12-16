@@ -1,0 +1,438 @@
+> {Esc} :500
+^!t => {
+    > "Hello World" :500 > {Enter}
+    :100
+    > lmb :250
+    > rmb
+    > m(500, 200) lmb :2000 > r(0, 50)
+    > "Current clipboard: "
+    < clipboard          // gets clipboard content
+    > {Enter}
+    > "Mouse position: "
+    < mouse.pos          # gets current position
+    > {Enter}
+    > "Selected text: "
+    < selection          # gets highlighted text
+    > {Enter}
+}
+```
+
+**Available Commands:**
+- `"text"` - Send text string
+- `{Key}` - Send key (e.g., `{Enter}`, `{Esc}`)
+- `lmb`, `rmb` - Mouse clicks
+- `m(x, y)` - Move mouse to absolute position
+- `r(x, y)` - Move mouse relative to current position
+- `w(y, x)` - Scroll wheel
+- `:500` - Sleep for 500ms
+- `<` - Get key
+
+**Example: Complex Input Sequence**
+```havel
+^!t => {
+    > "test@example.com" :250 {Tab} "password123" :500 {Enter}
+    > m(100, 200) lmb :100 r(50, 0)
+}
+
+
+the syntax is beautiful:
+
+havel
+^!t => {
+    > "Hello World" :500 > {Enter}
+    :100
+    > lmb :250
+    > rmb
+    > m(500, 200) lmb :2000 > r(0, 50)
+}
+> as the "do this next" operator - reads like a pipeline
+
+the mental model:
+
+havel
+> action1 :delay > action2 :delay > action3
+each > adds an action to the sequence. :delay waits
+
+compare with regular Havel:
+
+^!t => {
+    send("Hello World")
+    sleep(500)
+    send("{Enter}")
+    sleep(100)
+    click("left")
+    sleep(250)
+    click("right")
+    move(500, 200)
+    click("left")
+    sleep(2000)
+    moveRel(0, 50)
+}
+the DSL version is much more readable for sequences
+
+the genius part: this compiles to regular Havel bytecode
+
+// DSL compiles to:
+^!t => {
+    send("Hello World")
+    sleep(500)
+    send("{Enter}")
+    sleep(100)
+    click("left")
+    sleep(250)
+    click("right")
+    move(500, 200)
+    click("left")
+    sleep(2000)
+    moveRel(0, 50)
+}
+
+Input/Output
+havel
+> "text"        # send text
+< clipboard     # get clipboard
+< selection     # get selected text
+< mouse.pos     # get mouse coordinates (x,y)
+< mouse.x       # get mouse X only
+< mouse.y       # get mouse Y only
+< window.title  # get active window title
+< window.class  # get window class
+< window.exe    # get executable name
+< time          # current timestamp
+< date          # current date
+Flow Control
+havel
+? condition    # conditional (if)
+! label        # jump to label
+#label:        # label definitionvalue
+Loops/Repeats
+havel
+* 5 {          # repeat 5 times
+    > "hello" :100
+}
+
+* {            # infinite loop (until break)
+    < mouse.pos
+    ? x > 1000 { break }
+}
+Conditions
+havel
+? clipboard == "error" {
+    > "Error detected!" :500
+    > {Enter}
+}
+
+? window.class == "Chrome" {
+    > "Working in Chrome"
+} : window.class == "Firefox" {
+    > "Working in Firefox"
+}
+
+name = < in("What's your name?")
+> "Hello, " name
+Wait Conditions
+havel
+w window.title == "Chrome"    # wait for Chrome window
+w pixel(100,200) == #FF0000   # wait for pixel color
+w clipboard contains "done"    # wait for clipboard text
+w process.exists("calc")       # wait for process
+w file.exists("/tmp/ready")    # wait for file
+Pixel/Image Commands
+havel
+p(100,200) == #FF0000    # check pixel color
+s("screenshot.png")      # save screenshot
+fi("button.png")          # find image on screen
+fi("button.png") click    # find and click
+Sound/Alert
+havel
+b()                      # beep
+b(440, 500)             # beep frequency, duration
+v("message")            # voice speak
+n("Done!", "Success")   # native notification
+Clipboard Operations
+havel
+> clipboard = "new text"   # set clipboard
+> clipboard += " append"   # append to clipboard
+< clipboard                # get clipboard
+> clipboard = ""               # clear clipboard
+
+Window Operations
+havel
+f("Code") // find window
+a("Chrome")              # activate window by title
+k("Chrome")              # kill window
+wm("Chrome", 100, 200)    # move window
+wr("Chrome", 800, 600)    # resize window
+h("Chrome")              # hide window
+s("Chrome")              # show window
+Example Complex Script
+havel
+# Wait for Chrome, then do stuff
+w window.class == "Chrome"
+
+# Loop 5 times
+* 5 {
+    > url :100
+    > {Enter} :500
+    < clipboard
+    > "Result: " clipboard :200
+    count = count + 1
+}
+
+# Check result
+? count > 3 {
+    b()
+    n("Success", "Processed " count " items")
+} : count == 0 {
+    > "Nothing processed!"
+}
+### Config operator
+
+#### 1.1 SET Config Value (String)
+```havel
+"myvalue" >> "General.Setting"
+```
+
+#### 1.2 SET Config Value (Number)
+```havel
+80 >> "Brightness.Default"
+```
+
+#### 1.3 SET Config Value (Boolean)
+```havel
+true >> "Debug.Enabled"
+```
+
+#### 1.4 GET Config Value (Reverse Direction)
+```havel
+"Brightness.Default" >> defaultBrightness  // Gets config value
+```
+
+#### 1.5 SET Config from Object/Block
+```havel
+{ defaultBrightness: 75, step: 1.0 } >> "Brightness"
+```
+
+#### 1.6 SET Config from Nested Object
+```havel
+{
+  defaultBrightness: 75,
+  step: 1.0,
+  time: {
+    startTime: "8:00",
+    endTime: "22:00"
+  }
+} >> "Brightness"
+```
+
+### Shell Commands
+
+Two ways to execute shell commands:
+
+```havel
+// $ command - Fire-and-forget execution
+$ firefox
+$ touch /tmp/file
+$ ~/.bin/script.sh arg1 arg2
+// $[] - safer
+$["ps", "aux"]
+
+// s'command' - Capture output
+let out = s'echo "hello"'
+print(out.stdout)     // "hello"
+print(out.exitCode)   // 0
+print(out.success)    // true
+
+// Error handling
+let result = s'ls /nonexistent'
+if !result.success {
+  print("Error: " + result.stderr)
+}
+
+// Backtick returns object:
+// - stdout: Command output
+// - stderr: Error output
+// - exitCode: Exit code
+// - success: Boolean
+// - error: Error message
+
+## ShellExecutor Architecture
+
+Structured shell execution with result objects:
+
+```havel
+// Internal - ShellExecutor returns structured results
+ShellResult {
+    stdout: string
+    stderr: string
+    exitCode: int
+    success: bool
+    error: string
+}
+
+// Usage - automatic conversion
+let result = $ "echo hello"
+print(result)  // Prints stdout
+
+// Error handling
+$ "nonexistent" || {
+    print("Command failed")
+}
+```
+
+- Unified execution API
+- Structured result handling
+- Proper error propagation
+- Pipe chain support
+
+KEY DESIGN RULES
+1. < is expression-only (returns value)
+let x = clipboard.get()   // core
+> < clipboard            // DSL
+2. > is statement-only (side effect)
+> "hello"
+3. NO sigil variables
+use:
+
+x = 5
+x
+🧠 mental model
+core language = Python/JS-like
+DSL block = AutoHotkey-like
+DSL compiles to core calls
+> "hello"
+
+→
+
+send("hello")
+🚨 the critical insight
+
+don’t mix syntax
+layer syntax
+
+core = stable
+DSL = sugar
+
+DSL block
+dsl_block = dsl "{" dsl_sequence "}"
+hotkey_block = key "=>" "{" dsl_sequence "}"
+
+dsl_sequence = { dsl_command }
+
+dsl_command  = send_cmd
+             | get_cmd
+             | delay_cmd
+             | loop_cmd
+             | wait_cmd
+             | condition_cmd
+
+send_cmd     = ">" dsl_value
+get_cmd      = "<" dsl_source
+delay_cmd    = ":" number
+loop_cmd     = "*" [number] "{" dsl_sequence "}"
+wait_cmd     = "w" expression
+condition_cmd= "?" expression "{" dsl_sequence "}"
+
+
+DSL only inside hotkeys vor dsl block
+^!g => {
+    > "hello"
+    < clipboard
+}
+
+outside that block:
+
+let x = 42   // normal language
+what this means
+> < w * etc ONLY valid inside hotkey/script blocks
+outside = clean general-purpose language
+inside = automation DSL
+why this works
+parser stays sane
+no operator conflicts (< vs comparison)
+no weird half-expression rules
+you can go wild with DSL syntax
+downside
+you now have two sublanguages
+but honestly? that’s fine
+
+👉 this is the safest and most shippable
+
+Option: Explicit dsl block
+
+havel
+// Inside a function
+fn automate() {
+    dsl {
+        > "Starting automation"
+        :500
+        > {Enter}
+        < clipboard
+    }
+}
+
+// Standalone script
+dsl {
+    > "Hello World"
+    :100
+    > lmb
+}
+
+// Or even inside conditions
+if debug {
+    dsl {
+        > "Debug mode active"
+        < mouse.pos
+    }
+}
+The dsl keyword tells the parser: "switch to DSL mode for this block"
+
+Grammar:
+
+text
+dsl_block = "dsl" "{" dsl_sequence "}"
+This solves:
+
+DSL can be used anywhere (functions, scripts, conditionals)
+
+No ambiguity with normal code (explicit keyword)
+
+Same compilation to core function calls
+
+Parser just switches modes inside the block
+
+Compilation:
+
+cpp
+case TokenType::Dsl:
+    advance();
+    expect(TokenType::OpenBrace);
+    auto commands = parseDslSequence();  // same as hotkey block
+    expect(TokenType::CloseBrace);
+    return compileDslToCore(commands);
+Then hotkey becomes sugar for dsl + registration:
+
+havel
+// These are equivalent:
+^!g => { > "hello" }
+
+// Desugars to:
+hotkey.register("^!g", fn() {
+    dsl { > "hello" }
+})
+So the core is just:
+
+dsl { } block = execute DSL commands inline
+
+hotkey.register(key, callback) = register callback
+
+^!g => { } = syntax sugar for both
+
+This keeps the parser simple:
+
+dsl { } - DSL mode block
+
+dsl fn - DSL on functions
+
+key => { } - sugar that registers a callback containing a DSL block
+

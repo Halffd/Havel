@@ -1,0 +1,73 @@
+THE PROBLEM
+Current:
+
+cpp
+opts.host_functions["window.moveToNextMonitor"] = move_callback;
+opts.host_functions["window.moveToMonitor"] = move_to_callback;
+opts.host_functions["window.getMonitors"] = get_monitors_callback;
+opts.host_functions["window.getActive"] = get_active_callback;
+opts.host_functions["window.close"] = close_callback;
+// ... 47 more callbacks
+This is FLAT — everything is a string in one big map.
+
+WHAT IT SHOULD BE
+cpp
+// HostBridge registers objects, not flat names
+HostBridge bridge;
+bridge.registerObject("window", windowObj);
+bridge.registerObject("io", ioObj);
+bridge.registerObject("system", systemObj);
+bridge.registerObject("hotkey", hotkeyObj);
+bridge.registerObject("mode", modeObj);
+Then in Havel:
+
+havel
+window.moveToNextMonitor()   # works
+window.getActive()           # works
+io.Send("hello")             # works
+system.gc()                  # works
+THE OBJECT MODEL
+WindowModule:
+
+cpp
+class WindowModule : public HostObject {
+    BytecodeValue get(std::string prop) override {
+        if (prop == "moveToNextMonitor") return make_function(move_to_next_monitor);
+        if (prop == "getActive") return make_function(get_active);
+        if (prop == "close") return make_function(close);
+        // ...
+    }
+};
+SystemModule:
+
+cpp
+class SystemModule : public HostObject {
+    BytecodeValue get(std::string prop) override {
+        if (prop == "gc") return make_function(gc);
+        if (prop == "gcStats") return make_function(gc_stats);
+        // ...
+    }
+};
+THE BENEFITS
+Flat map	Object model
+"window.moveToNextMonitor"	window.moveToNextMonitor
+50+ entries in one map	methods grouped by object
+No dot syntax in compiler	Natural dot syntax
+Hard to introspect	window is a real object
+Can't iterate methods	window.getMethods() possible
+Global namespace pollution	Clean namespace
+THE COMPILER SIDE
+With flat map:
+
+cpp
+// Parse "window.moveToNextMonitor"
+if (call.name == "window.moveToNextMonitor") {
+    emit CALL_HOST "window.moveToNextMonitor";
+}
+With object model:
+
+cpp
+// Parse "window.moveToNextMonitor"
+// 1. Evaluate "window" → returns HostObjectRef
+// 2. Look up "moveToNextMonitor" on that object
+// 3. Emit CALL_METHOD on the object

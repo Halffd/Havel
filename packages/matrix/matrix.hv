@@ -1,0 +1,238 @@
+// matrix.hv — linear algebra for Havel, over the numeric core in ml/scipy.hv
+//
+// The heavy arithmetic (Gaussian elimination with partial pivoting) is already
+// implemented and tested in modules/ml/scipy.hv, which takes a FLAT row-major
+// array. This module adds the layer that was missing:
+//
+//   * nested [[1,2],[3,4]] input, which is what a script writes
+//   * the Mat class with an operator-style API, so mx.dot(a, b) reads as one
+//     operation rather than a flatten + call + reshape dance
+//   * Vec: a typed vector with .norm, .unit, .dot, .cross
+//
+// No numpy, no Python - the linear algebra is the same Havel Gaussian
+// elimination scipy.hv already runs, with the array handling in Havel.
+
+use "math"
+use "ml/scipy" as sp
+
+// ============================================================
+// Mat — a rectangular matrix
+// ============================================================
+
+class Mat {
+  rows, shape
+
+  fn @(values) {
+    if values == null { values = [] }
+    @rows = values
+    if #values == 0 {
+      @shape = [0, 0]
+    } else {
+      @shape = [#values, #values[0]]
+    }
+  }
+
+  // Element access, row-major.
+  fn at(i, j) {
+    @rows[i][j]
+  }
+
+  // The same matrix as a FLAT row-major array, for the numeric core.
+  fn flat() {
+    out = []
+    r = 0
+    while r < #@rows {
+      row = @rows[r]
+      c = 0
+      while c < #row { out.push(row[c]); c = c + 1 }
+      r = r + 1
+    }
+    out
+  }
+
+  // Rebuild as a Mat from a flat row-major array plus dimensions.
+  fn _flatToMat(values, h, w) {
+    rows = []
+    r = 0
+    while r < h {
+      row = []
+      c = 0
+      while c < w {
+        row.push(values[r * w + c])
+        c = c + 1
+      }
+      rows.push(row)
+      r = r + 1
+    }
+    Mat(rows)
+  }
+}
+
+// ------------------------------------------------------------
+// module functions
+// ------------------------------------------------------------
+
+// dot(a, b): matrix product, nested in and nested out.
+//
+// The inner loop is Havel; the multiply is the operation scipy's methods
+// would also do by hand. Direct accumulation means the result never
+// round-trips through another representation.
+fn dot(a, b) {
+  // a: h x k, b: k x w, out: h x w
+  h = #a
+  k = #a[0]
+  w = #b[0]
+  rows = []
+  i = 0
+  while i < h {
+    row = []
+    aRow = a[i]
+    j = 0
+    while j < w {
+      acc = 0
+      // integer arithmetic when both are ints, else floating point
+      c = 0
+      while c < k { acc = acc + aRow[c] * b[c][j]; c = c + 1 }
+      row.push(acc)
+      j = j + 1
+    }
+    rows.push(row)
+    i = i + 1
+  }
+  rows
+}
+
+// transpose(a): transpose a nested matrix.
+fn transpose(a) {
+  h = #a
+  w = #a[0]
+  out = []
+  j = 0
+  while j < w {
+    row = []
+    i = 0
+    while i < h { row.push(a[i][j]); i = i + 1 }
+    out.push(row)
+    j = j + 1
+  }
+  out
+}
+
+// solve(A, b): A x = b by Gaussian elimination with partial pivoting.
+//
+// A is nested [[a00,a01],[a10,a11]], b is a vector. Returns x, a vector.
+fn solve(A, b) {
+  sp.solve(flatten(A), b)
+}
+
+// inverse(A): the matrix inverse, nested in and nested out.
+fn inverse(A) {
+  n = #A
+  flat = sp.inv(flatten(A))
+  if flat == null { return null }
+  rows = []
+  r = 0
+  while r < n {
+    row = []
+    c = 0
+    while c < n { row.push(flat[r * n + c]); c = c + 1 }
+    rows.push(row)
+    r = r + 1
+  }
+  rows
+}
+
+// det(A): determinant of a nested matrix.
+fn det(A) {
+  sp.det(flatten(A))
+}
+
+// identity(n): an n x n identity matrix.
+fn identity(n) {
+  out = []
+  i = 0
+  while i < n {
+    row = []
+    j = 0
+    while j < n {
+      if i == j { row.push(1.0) } else { row.push(0.0) }
+      j = j + 1
+    }
+    out.push(row)
+    i = i + 1
+  }
+  out
+}
+
+// ============================================================
+// Vec — a vector with the usual geometric operations
+// ============================================================
+
+class Vec {
+  parts
+
+  fn @(parts) {
+    if parts == null { parts = [] }
+    @parts = parts
+  }
+
+  fn at(i) {
+    @parts[i]
+  }
+
+  // norm: Euclidean length.
+  fn norm() {
+    acc = 0
+    i = 0
+    while i < #@parts {
+      p = @parts[i]
+      acc = acc + p * p
+      i = i + 1
+    }
+    math.sqrt(acc)
+  }
+
+  // unit: this vector scaled to length 1.
+  fn unit() {
+    n = @norm()
+    if n == 0.0 { return Vec(@parts) }
+    i = 0
+    while i < #@parts { @parts[i] = @parts[i] / n; i = i + 1 }
+    return Vec(@parts)
+  }
+
+  // dot: the inner product with v.
+  fn dot(v) {
+    if #v != #@parts { return null }
+    acc = 0
+    i = 0
+    while i < #@parts { acc = acc + @parts[i] * v.at(i); i = i + 1 }
+    acc
+  }
+
+  // cross: the 3-D cross product (returns null for other dimensions).
+  fn cross(v) {
+    if #@parts != 3 || #v != 3 { return null }
+    a = @parts
+    b = v.parts
+    Vec([
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0]
+    ])
+  }
+}
+
+// flattens a nested matrix, converting each element to float so the numeric
+// core sees one type. Integer matrices solve correctly through the same path.
+fn flatten(a) {
+  out = []
+  r = 0
+  while r < #a {
+    row = a[r]
+    c = 0
+    while c < #row { out.push(num(row[c])); c = c + 1 }
+    r = r + 1
+  }
+  out
+}

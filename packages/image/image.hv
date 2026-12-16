@@ -1,0 +1,301 @@
+// image.hv — image pipelines in Havel, over the image.* host functions
+//
+// src/modules/image/ImageModule.cpp provides the C primitives, which is the
+// right place for them: decoding a JPEG or PNG is codec work that needs C
+// (OpenCV), and it is a legitimate host function. What was missing was the
+// Havel layer that makes them usable as a pipeline rather than as twenty
+// separate calls:
+//
+//   * a handle-based Img class with an operator-style API
+//   * multi-step pipelines: read -> resize -> filter -> write, as one call
+//   * ramps, boxes and masks built in Havel, so a script can synthesise an
+//     image without a file
+//
+// The logic in this file is Havel's. The codecs are C's. That split is the
+// point: numpy/PIL were never needed for any of this, and the module runs
+// with no Python anywhere.
+
+use "math"
+
+// ============================================================
+// Img — a handle to a pixel buffer owned by the host
+// ============================================================
+
+class Img {
+  w, h, channels, handle
+
+  fn @(handle, w, h, channels) {
+    @handle = handle
+    @w = w
+    @h = h
+    @channels = channels
+  }
+
+  // width/height/channels as fields on the Havel side too, so a pipeline can
+  // read the dimensions without a host round trip
+  fn width() { @w }
+
+  fn height() { @h }
+
+  fn channels() { @channels }
+
+  fn info() {
+    {
+      width: @w,
+      height: @h,
+      channels: @channels
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// construction
+// ------------------------------------------------------------
+
+// create(w, h, channels): an empty image. channels 1 = gray, 3 = RGB, 4 = RGBA.
+fn create(w, h, channels = 1) {
+  image.create(w, h, channels)
+}
+
+// ramp(w, h): a horizontal luminance ramp from 0 to 255, in Havel. Useful as a
+// filter input and as a fixture that needs no file.
+fn ramp(w, h = 1, channels = 1) {
+  img = image.create(w, h, channels)
+  x = 0
+  while x < w {
+    v = 255
+    if w > 1 { v = int((x * 255) / (w - 1)) }
+    y = 0
+    while y < h {
+      image.setPixel(img, x, y, v, v, v)
+      y = y + 1
+    }
+    x = x + 1
+  }
+  img
+}
+
+// ------------------------------------------------------------
+// transforms (each returns a NEW image; the input is untouched)
+// ------------------------------------------------------------
+
+fn resize(img, w, h) {
+  image.resize(img, w, h)
+}
+
+fn crop(img, x, y, w, h) {
+  image.crop(img, x, y, w, h)
+}
+
+fn rotate(img, degrees) {
+  image.rotate(img, degrees)
+}
+
+fn flip(img, horizontal = true) {
+  image.flip(img, horizontal)
+}
+
+fn grayscale(img) {
+  image.grayscale(img)
+}
+
+fn blur(img, radius = 1) {
+  image.blur(img, radius)
+}
+
+fn edges(img) {
+  image.edges(img)
+}
+
+fn threshold(img, value) {
+  image.threshold(img, value)
+}
+
+fn blend(a, b, alpha = 0.5) {
+  image.blend(a, b, alpha)
+}
+
+fn matchTemplate(img, tmpl) {
+  image.matchTemplate(img, tmpl)
+}
+
+// ------------------------------------------------------------
+// pixel access
+// ------------------------------------------------------------
+
+fn setPixel(img, x, y, r, g, b, a = 255) {
+  // Deliberately NOT defaulting g and b: a Havel default is filled only when
+  // the call is short of the DECLARED arity, and a `g = r` default would let a
+  // grayscale write `setPixel(img, x, y, 200)` pass fewer values than the host
+  // ABI takes, which the host rejects as a no-op. Callers who want a gray or
+  // white pixel should be explicit: setPixel(img, x, y, v, v, v).
+  image.setPixel(img, x, y, r, g, b, a)
+}
+
+// setGray: the grayscale form of setPixel, for the common case.
+fn setGray(img, x, y, v) {
+  image.setPixel(img, x, y, v, v, v)
+}
+
+fn getPixel(img, x, y) {
+  image.getPixel(img, x, y)
+}
+
+fn width(img) { image.width(img) }
+
+fn height(img) { image.height(img) }
+
+fn channels(img) { image.channels(img) }
+
+// toRGBA: the image's pixels as a flat RGBA array, in Havel order (row-major).
+// The host returns its own buffer; this is the shape a Havel script wants.
+fn toRGBA(img) {
+  image.toRGBA(img)
+}
+
+// ------------------------------------------------------------
+// io
+// ------------------------------------------------------------
+
+fn load(path) {
+  image.load(path)
+}
+
+fn save(img, path) {
+  image.save(img, path)
+}
+
+fn info(path) {
+  image.info(path)
+}
+
+fn release(img) {
+  image.release(img)
+}
+
+// ============================================================
+// Composed operations — the part that is genuinely Havel
+// ============================================================
+
+// contact(images, cols): lay images out on a grid. Each cell is the same size;
+// the grid is ceil(n / cols) rows. Returns the composite.
+//
+// This is the sort of thing that is absurd with twenty host calls and trivial
+// with a loop, and the arithmetic - cell size, offsets, the partial last row -
+// is the module's own.
+fn contact(images, cols = 2, gap = 0) {
+  n = #images
+  if n == 0 { return create(1, 1) }
+  if cols < 1 { cols = 1 }
+  rows = int((n + cols - 1) / cols)
+  cellW = 0
+  cellH = 0
+  i = 0
+  while i < n {
+    w = image.width(images[i])
+    h = image.height(images[i])
+    if w > cellW { cellW = w }
+    if h > cellH { cellH = h }
+    i = i + 1
+  }
+  outW = cols * cellW + (cols - 1) * gap
+  outH = rows * cellH + (rows - 1) * gap
+  out = image.create(outW, outH, 3)
+  i = 0
+  while i < n {
+    src = images[i]
+    col = i % cols
+    row = int(i / cols)
+    startX = col * (cellW + gap)
+    startY = row * (cellH + gap)
+    // paste the cell at its top-left corner; the cell may be smaller than
+    // cellW x cellH, and the remaining area stays black
+    y = 0
+    while y < image.height(src) {
+      x = 0
+      while x < image.width(src) {
+        p = image.getPixel(src, x, y)
+        if p != null {
+          image.setPixel(out, startX + x, startY + y, p.r, p.g, p.b)
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
+// luminance(img): the mean luminance of each pixel as a Havel array, so a
+// script can analyse an image without leaving the language. Uses the standard
+// Rec. 601 weights, computed here rather than in C because they are a policy,
+// not a primitive.
+fn luminance(img) {
+  w = image.width(img)
+  h = image.height(img)
+  out = []
+  y = 0
+  while y < h {
+    x = 0
+    while x < w {
+      p = image.getPixel(img, x, y)
+      if p == null {
+        out.push(0.0)
+      } else {
+        out.push((0.299 * p.r + 0.587 * p.g + 0.114 * p.b) / 255.0)
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+// histogram(img): 256 buckets of the luminance distribution. The bins are
+// Havel's; the per-pixel read is the host's.
+fn histogram(img) {
+  bins = [0] * 256
+  lums = luminance(img)
+  i = 0
+  while i < #lums {
+    v = int(lums[i] * 255.0)
+    if v < 0 { v = 0 }
+    if v > 255 { v = 255 }
+    bins[v] = bins[v] + 1
+    i = i + 1
+  }
+  bins
+}
+
+// expand(img, lo, hi): stretch the luminance range to [lo, hi], in Havel.
+// Every derivation - the range, and the per-pixel scale - is here, not in C.
+fn expand(img, lo = 0.0, hi = 1.0) {
+  lums = luminance(img)
+  min = 1.0
+  max = 0.0
+  i = 0
+  while i < #lums {
+    v = lums[i]
+    if v < min { min = v }
+    if v > max { max = v }
+    i = i + 1
+  }
+  if max - min < 1.0e-9 { return img }
+  scale = (hi - lo) / (max - min)
+  // (the scale is applied per pixel below)
+  w = image.width(img)
+  h = image.height(img)
+  i = 0
+  while i < w * h {
+    v = lo + (lums[i] - min) * scale
+    x = i % w
+    y = int(i / w)
+    iv = int(v * 255.0)
+    if iv < 0 { iv = 0 }
+    if iv > 255 { iv = 255 }
+    image.setPixel(img, x, y, iv, iv, iv)
+    i = i + 1
+  }
+  img
+}

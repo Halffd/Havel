@@ -312,6 +312,21 @@ void HavelConfig_getConfigDir(char *buf, size_t bufSize) {
   snprintf(buf, bufSize, "%s", d);
 }
 
+// Releases the cached config paths (config dir, config file, hotkeys dir).
+// Registered as an exit cleanup by the runtime: the paths are heap-allocated
+// and are never freed by any other code path, so a process-lifetime leak
+// check flags them on every shutdown.
+void HavelConfig_cleanupPaths(void) {
+  PATH_MUTEX_LOCK();
+  free(g_configDir);
+  g_configDir = NULL;
+  free(g_mainConfig);
+  g_mainConfig = NULL;
+  free(g_hotkeysDir);
+  g_hotkeysDir = NULL;
+  PATH_MUTEX_UNLOCK();
+}
+
 void HavelConfig_getConfigFilePath(const char *filename, char *buf, size_t bufSize) {
   if (filename && strchr(filename, '/')) {
     snprintf(buf, bufSize, "%s", filename);

@@ -1,0 +1,254 @@
+If you mean **using your language to configure/control a window manager**, the trick is: **don’t embed the language everywhere**. Expose a **small C API surface** and let the language call that. Most WMs that succeeded did exactly that.
+
+Look at these models:
+
+* **dwm** → config compiled directly into C (simple but inflexible)
+* **awesomewm** → runtime scripting via **Lua**
+* **Qtile** → config in **Python**
+* **Hyprland** → external IPC + config language
+
+The winning pattern is **“WM core + scripting layer + IPC”**.
+
+---
+
+# 1. WM architecture after your refactor
+
+Split it into three parts:
+
+```
+wm/
+  core/
+      layout.cpp
+      window.cpp
+      focus.cpp
+      events.cpp
+
+  api/
+      wm_api.cpp
+      wm_api.h
+
+  script/
+      havel_vm.cpp
+```
+
+Flow:
+
+```
+X11/Wayland events
+      ↓
+WM core
+      ↓
+API layer
+      ↓
+Havel VM
+      ↓
+user script
+```
+
+The WM never depends on scripts. Scripts depend on WM API.
+
+---
+
+# 2. Create a WM API
+
+Expose only **safe primitives**.
+
+Example:
+
+```cpp
+void wm_focus(WindowId id);
+void wm_move(WindowId id, int x, int y);
+void wm_resize(WindowId id, int w, int h);
+void wm_close(WindowId id);
+WindowId wm_active();
+List<WindowId> wm_windows();
+```
+
+Then bind them to Havel.
+
+---
+
+# 3. Bind the functions into the language
+
+When VM starts:
+
+```cpp
+vm.registerFunction("focus", wm_focus);
+vm.registerFunction("move", wm_move);
+vm.registerFunction("resize", wm_resize);
+vm.registerFunction("windows", wm_windows);
+```
+
+Now scripts can do:
+
+```
+for w in windows() {
+    resize(w, 800, 600)
+}
+```
+
+---
+
+# 4. Event hooks
+
+Your WM emits events.
+
+Example events:
+
+```
+window_open
+window_close
+focus_change
+key_press
+workspace_change
+```
+
+Expose them:
+
+```
+on window_open(win) {
+    focus(win)
+}
+```
+
+Internally:
+
+```
+XEvent → WM → VM callback
+```
+
+---
+
+# 5. Keybinding system
+
+Instead of hardcoding:
+
+```c
+MODKEY + ENTER → spawn_terminal
+```
+
+Do:
+
+```
+bind "Mod+Enter" => spawn("alacritty")
+bind "Mod+Q" => close(active())
+```
+
+The WM only parses key combos.
+
+Script decides behavior.
+
+---
+
+# 6. Layouts written in Havel (optional later)
+
+First version: layouts in C++.
+
+Later you can allow:
+
+```
+layout vertical {
+    stack()
+}
+```
+
+But layout scripting is **much harder**, so delay it.
+
+---
+
+# 7. Config file
+
+Example:
+
+```
+wm {
+    terminal = "alacritty"
+    border = 2
+}
+
+bind "Mod+Enter" => spawn(terminal)
+bind "Mod+Q" => close(active())
+
+on window_open(win) {
+    focus(win)
+}
+```
+
+That’s enough for a usable WM.
+
+---
+
+# 8. IPC (very important)
+
+Add a socket:
+
+```
+/tmp/wm.sock
+```
+
+Commands:
+
+```
+focus 3
+workspace 2
+reload
+```
+
+Then scripts or CLI tools can control the WM.
+
+---
+
+# 9. Hot reload
+
+Reload script without restarting WM.
+
+```
+wm.reload_config()
+```
+
+This is why embedding a VM is powerful.
+
+---
+
+# 10. Performance concern
+
+Don’t run scripts every frame.
+
+Good pattern:
+
+```
+event happens
+   ↓
+VM callback
+```
+
+Never:
+
+```
+while running {
+    execute script
+}
+```
+
+---
+
+# Minimal integration plan
+
+Step order that won’t explode complexity:
+
+1. Finish Havel interpreter
+2. Create WM API bindings
+3. Add keybinding scripting
+4. Add event callbacks
+5. Add config loader
+6. Add IPC
+
+After that you basically have **your own AwesomeWM-style system**.
+
+---
+
+One strategic warning: **don’t design the WM and the language simultaneously**. That’s how projects die. Finish a stable interpreter first, then embed it.
+
+Otherwise you end up debugging **a VM, a parser, a WM, and X11/Wayland at the same time**, which is the programming equivalent of juggling chainsaws.
+
+Ask if you want and I can also show the **cleanest VM embedding pattern used by Lua and game engines**, which will save you months of pain. —

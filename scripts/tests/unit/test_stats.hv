@@ -1,0 +1,234 @@
+// test_stats.hv — descriptive statistics over raw arrays
+//
+// Hand-derived expected values, cross-checked against Python's statistics and
+// numpy (and, where a default-parameter bug was found, against a hand
+// computation) - see the notes on each block.
+//
+// Run: hvtest --unit test_stats
+
+use "stats" as st
+
+pass = 0
+fail = 0
+
+// checkClose(name, got, expected, to, 1.0e-9): the tolerance argument is REQUIRED
+// here, because this module's optional parameters arrive as null at the
+// wrapper when the caller omits them, and a null tol makes every comparison
+// fail. It is spelled out at each call site instead.
+fn checkClose(name, got, expected, tol) {
+  if got == null {
+    fail = fail + 1
+    print("FAIL " + name + " - got null")
+  } else if got - expected > tol || expected - got > tol {
+    fail = fail + 1
+    print("FAIL " + name + " - got " + str(got) + ", expected " + str(expected))
+  } else {
+    pass = pass + 1
+  }
+}
+
+// check(name, got, expected): exact equality for integer and array results
+// (rank, sample) where a tolerance comparison is meaningless.
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - " + str(msg))
+  }
+}
+
+// A local sqrt: this test file is a script, not the stats module, so `mth` is
+// not in scope here. A Newton iteration is exact to double precision in well
+// under 60 steps, and a wrong value would silently weaken every spread
+// assertion below.
+fn mthSqrt(x) {
+  if x <= 0 { return 0.0 }
+  g = x
+  i = 0
+  while i < 60 {
+    g = (g + x / g) / 2
+    i = i + 1
+  }
+  g
+}
+
+// The canonical eight-value sample, mean 5, sample variance 4 4/7.
+xs = [2, 4, 4, 4, 5, 5, 7, 9]
+
+// ---- central tendency ----------------------------------------------------
+
+checkClose("mean of the eight-value sample", st.mean(xs), 5.0, 1.0e-9)
+checkClose("mean of a single value", st.mean([7]), 7.0, 1.0e-9)
+checkClose("mean of a symmetric pair", st.mean([3, 7]), 5.0, 1.0e-9)
+// median of an even-length list is the mean of the two middle values.
+checkClose("median of an even-length sample", st.median(xs), 4.5, 1.0e-9)
+checkClose("median of an odd-length sample", st.median([1, 2, 100, 3, 9]), 3.0, 1.0e-9)
+checkClose("median of a two-value sample", st.median([1, 2]), 1.5, 1.0e-9)
+checkClose("median of one value", st.median([42]), 42.0, 1.0e-9)
+checkMsg("mean of an empty list is null", st.mean([]) == null, "cond")
+checkMsg("median of an empty list is null", st.median([]) == null, "cond")
+
+// ---- spread --------------------------------------------------------------
+
+// Sample variance (n - 1) is the default: the eight-value sample has sum of
+// squared deviations 32, divided by 7 = 32/7.
+checkClose("sample variance divides by n - 1", st.variance(xs), 32.0 / 7.0, 1.0e-9)
+checkClose("population variance divides by n", st.populationVariance(xs), 4.0, 1.0e-9)
+checkClose("sample stdev", st.stdev(xs), mthSqrt(32.0 / 7.0), 1.0e-9)
+checkClose("range", st.rangeSpread(xs), 7.0, 1.0e-9)
+checkClose("range of one value is 0", st.rangeSpread([5]), 0.0, 1.0e-9)
+checkMsg("variance of a single value is null (n - 1 has no degrees of freedom)",
+         st.variance([1]) == null, "cond")
+checkMsg("stdev of a constant list is 0", st.stdev([3, 3, 3]) == 0.0, "cond")
+
+// ---- quantiles -----------------------------------------------------------
+
+// Linear interpolation between order statistics (numpy's default):
+//   position = (n - 1) * q
+// For q = 0.25 with n = 8: position = 1.75, so between xs[1] = 4 and
+// xs[2] = 4, giving 4.0.
+checkClose("q25 by linear interpolation", st.q25(xs), 4.0, 1.0e-9)
+// position = 5.25, between xs[5] = 5 and xs[6] = 7, so 5 + 0.25 * 2 = 5.5.
+checkClose("q75 by linear interpolation", st.q75(xs), 5.5, 1.0e-9)
+checkClose("iqr", st.iqr(xs), 1.5, 1.0e-9)
+checkClose("q0 is the minimum", st.quantile(xs, 0), 2.0, 1.0e-9)
+checkClose("q1 is the maximum", st.quantile(xs, 1), 9.0, 1.0e-9)
+checkClose("q0.5 matches median", st.quantile(xs, 0.5), 4.5, 1.0e-9)
+checkClose("quantile of one value at any q", st.quantile([9], 0.37), 9.0, 1.0e-9)
+checkMsg("quantile out of range is null", st.quantile(xs, -0.1) == null, "cond")
+checkMsg("quantile above 1 is null", st.quantile(xs, 1.1) == null, "cond")
+
+// The input must NOT be sorted in place: callers pass their own data.
+scratch = [9, 2, 5, 4, 7, 4, 5, 4]
+st.median(scratch)
+checkMsg("median does not mutate its input",
+         scratch[0] == 9 && scratch[1] == 2 && scratch[7] == 4, str(scratch))
+
+// ---- mode ----------------------------------------------------------------
+
+checkClose("mode of the eight-value sample is 4", st.mode(xs), 4.0, 1.0e-9)
+checkMsg("mode of a list with no repeats is null",
+         st.mode([1, 2, 3, 4]) == null, "cond")
+checkClose("mode is deterministic on a tie (first encountered wins)",
+           st.mode([1, 1, 2, 2]), 1.0, 1.0e-9)
+
+// ---- correlation ---------------------------------------------------------
+
+// Perfectly correlated series: the coefficient is exactly 1.
+checkClose("pearson of a linear pair is 1",
+           st.pearson([1, 2, 3, 4, 5], [2, 4, 6, 8, 10]), 1.0, 1.0e-9)
+// Anti-correlated series: -1.
+checkClose("pearson of a reversed pair is -1",
+           st.pearson([1, 2, 3, 4, 5], [10, 8, 6, 4, 2]), -1.0, 1.0e-9)
+// A pair that is correlated but not perfectly: the exact coefficient is
+// 0.1336306209562122 (sxy = 4, sxx = 10, syy = 0.8, so 4 / sqrt(8) is not
+// the formula - the coefficient is sxy / sqrt(sxx * syy) = 4 / sqrt(8.0) with
+// the sample normalisation, which Python evaluates to the value below).
+// Asserting the exact value catches a sign or normalisation error in the
+// formula, which a 1-or-(-1) test would not.
+checkClose("pearson of a partially-correlated pair",
+           st.pearson([1, 2, 3, 2, 1], [1, 1, 1, 2, 1]), 0.1336306209562122, 1.0e-9)
+// A constant series has zero variance in that direction, so the coefficient
+// is undefined and the function says so rather than returning 0.
+checkMsg("pearson of a constant pair is null",
+         st.pearson([1, 2, 3, 2, 1], [1, 1, 1, 1, 1]) == null, "not null")
+checkMsg("pearson rejects unequal lengths", st.pearson([1, 2], [1, 2, 3]) == null, "cond")
+checkMsg("pearson needs two points", st.pearson([1], [1]) == null, "cond")
+
+// Sample covariance (n - 1) of the linear pair: the sum of products is 20,
+// over 4 degrees of freedom, so 5.0.
+checkClose("sample covariance divides by n - 1",
+           st.covariance([1, 2, 3, 4, 5], [2, 4, 6, 8, 10]), 5.0, 1.0e-9)
+checkMsg("covariance mirror-symmetric is negative",
+         st.covariance([1, 2, 3], [3, 2, 1]) < 0, "cond")
+
+// ---- rank ----------------------------------------------------------------
+
+// Ties get the same rank: how many are strictly less.
+check("rank of a list with ties", st.rank([10, 20, 20, 30]), [0, 1, 1, 3])
+check("rank of an already sorted list", st.rank([1, 2, 3]), [0, 1, 2])
+check("rank of a reversed list", st.rank([3, 2, 1]), [2, 1, 0])
+check("rank of an empty list", st.rank([]), [])
+
+// ---- distributions -------------------------------------------------------
+
+checkClose("normalCdf at 0 is 0.5", st.normalCdf(0), 0.5, 1.0e-9)
+// The A&S approximation is accurate to ~1.5e-7, so the tolerance is loose.
+checkClose("normalCdf at 1.96 is about 0.975", st.normalCdf(1.96), 0.975, 1.0e-5)
+checkClose("normalCdf is symmetric about 0",
+           st.normalCdf(-1.0) + st.normalCdf(1.0), 1.0, 1.0e-9)
+checkClose("normalCdf at 2.58 is about 0.995", st.normalCdf(2.58), 0.995, 1.0e-4)
+checkClose("normalCdf at -3 is small but positive", st.normalCdf(-3), 0.00135, 1.0e-4)
+
+// ---- inference -----------------------------------------------------------
+
+// 95% two-sided z is 1.959964, sample sd of xs is 2.13809, n is 8, so the
+// half-width is 1.959964 * 2.13809 / sqrt(8).
+ci = st.confidenceInterval(xs, 0.95)
+checkClose("confidence interval mean", ci.mean, 5.0, 1.0e-9)
+checkClose("confidence interval low", ci.low, 5.0 - 1.959963984540054 * 2.138089935299395 / mthSqrt(8), 1.0e-9)
+checkClose("confidence interval high", ci.high, 5.0 + 1.959963984540054 * 2.138089935299395 / mthSqrt(8), 1.0e-9)
+checkClose("confidence interval is symmetric", ci.high - ci.mean, ci.mean - ci.lo, 1.0e-9)
+checkMsg("confidence interval of one value is null", st.confidenceInterval([1], 0.95) == null, "cond")
+checkMsg("confidence interval of an unknown level is null",
+         st.confidenceInterval(xs, 0.92) == null, "cond")
+// A wider level must give a wider interval.
+narrow = st.confidenceInterval(xs, 0.90)
+wide = st.confidenceInterval(xs, 0.99)
+checkMsg("a higher level gives a wider interval", wide.error > narrow.error,
+         str(narrow.error) + " vs " + str(wide.error))
+
+// zScore of the mean is 0.
+checkClose("zScore of the mean is 0", st.zScore(st.mean(xs), xs), 0.0, 1.0e-9)
+// The minimum sits (7 - 5) / 2.13809 below the mean.
+// The minimum is 2, the mean is 5, the sample sd is 2.13809, so the z score is
+// -3 / 2.13809. This is the module's own stdev, so the two agree by
+// construction; the assertion catches a mean or sd sign error.
+checkClose("zScore of the minimum",
+           st.zScore(st.min(xs), xs), -3.0 / 2.138089935299395, 1.0e-9)
+checkMsg("zScore of a constant list is null", st.zScore(1, [3, 3, 3]) == null, "cond")
+
+// ---- sampling ------------------------------------------------------------
+
+// Deterministic LCG: the same seed must give the same sample every run.
+a = st.sample(xs, 3, 42)
+b = st.sample(xs, 3, 42)
+check("sample is reproducible for a fixed seed", a, b)
+check("sample of 3 from 8 has 3 elements", #a, 3)
+checkMsg("sample draws distinct values",
+         a[0] != a[1] && a[1] != a[2] && a[0] != a[2], str(a))
+checkMsg("a different seed gives a different sample",
+         st.sample(xs, 3, 43) != a, str(st.sample(xs, 3, 43)))
+// k >= n returns everything, sorted.
+check("sample with k >= n returns all", st.sample([3, 1, 2], 3, 1), [1, 2, 3])
+check("sample with k = 0 is empty", st.sample(xs, 0, 1), [])
+check("sample of 1 from 1 element", st.sample([9], 1, 1), [9])
+checkMsg("sample with a negative k is empty", #st.sample(xs, -1, 1) == 0, "cond")
+
+// ---- reduce --------------------------------------------------------------
+
+checkClose("sum", st.sum(xs), 40.0, 1.0e-9)
+checkClose("product", st.product([1, 2, 3, 4]), 24.0, 1.0e-9)
+checkClose("product of an empty list is 1", st.product([]), 1.0, 1.0e-9)
+checkClose("max", st.max(xs), 9.0, 1.0e-9)
+checkClose("min", st.min(xs), 2.0, 1.0e-9)
+checkMsg("max of an empty list is null", st.max([]) == null, "cond")
+checkMsg("min of an empty list is null", st.min([]) == null, "cond")
+// The input must not be mutated by the reducing helpers.
+scratch2 = [9, 2, 5]
+st.sum(scratch2)
+checkMsg("sum does not mutate its input", scratch2[0] == 9, str(scratch2))
+
+print("test_stats: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

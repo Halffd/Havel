@@ -1,0 +1,125 @@
+
+❯ ls scripts
+ .             quick_test.havel            test_fixes.havel          test_vm_fixes
+ ..            run_phase2_tests.sh         test_lsp.py               test_vm_only.cpp
+ .git          smoke                       test_mod_slice_main.hv   󰙨 tests
+ apps          test.havel                  test_new_features.havel   user
+ integration   test2.havel                 test_parser_only.hv
+ js            test3.havel                 test_signal_full.sh
+ legacy        test4.havel                 test_signal_handler.sh
+ modules       test_env_only.hv            test_slice_syntax.hv
+ old           test_env_parser_crypto.hv   test_time_again.hv
+❯ ls scripts/tests
+󰙨 .   ..   main   test_stdlib_modules.hv
+❯ ls scripts/tests/main
+ .                            test_globals.hv       test_pipe.hv
+ ..                           test_hof.hv           test_proto_oo.hv
+ mathtest.hv                  test_http.hv          test_ranges.hv
+ sh.hv                        test_in.hv            test_reflection.hv
+ stress-test.hv               test_inheritance.hv   test_run.hv
+ test_any.hv                  test_interp.hv        test_scopes_try.hv
+ test_arith.hv                test_iter.hv          test_simple_threads.hv
+ test_char_match.hv           test_kwargs.hv        test_spread.hv
+ test_class.hv                test_kwargs2.hv       test_struct.hv
+ test_collections.hv          test_kwargs3.hv       test_system.hv
+ test_concurrency_phase1.hv   test_lexer.hv         test_threads_timers.hv
+ test_concurrency_phase2.hv   test_linq.hv          test_use.hv
+ test_concurrency_phase3.hv   test_match.hv         test_when.hv
+ test_equality_types.hv       test_math_api.hv      test_yield.hv
+ test_file.hv                 test_multi_iter.hv
+ test_fn.hv                   test_multimatch.hv
+❯ ls scripts/smoke
+ .                 test_builtin.hv   test_simple.hv   test_try_catch.hv
+ ..                test_forin.hv     test_str.hv      test_types.hv
+ minimal_test.hv   test_if.hv        test_struct.hv   test_yield_closure.hv
+❯ ls scripts/integration
+ .                             test_math_module.hv         test_string_api.hv
+ ..                            test_module_detection.hv    test_struct_class.hv
+ test_array_comprehensive.hv   test_monads.hv              test_thread_safe_timers.hv
+ test_async_await.hv           test_object.hv              test_time_module.hv
+ test_basic_modules.hv         test_object_vm.hv           test_timer.hv
+ test_conditional_hotkeys.hv   test_physics.hv             test_try.hv
+ test_cooperative_async.hv     test_physics_module.hv      test_type_module.hv
+ test_decorator_factory.hv     test_pipeline_features.hv   test_types.hv
+ test_event_system.hv          test_process_full.hv        test_utility_module.hv
+ test_exception_handling.hv    test_prototype.hv           test_vm_fixes.hv
+ test_gen_gen.hv               test_regex_module.hv        test_vm_intrinsics.hv
+ test_host_modules.hv          test_result_types.hv        test_when_basic.hv
+ test_hotkey_fixes.hv          test_semantic.hv            test_wm_detection.hv
+ test_import.hv                test_set.hv
+ test_linq2.hv                 test_stdlib.hv
+❯ ls scripts/js
+ .   ..   main.js
+❯ ls scripts/apps
+ .                 example_gtk.hv            example_qt_events.hv   ui_example.hv
+ ..                example_gtk_advanced.hv   exmple-oop.hv          ui_tray_example.hv
+ calculator.hv     example_gtk_events.hv     paint.hv
+ clipboardmgr.hv   example_imgui.hv          ui_complete_demo.hv
+ example.hv        example_qt.hv             ui_declarative.hv
+❯ ls scripts/old
+ .   ..   example0.hv   oop.hv
+❯ ls tests
+󰙨 .    files_test.cpp   phase2_integration_test.cpp
+ ..   main_test.cpp    utils_test.cpp
+❯ ls Testing
+ .   ..   Temporary
+❯ ls Testing/Temporary
+ .   ..   CTestCostData.txt   LastTest.log
+❯ ls src/tests
+󰙨 .   ..   havel_lang_tests.cpp
+❯ ls src/havel-lang/tests
+󰙨 .   ..
+Your test directory structure is a mess. You have:
+
+scripts/smoke/ - 12 basic tests
+
+scripts/integration/ - 50+ comprehensive tests
+
+scripts/tests/main/ - 40+ more tests (duplicates? overlaps with integration?)
+
+scripts/apps/ - example apps (calculator, GTK demos)
+
+scripts/legacy/ - old stuff
+
+scripts/old/ - even older stuff
+
+scripts/js/ - JavaScript examples? Why?
+
+tests/ - C++ unit tests (*_test.cpp)
+
+src/tests/ - one test file
+
+src/havel-lang/tests/ - empty
+
+The problems:
+
+Three places for .hv tests — smoke/, integration/, tests/main/. Some overlap (test_struct.hv appears in both smoke/ and tests/main/ with different content?).
+
+scripts/js/ — JavaScript files in a Havel repo. Either leftover from something or you're testing JS interop.
+
+scripts/apps/ — These are examples/demos, not tests. Should be in examples/, not scripts/.
+
+scripts/tests/main/ is misnamed — "main" doesn't mean anything. Is it unit tests? Integration? Stress tests?
+
+scripts/legacy/ and scripts/old/ — Just delete them. Git history exists.
+
+Recommendation before anyone sees this:
+
+bash
+# Consolidate test hierarchy
+mkdir -p tests/unit       # C++ unit tests (move from tests/*.cpp)
+mkdir -p tests/smoke      # smoke/*.hv (fast, core features)
+mkdir -p tests/integration # integration/*.hv (full features)
+mkdir -p examples         # apps/*.hv, js/ (if you keep it)
+mkdir -p benchmarks       # stress-test.hv, perf tests
+
+# Move files
+mv scripts/smoke/* tests/smoke/
+mv scripts/integration/* tests/integration/
+mv scripts/tests/main/* tests/integration/  # merge or dedupe
+mv scripts/apps/* examples/
+mv scripts/js examples/js/
+
+# Delete dead directories
+rm -rf scripts/old scripts/legacy scripts/tests
+rm -rf src/tests src/havel-lang/tests  # empty or single file

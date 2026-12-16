@@ -1,0 +1,610 @@
+Lua standard library architecture
+
+Lua ships with small independent modules, all written in C using the Lua C API.
+
+The host program loads them with:
+
+luaL_openlibs(L);
+
+Which internally calls things like:
+
+luaopen_base(L);
+luaopen_string(L);
+luaopen_table(L);
+luaopen_math(L);
+
+Each one registers functions into the global environment.
+
+The 10 Lua standard libraries
+
+Lua splits functionality into 10 modules.
+
+library	purpose
+base	core language helpers
+coroutine	cooperative multitasking
+package	module system
+string	string manipulation
+table	list utilities
+math	math functions
+bit32	bitwise operations
+io	file IO
+os	OS functions
+debug	introspection
+
+Most languages shove everything into one namespace. Lua intentionally keeps them separate.
+
+1. Base library (core language)
+
+This is the real runtime.
+
+Examples:
+
+print()
+type()
+tostring()
+tonumber()
+assert()
+error()
+pcall()
+xpcall()
+
+Also includes:
+
+getmetatable()
+setmetatable()
+rawget()
+rawset()
+rawequal()
+
+Those are metatable bypass functions.
+
+Example:
+
+rawget(t, key)
+
+ignores __index.
+
+This is important for implementing objects safely.
+
+2. Coroutine library
+
+Lua’s concurrency model.
+
+Functions:
+
+coroutine.create
+coroutine.resume
+coroutine.yield
+coroutine.status
+coroutine.wrap
+
+Example:
+
+co = coroutine.create(function()
+  print("start")
+  coroutine.yield()
+  print("end")
+end)
+
+coroutine.resume(co)
+coroutine.resume(co)
+
+Execution pauses at yield.
+
+3. Package system (require)
+
+Lua modules are loaded by:
+
+require("foo")
+
+Internally it does:
+
+check package.loaded
+check package.preload
+search Lua files (package.path)
+search C libraries (package.cpath)
+
+Search order:
+
+package.searchers = {
+ preload loader
+ lua loader
+ C loader
+ C root loader
+}
+
+Example path:
+
+./?.lua
+/usr/local/share/lua/?.lua
+
+? becomes module name.
+
+4. String library
+
+Functions like:
+
+string.sub
+string.find
+string.match
+string.gsub
+string.format
+string.byte
+string.char
+
+Example:
+
+string.sub("hello",1,3)
+
+returns
+
+hel
+
+Important trick:
+
+Lua adds string methods via metatables.
+
+So this works:
+
+"hello":sub(1,3)
+
+Because internally:
+
+getmetatable("string").__index = string
+5. Table library
+
+Tables are Lua’s only data structure.
+
+Helpers:
+
+table.insert
+table.remove
+table.concat
+table.sort
+table.unpack
+table.pack
+
+Example:
+
+table.insert(t, value)
+6. Math library
+
+Wrapper over C math.h.
+
+Examples:
+
+math.sin
+math.cos
+math.sqrt
+math.log
+math.random
+math.floor
+math.ceil
+
+Constants:
+
+math.pi
+math.huge
+7. Bit library (bit32)
+
+Bitwise operations:
+
+bit32.band
+bit32.bor
+bit32.bxor
+bit32.bnot
+bit32.lshift
+bit32.rshift
+
+Lua numbers were historically double floats, so bit ops had to be a library.
+
+(Newer Lua versions use integers.)
+
+8. IO library
+
+File access.
+
+Example:
+
+f = io.open("file.txt","r")
+data = f:read("*all")
+f:close()
+9. OS library
+
+Basic OS interaction.
+
+Examples:
+
+os.execute()
+os.time()
+os.date()
+os.getenv()
+os.remove()
+
+Minimal by design.
+
+Lua intentionally does not expose full OS APIs.
+
+10. Debug library
+
+Runtime introspection.
+
+Example:
+
+debug.getinfo()
+debug.getlocal()
+debug.traceback()
+
+Used for:
+
+debuggers
+profilers
+REPLs
+stack traces
+Critical design philosophy
+
+Lua stdlib is intentionally tiny.
+
+Compare approximate sizes:
+
+language	stdlib size
+Lua	~30k lines
+Python	~500k
+C++ STL	~1M+
+
+Lua assumes:
+
+embedder provides functionality
+
+Meaning:
+
+Games, engines, apps add their own APIs.
+
+Example:
+
+game.movePlayer()
+engine.spawnEnemy()
+editor.saveScene()
+The trick Lua uses everywhere
+
+Everything follows this pattern:
+
+module table
+   ↓
+functions inside
+
+Example:
+
+string.sub
+table.insert
+math.sin
+coroutine.resume
+
+So implementing a library in Lua is literally:
+
+mylib = {}
+
+function mylib.foo()
+end
+
+function mylib.bar()
+end
+Why this matters for your interpreter
+
+If you're designing a scripting language (you are), Lua’s stdlib model is the gold standard.
+
+The runtime only needs:
+
+registerFunction("print", ...)
+registerFunction("type", ...)
+registerFunction("pairs", ...)
+
+Everything else becomes modules implemented in the host language.
+
+Exactly like you're doing with your HostAPI modules.
+
+Your architecture already resembles Lua’s:
+
+Interpreter
+   ↓
+HostAPI
+   ↓
+Modules
+
+That’s basically Lua's architecture.
+You’re basically proposing **Lua metatables but less insane**. Good instinct. Lua’s idea is brilliant, but the syntax and rules are… cursed.
+
+If you simplify the model, you can keep the **power** without the **WTF factor**.
+
+---
+
+# What Lua actually does (the messy part)
+
+In **Lua**, operator behavior works like this:
+
+```
+a + b
+  ↓
+primitive numbers?
+  ↓ yes → add
+  ↓ no
+check metatable(a).__add
+  ↓
+check metatable(b).__add
+  ↓
+call metamethod
+```
+
+Access is also magic:
+
+```
+obj.foo
+   ↓
+missing?
+   ↓
+metatable.__index
+```
+
+The idea is good. The **API is horrible**:
+
+```
+setmetatable(obj, mt)
+getmetatable(obj)
+```
+
+and hidden behavior everywhere.
+
+---
+
+# A much cleaner design
+
+Instead of hidden magic tables, use **explicit operator blocks**.
+
+Example language:
+
+```
+type Vector {
+    x
+    y
+
+    op + (a, b) {
+        return Vector(a.x + b.x, a.y + b.y)
+    }
+
+    op == (a, b) {
+        return a.x == b.x && a.y == b.y
+    }
+}
+```
+
+Now:
+
+```
+v1 + v2
+```
+
+calls that function.
+
+Readable. No weird `__add`.
+
+---
+
+# Property fallback (Lua `__index`)
+
+Lua:
+
+```
+mt.__index = prototype
+```
+
+Readable version:
+
+```
+type Player extends Entity
+```
+
+or
+
+```
+fallback Player -> Entity
+```
+
+Then lookup becomes:
+
+```
+obj.field
+   ↓
+found?
+   ↓
+fallback type
+```
+
+This removes the metatable mental gymnastics.
+
+---
+
+# Call override (`__call`)
+
+Lua lets objects act like functions.
+
+Your version could just be:
+
+```
+type Counter {
+    value
+
+    call() {
+        value += 1
+        return value
+    }
+}
+```
+
+Usage:
+
+```
+c()
+```
+
+Much easier than Lua’s:
+
+```
+mt.__call
+```
+
+---
+
+# Destructor (`__gc`)
+
+Lua hides this too.
+
+Better syntax:
+
+```
+type File {
+    fd
+
+    destroy() {
+        close(fd)
+    }
+}
+```
+
+GC triggers it.
+
+---
+
+# Operator table design (super simple runtime)
+
+Internally you just keep:
+
+```
+Type {
+    operators: map<string, function>
+}
+```
+
+Example:
+
+```
+Vector.operators["+"] = addVector
+```
+
+Then evaluation:
+
+```
+evalAdd(a,b):
+    if primitive numbers:
+        return a+b
+    else:
+        fn = type(a).operators["+"] || type(b).operators["+"]
+
+        if fn:
+            return fn(a,b)
+
+    error
+```
+
+That's basically **exactly how Lua does it**, minus the weird tables.
+
+---
+
+# You also gain something Lua lacks
+
+You can make **metamethods readable in stack traces**.
+
+Lua error:
+
+```
+attempt to perform arithmetic on table
+```
+
+Your language could say:
+
+```
+operator + not implemented for type Vector
+```
+
+Much better.
+
+---
+
+# Danger to avoid
+
+Lua’s biggest metatable mistake:
+
+```
+tables can change metatables dynamically
+```
+
+Which leads to madness like:
+
+```
+setmetatable(obj, somethingElse)
+```
+
+If you're designing a language:
+
+**Don't allow that.**
+
+Make operators **part of the type definition**, not mutable runtime state.
+
+---
+
+# A minimal but powerful model
+
+You really only need **6 hooks**:
+
+```
++ - * /
+== <
+index
+call
+stringify
+destroy
+```
+
+Everything else is sugar.
+
+---
+
+# If you want something extremely clean
+
+Steal from **Wren**.
+
+Wren operators are just methods:
+
+```
+class Vec {
+    +(other) {
+        return Vec(x + other.x, y + other.y)
+    }
+}
+```
+
+Which is honestly one of the **best operator designs ever**.
+
+---
+
+# My blunt take
+
+If you're building a scripting language:
+
+**Steal Lua's power but steal Wren’s syntax.**
+
+That combo is ridiculously nice:
+
+```
+class Vec {
+    +(v) { Vec(x+v.x, y+v.y) }
+    toString() { "[%x,%y]" }
+}
+```
+
+Simple interpreter, powerful semantics.
+
+---
+
+If you want, I can also show you something **extremely useful for your interpreter**:
+
+A **~150-line implementation of a full operator overloading + property fallback system** (basically Lua metatables but clean). It fits perfectly into a small VM. —

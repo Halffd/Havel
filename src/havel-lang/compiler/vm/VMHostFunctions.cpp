@@ -4,6 +4,8 @@
 #include "../../../host/ServiceRegistry.hpp"
 #include "../../../host/mouse/MouseService.hpp"
 #include "../../../utils/Logger.hpp"
+#include <atomic>
+
 #include "../../runtime/concurrency/DependencyTracker.hpp"
 #include "../../runtime/concurrency/Fiber.hpp"
 #include "../../runtime/concurrency/Scheduler.hpp"
@@ -2602,14 +2604,35 @@ void VM::registerDefaultHostFunctions() {
     int ms = toInt(args[0]);
     auto closure = args[1];
     auto intervalIdPtr = std::make_shared<uint32_t>(0);
+    // Tracks whether a fire for this interval is queued but not yet
+    // dispatched. The timer thread skips queuing a new fire while the flag
+    // is set, so a body slower than the period cannot accumulate a backlog.
+    auto inFlight = std::make_shared<std::atomic<bool>>(false);
 
-    auto callback = [this, callbackId = registerCallback(closure), intervalIdPtr]() {
+    auto callback = [this, callbackId = registerCallback(closure), intervalIdPtr, inFlight]() {
       // Timer thread: only ever push events. Never invoke VM callbacks
       // from here (timer thread != VM thread). If no queue, drop the tick.
+      //
+      // A fire is already queued (or still running): do not queue another
+      // one. The interval fires again only after the previous body
+      // completed - otherwise a body slower than the period piles up
+      // events, and every queued body consumes the VM's instruction budget
+      // again (observed: a 5ms interval with a 15s body queued thousands
+      // of fires and burned the whole budget on repeated failures).
+      bool expected = false;
+      if (!inFlight->compare_exchange_strong(expected, true,
+                                             std::memory_order_acq_rel)) {
+        return;
+      }
       if (event_queue_) {
         auto *payload =
             new TimerFirePayload(TimerFirePayload::fromCallbackId(callbackId, *intervalIdPtr));
+        payload->in_flight = inFlight;
         event_queue_->push(Event(EventType::TIMER_FIRE, 0, payload));
+      } else {
+        // No queue to push into: clear the flag so a later attempt is not
+        // blocked by a fire that will never be dispatched.
+        inFlight->store(false, std::memory_order_release);
       }
     };
 
@@ -2688,13 +2711,33 @@ void VM::registerDefaultHostFunctions() {
     if (closure.isClosureId())
       closeOpenUpvaluesForSpawn(closure.asClosureId());
     auto intervalIdPtr = std::make_shared<uint32_t>(0);
-    auto callback = [this, closure, intervalIdPtr]() {
+    // Tracks whether a fire for this interval is queued but not yet
+    // dispatched. The timer thread skips queuing a new fire while the flag
+    // is set, so a body slower than the period cannot accumulate a backlog.
+    auto inFlight = std::make_shared<std::atomic<bool>>(false);
+    auto callback = [this, closure, intervalIdPtr, inFlight]() {
       // Timer thread: only ever push events. Never call the closure
       // from here (timer thread != VM thread). If no queue, drop the tick.
+      //
+      // A fire is already queued (or still running): do not queue another
+      // one. The interval fires again only after the previous body
+      // completed - otherwise a body slower than the period piles up
+      // events, and every queued body consumes the VM's instruction budget
+      // again.
+      bool expected = false;
+      if (!inFlight->compare_exchange_strong(expected, true,
+                                             std::memory_order_acq_rel)) {
+        return;
+      }
       if (event_queue_) {
         auto *payload =
             new TimerFirePayload(TimerFirePayload::fromClosure(closure, *intervalIdPtr));
+        payload->in_flight = inFlight;
         event_queue_->push(Event(EventType::TIMER_FIRE, 0, payload));
+      } else {
+        // No queue to push into: clear the flag so a later attempt is not
+        // blocked by a fire that will never be dispatched.
+        inFlight->store(false, std::memory_order_release);
       }
     };
     auto intervalObj = std::make_shared<Interval>(ms, std::move(callback));

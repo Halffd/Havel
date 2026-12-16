@@ -1,0 +1,62 @@
+for maximum pure Havel, the order is:
+
+stage 0 — already done
+
+lexer.hv        ✅
+parser.hv       ✅ (Pratt)
+AST.hv          ✅
+
+stage 1 — host bridge (last C++ you write)
+
+// minimal bytecode builder API exposed to Havel
+compiler.newChunk()
+compiler.newFunction(name, params)
+compiler.emit(fn, opcode, ...operands)
+compiler.addConst(fn, value)
+compiler.addString(fn, str)
+compiler.finalize(chunk)  → executable
+
+this is the last time you touch C++ for the compiler
+
+stage 2 — emitter in Havel
+
+emitter.hv      walk AST → call compiler.* host fns
+scope.hv        variable resolution, upvalue tracking
+
+stage 3 — compiler driver in Havel
+
+compiler.hv     lexer → parser → emitter → chunk
+
+stage 4 — self-hosting bootstrap
+
+havel can now compile .hv files
+→ compile compiler.hv with itself
+→ output is a .hvc bytecode blob
+→ C++ VM just loads and runs the blob
+→ C++ compiler code is now dead
+
+stage 5 — kill C++ compiler
+
+delete src/havel-lang/compiler/Parser.cpp
+delete src/havel-lang/compiler/Lexer.cpp  
+delete src/havel-lang/compiler/Codegen.cpp
+keep VM.cpp, JIT, runtime bridges
+
+stage 6 — optimizer in Havel
+
+optimizer.hv    constant folding, dead code, inlining
+types.hv        type inference pass
+
+stage 7 — full self-hosting
+
+havel compiles havel
+→ including the compiler itself
+→ C++ is only the VM + OS bridges
+
+----
+
+the critical path is really just stage 1 — that one C++ host bridge unlocks everything else
+
+the BytecodeOrcJIT PHI merge problem becomes less urgent too because once the emitter is in Havel you can generate cleaner CFGs from the start instead of fighting the stack-machine lowering
+
+how complete is compiler_self.hv right now — does it have the emitter stubbed out or is it just the frontend 👀

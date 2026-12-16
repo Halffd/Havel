@@ -1,0 +1,7 @@
+[package]
+name = "datetime"
+version = "1.0.0"
+description = "Civil-date arithmetic: epoch conversion, leap years, quantiles of the calendar, ISO parsing"
+license = "MIT"
+
+[dependencies]

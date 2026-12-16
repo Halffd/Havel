@@ -1,0 +1,134 @@
+// tts.hv — text-to-speech module
+//
+// Ports the pyttsx3 path from src/engine/translator.py and the source app's
+// main_window.py. The original speaks translated dialogue aloud when the
+// overlay's TTS toggle is on; this module exposes the same capability through
+// the Python bridge.
+//
+// The engine lives in Python (_hml_backend.py) because Havel has no audio
+// synthesis. The bridge is py.import, since py.run cannot return a value and
+// py.call only imports modules. speak() blocks for the duration of the
+// utterance, so callers should run it off the capture loop.
+
+use py
+use json
+
+DEFAULT_RATE = 200
+DEFAULT_VOLUME = 1.0
+
+_state = {enabled: false, rate: DEFAULT_RATE, volume: DEFAULT_VOLUME, ready: false, failed: null, handle: null}
+
+// py.import materializes the backend's callables; a helper that returns null
+// (module absent, optional dependency missing) must not be fed to json.parse,
+// which throws on null.
+fn _parseJson(value) {
+  if value == null { return null }
+  if type(value) != "string" { return null }
+  if value == "" { return null }
+  json.parse(value)
+}
+
+fn _backend() {
+  if _state.handle != null { return _state.handle }
+  if _state.failed != null && _state.failed != "" { return null }
+  if !py.available() {
+    _state.failed = "py bridge unavailable"
+    return null
+  }
+  _h = py.import("_hml_backend")
+  if _h == null {
+    _state.failed = "_hml_backend not importable"
+    return null
+  }
+  _state.handle = _h
+  _h
+}
+
+fn available() {
+  _backend() != null
+}
+
+// Initializes the voice engine once.
+fn init() {
+  if _state.ready { return true }
+  _h = _backend()
+  if _h == null { return false }
+  _status = _parseJson(_h.load_tts())
+  if _status == null || !_status.ok {
+    _state.failed = _status != null && _status.error != null ? _status.error : "tts load failed"
+    return false
+  }
+  _state.ready = true
+  _state.failed = null
+  true
+}
+
+fn backend() {
+  if _state.ready { return "pyttsx3" }
+  "none"
+}
+
+fn setEnabled(enabled) {
+  _state.enabled = enabled != null && enabled
+  _state.enabled
+}
+
+fn enabled() {
+  _state.enabled
+}
+
+fn setRate(rate) {
+  _state.rate = rate != null ? int(rate) : DEFAULT_RATE
+  _state.rate
+}
+
+fn rate() {
+  _state.rate
+}
+
+fn setVolume(volume) {
+  _state.volume = volume != null ? volume : DEFAULT_VOLUME
+  _state.volume
+}
+
+fn volume() {
+  _state.volume
+}
+
+fn speak(text) {
+  if text == null || text == "" { return false }
+  if !_state.enabled { return false }
+  if !init() { return false }
+  _h = _backend()
+  if _h == null { return false }
+  _status = _parseJson(_h.speak(text, _state.rate, _state.volume))
+  _status != null && _status.ok
+}
+
+fn stop() {
+  _h = _backend()
+  if _h == null { return false }
+  _status = _parseJson(_h.stop_tts())
+  _status != null && _status.ok
+}
+
+fn voices() {
+  _h = _backend()
+  if _h == null { return [] }
+  _h.tts_voices()
+}
+
+// Traditional to Simplified normalization for vocabulary lookup. Display text
+// keeps the captured script; only the lookup copy is converted.
+fn normalizeForLookup(text) {
+  if text == null { return "" }
+  _h = _backend()
+  if _h == null { return text }
+  _h.normalize_t2s(text)
+}
+
+fn convertAvailable() {
+  _h = _backend()
+  if _h == null { return false }
+  _h.convert_available()
+}

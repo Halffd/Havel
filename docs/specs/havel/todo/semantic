@@ -1,0 +1,10 @@
+What's missing from your semantic analyzer:
+
+Feature	Status
+Function return type checking	❌ (always any)
+Struct field type resolution	❌ (TODO comment)
+Enum payload type resolution	❌ (TODO comment)
+Trait registration	❌ (empty function)
+validateInitialization	❌ (TODO comment)
+validateMemberAccess	❌ (empty function)
+Constant folding (2+3→5)	❌ (optimizeConstants only does pooling, not folding)

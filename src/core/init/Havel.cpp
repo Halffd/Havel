@@ -8,6 +8,7 @@
 #include "havel-lang/runtime/concurrency/Fiber.hpp"
 #include "havel-lang/runtime/concurrency/DependencyTracker.hpp"
 #include "havel-lang/runtime/execution/ExecutionEngine.hpp"
+#include "havel-lang/compiler/module/HavelAPI.hpp"
 #include "core/hotkey/HotkeyActionWrapper.hpp"
 // AutomationSuite removed (deprecated)
 #include "core/config/ConfigManager.hpp"
@@ -556,6 +557,14 @@ void Havel::initialize(bool isStartup) {
         inst->performCleanup();
       }
     });
+    // The C-ABI handle registry pins a reference per registered handle.
+    // Release them at exit so they do not outlive the process.
+    havel::registerExitCleanup([]() {
+      havel::compiler::cleanupCApiHandleRegistry();
+    });
+    // The cached config paths are heap-allocated and live until the process
+    // exits. Release them with the other exit cleanups.
+    havel::registerExitCleanup([]() { HavelConfig_cleanupPaths(); });
     havel::startup_timing_report("Havel::initialize TOTAL", t0);
     if (Configs::Get().Get<bool>("Debug.AutoExit", false)) {
       std::thread([this]() {

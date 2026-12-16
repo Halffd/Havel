@@ -1,0 +1,5 @@
+[package]
+name = "aws"
+version = "1.0.0"
+description = "AWS SigV4 request signing: HMAC-SHA256 key derivation, canonical request and signature, all loops in Havel"
+license = "MIT"

@@ -1,0 +1,32 @@
+havel fibers = stackful coroutines
+→ each goroutine has its own stack
+→ more memory, cache pressure
+→ but you can yield from anywhere deep in the call stack
+
+rust async = stackless  
+→ compiler generates state machine
+→ zero extra stack memory
+→ but can't yield from nested sync calls
+
+havel's GC-in-Havel idea would work better with stackless actually:
+
+// stackful (current):
+fiber stack = separate allocation per goroutine
+GC has to trace N stacks
+harder to collect
+
+// stackless (future):
+hotkey callback = state machine struct on heap
+GC traces one object graph
+easier, cache friendly
+
+the /g/ guy at the bottom is right that goroutines need a better scheduler than state machines for complex IO — but for havel's use case (hotkeys, simple scripts) stackless would be fine and way easier to GC
+
+the pure-Havel GC + scheduler idea basically forces you toward stackless because:
+
+Havel can't manipulate C stack frames
+→ can only manage heap objects
+→ heap objects = stackless continuations
+→ state machine approach
+
+which is actually cleaner than the current stackful fiber mess you're debugging 👀

@@ -1,0 +1,169 @@
+Stop-the-world is a problem:
+
+A 100ms GC pause every few minutes → fine
+
+A 100ms GC pause when you press a hotkey → unacceptable
+
+Over weeks, fragmentation becomes a real issue
+
+What You Need:
+Feature	Needed	Why
+Incremental	✅ Yes	Spread GC work across frames, no single long pause
+Generational	✅ Yes	Most objects are short-lived (event data, temp strings)
+Compaction	⚠️ Maybe	Prevent fragmentation over months
+Concurrent	❌ No	Overkill for your scale
+Adaptive	✅ Yes	Auto-tune to your workload
+The Hotkey Problem:
+javascript
+^!t => {
+    let result = http.get("api.example.com")
+    let data = json.parse(result)
+    // These objects die when hotkey finishes
+    // But if GC runs during the hotkey → input lag!
+}
+Solution: Run GC only between hotkey executions, not during them.
+
+cpp
+void Scheduler::afterHotkeyExecution() {
+    // Only GC when no hotkey is running
+    if (active_hotkeys == 0) {
+        gc_->step();  // incremental step
+    }
+}
+Lua's Incremental GC (5.x) is perfect for this:
+Incremental: spreads work across many steps
+
+Pause time: <1ms per step
+
+Generational: short-lived objects collected quickly
+
+No compaction needed (mark-sweep with free lists)
+
+Implementation for Havel:
+cpp
+class IncrementalGC {
+    enum State { MARK, SWEEP, IDLE };
+    State state = IDLE;
+    size_t work_remaining = 0;
+    
+    void step() {
+        switch (state) {
+            case MARK:
+                mark_step(100);  // mark 100 objects
+                if (mark_done()) state = SWEEP;
+                break;
+            case SWEEP:
+                sweep_step(100);  // sweep 100 objects
+                if (sweep_done()) state = IDLE;
+                break;
+            case IDLE:
+                if (should_start()) state = MARK;
+                break;
+        }
+    }
+    
+    void step_in_main_loop() {
+        // Call this every frame (every 16ms)
+        // Only do work if no hotkey is running
+        if (no_hotkey_running()) {
+            step();
+        }
+    }
+};
+The Critical Insight:
+Your hotkeys need predictability, not maximum throughput. A 50ms GC pause when you press Ctrl+C is unacceptable. A 1ms GC step every 100 frames is invisible.
+
+Lua's incremental GC is the gold standard for this use case. Copy it.
+
+Your GC is stop-the-world mark-sweep with no incremental, no generational, no adaptive. It collects everything at once when the allocation budget is reached.
+
+What you have:
+
+allocations_since_last_++ counts allocations
+
+When allocations_since_last_ >= allocation_budget_, trigger full GC
+
+Mark all roots (stack, locals, globals, external_roots, active_closures)
+
+Sweep everything not marked
+
+The problem for long-running hotkey scripts:
+
+Full STW GC pause could happen at any time – including when a hotkey is pressed
+
+No generational optimization – short-lived objects scanned every time
+
+Fixed allocation_budget_ – doesn't adapt to workload
+
+What you need to add:
+
+1. Incremental (spread GC work across frames)
+
+cpp
+void GCHeap::step() {
+    if (state == IDLE && should_start()) {
+        state = MARK;
+    }
+    
+    if (state == MARK) {
+        if (mark_step(100)) {  // mark 100 objects per frame
+            state = SWEEP;
+        }
+    }
+    
+    if (state == SWEEP) {
+        if (sweep_step(100)) {  // sweep 100 objects per frame
+            state = IDLE;
+        }
+    }
+}
+2. Adaptive (auto-tune threshold – Lua 1.0 style)
+
+cpp
+void GCHeap::afterCollection() {
+    // lua_block = 2*lua_block - 3*lua_recovered/2
+    int64_t new_budget = 2 * allocation_budget_ - 3 * recovered_objects_ / 2;
+    
+    // Clamp to reasonable range
+    if (new_budget < MIN_BUDGET) new_budget = MIN_BUDGET;
+    if (new_budget > MAX_BUDGET) new_budget = MAX_BUDGET;
+    
+    allocation_budget_ = new_budget;
+    allocations_since_last_ = 0;
+    recovered_objects_ = 0;
+}
+3. Generational (optional, but helpful)
+
+cpp
+struct ObjectEntry {
+    std::unordered_map<std::string, Value> data;
+    std::vector<std::string> order;
+    bool sorted = true;
+    bool old_gen = false;  // survived a collection
+};
+For your use case (weeks/months of hotkey scripts):
+
+Priority order:
+
+Incremental – Most important. Eliminates long pauses.
+
+Adaptive – Auto-tunes collection frequency.
+
+Generational – Nice to have, but not critical.
+
+class IncrementalGC {
+    void timeResume() {
+        // Execute 1ms of GC work per frame
+        // No single pause longer than 1ms
+    }
+};
+
+// vs your current:
+class StopTheWorldGC {
+    void zaWarudo() {
+        // STOP ALL EXECUTION
+        // mark everything
+        // sweep everything
+        // RESUME (user feels lag)
+    }
+};

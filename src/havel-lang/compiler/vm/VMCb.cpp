@@ -735,6 +735,7 @@ void VM::setEventQueue(class EventQueue *eq) {
       pcb.timer_id = payload->timer_id;
       pcb.is_timeout = is_timeout;
       pcb.has_callback_id = payload->has_callback_id;
+      pcb.in_flight = payload->in_flight;
       {
         std::lock_guard<std::mutex> lk(pending_timer_mutex_);
         pending_timer_callbacks_.push_back(pcb);
@@ -824,6 +825,13 @@ void VM::executePendingTimerCallbacks() {
       }
     } catch (const std::exception &e) {
       ::havel::error("[VM] Timer callback exception: {}", e.what());
+    }
+    // The body has finished (or failed): release the interval's in-flight
+    // flag so it can schedule its next fire. A body that throws still
+    // counts as a completed fire - otherwise the interval would never
+    // run again after its first failure.
+    if (cb.in_flight) {
+      cb.in_flight->store(false, std::memory_order_release);
     }
   }
 }

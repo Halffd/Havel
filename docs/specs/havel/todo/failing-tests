@@ -1,0 +1,20 @@
+the smart move here is triage first:
+
+| test | issue | fixable? |
+|------|-------|----------|
+| `test_class` | hangs on `mouse.move` IO | skip, needs mock |
+| `test_regex_module` | runtime error in regex args | probably quick fix |
+| `test_struct_class` | parser: struct/class name parse | parser fix |
+| `test_http` | parser: object literal `:` syntax | parser fix |
+| `test_linq` | parser: missing semicolons/newlines | parser fix |
+| `test_pipe` | parser: unexpected token | parser fix |
+| `test_threads_timers` | `let [tx,rx]` destructuring + channel | big feature |
+| `stress-test` | `run` not in host globals | one liner fix |
+the fix for test_http is almost certainly in that nud(OpenBrace) disambiguation logic — when inside a function call argument, { should always be treated as an object literal, but it's probably falling through to "block" detection
+
+quick way to confirm:
+
+echo 'let x = foo({timeout: 5000})' > /tmp/t.hv
+./build-debug/havel --lint /tmp/t.hv -dp -da 2>&1 | grep -E "ERROR|Object|Block"
+
+if that errors too then yeah it's the brace disambiguation

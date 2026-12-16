@@ -5,6 +5,7 @@
 #include "../../runtime/concurrency/Scheduler.hpp"
 #include "../../runtime/concurrency/Thread.hpp"
 #include "EventQueue.hpp"
+#include <atomic>
 #include <chrono>
 
 namespace havel::compiler {
@@ -406,13 +407,33 @@ if (callback.isClosureId()) {
   vm_->closeOpenUpvaluesForSpawn(callback.asClosureId());
 }
 auto intervalIdPtr = std::make_shared<uint32_t>(0);
+// Tracks whether a fire for this interval is queued but not yet
+// dispatched. The timer thread skips queuing a new fire while the flag
+// is set, so a body slower than the period cannot accumulate a backlog.
+auto inFlight = std::make_shared<std::atomic<bool>>(false);
 
-  auto vm_cb = [vm = vm_, callback, intervalIdPtr]() {
+  auto vm_cb = [vm = vm_, callback, intervalIdPtr, inFlight]() {
+    // A fire is already queued (or still running): do not queue another
+    // one. The interval fires again only after the previous body
+    // completed - otherwise a body slower than the period piles up
+    // events, and every queued body consumes the VM's instruction budget
+    // again (observed: a 5ms interval with a 15s body queued thousands
+    // of fires and burned the whole budget on repeated failures).
+    bool expected = false;
+    if (!inFlight->compare_exchange_strong(expected, true,
+                                           std::memory_order_acq_rel)) {
+      return;
+    }
     auto *eq = vm->getEventQueue();
     if (eq && !eq->isShutdown()) {
       auto *payload = new TimerFirePayload(
           TimerFirePayload::fromClosure(callback, *intervalIdPtr));
+      payload->in_flight = inFlight;
       eq->push(Event(EventType::TIMER_FIRE, 0, payload));
+    } else {
+      // The queue is gone: clear the flag so a later attempt is not
+      // blocked by a fire that will never be dispatched.
+      inFlight->store(false, std::memory_order_release);
     }
   };
 

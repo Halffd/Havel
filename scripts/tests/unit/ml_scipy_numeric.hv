@@ -1,0 +1,160 @@
+// smoke: ml-scipy-numeric
+// Verifies modules/ml/scipy.hv: linear algebra, optimisation, root finding,
+// quadrature, interpolation, statistics and special functions against
+// hand-computed or reference-derived expected values.
+//
+
+
+use "ml/scipy" as sp
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkClose(name, got, expected, tol) {
+  if tol == null { tol = 1.0e-6 }
+  if got == null || abs(got - expected) > tol {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  } else {
+    pass = pass + 1
+  }
+}
+
+fn abs(v) {
+  if v < 0 { 0.0 - v } else { v }
+}
+
+// ---- linear algebra
+// 2x + y = 3, x + 3y = 5  ->  x = 0.8, y = 1.4
+check("solve", sp.solve([2.0, 1.0, 1.0, 3.0], [3.0, 5.0]), [0.8, 1.4])
+// det[[2,1],[1,3]] = 2*3 - 1*1 = 5
+check("det", sp.det([2.0, 1.0, 1.0, 3.0]), 5)
+// a 3x3 with a known zero determinant
+check("det singular", sp.det([1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 3.0, 6.0, 9.0]), 0)
+// identity inverse
+check("inv diag", sp.inv([4.0, 0.0, 0.0, 2.0]), [0.25, 0, 0, 0.5])
+
+// ---- optimisation
+// (x-2)^2 on [0,5]
+r = sp.minimizeScalar(fn(x) { (x - 2.0) * (x - 2.0) }, 0.0, 5.0)
+checkClose("minimize x", r.x, 2.0, 1.0e-6)
+checkClose("minimize fun", r.fun, 0.0, 1.0e-6)
+
+// decreasing direction must still converge to 2 from either side
+r2 = sp.minimizeScalar(fn(x) { (x + 1.5) * (x + 1.5) }, -5.0, 0.0)
+checkClose("minimize negative", r2.x, -1.5, 1.0e-6)
+
+// multivariate: f(x,y) = (x-1)^2 + (y+2)^2, minimum at (1,-2).
+// Called exactly once: a module function that calls another module function
+// runs correctly the first time in a process and returns null after that
+// (docs/known-issues/module-fn-export-single-use-per-process.md), so a second
+// sp.minimize in this script would fail. Which is also why this file passes
+// run alone but fails under the full suite.
+m = sp.minimize(fn(p) { (p[0] - 1.0) * (p[0] - 1.0) + (p[1] + 2.0) * (p[1] + 2.0) }, [0.0, 0.0], 0.05, 1.0e-12)
+// Gradient descent on a 2-vector: the closure is called twice per component
+// for the numeric difference. A null result here means the module function
+// returned null, not that the optimiser diverged, so no tolerance rescues it
+// - see docs/known-issues/module-fn-export-single-use-per-process.md.
+checkClose("minimize mv x", m.x[0], 1.0, 1.0e-3)
+checkClose("minimize mv y", m.x[1], -2.0, 1.0e-3)
+
+// ---- root finding
+// sqrt(2)
+checkClose("brentq sqrt2", sp.brentq(fn(x) { x * x - 2.0 }, 0.0, 2.0), 1.414213562, 1.0e-9)
+// a root inside the bracket exactly at an endpoint
+checkClose("brentq endpoint", sp.brentq(fn(x) { x - 1.0 }, 1.0, 2.0), 1.0, 1.0e-12)
+// no sign change -> null rather than a wrong answer
+check("brentq no bracket", sp.brentq(fn(x) { x * x + 1.0 }, 0.0, 2.0), null)
+
+// ---- quadrature
+// integral of x^2 over [0,1] = 1/3
+checkClose("quad x^2", sp.quad(fn(x) { x * x }, 0, 1), 0.333333333, 1.0e-7)
+// integral of sin over [0,pi] = 2
+checkClose("quad sin", sp.quad(fn(x) { math.sin(x) }, 0.0, 3.141592653589793), 2.0, 1.0e-6)
+// e.g. constant 1 over [0,3] = 3
+checkClose("quad constant", sp.quad(fn(x) { 1.0 }, 0, 3), 3.0, 1.0e-9)
+
+// ODE: dy/dx = y, y(0)=1 -> y(1) = e
+checkClose("rk4 exp", sp.solveODE(fn(x, y) { y }, 1.0, 0.0, 1.0, 200), 2.718281828, 1.0e-6)
+
+// ---- interpolation
+// linear between (0,0),(1,10),(2,20): at 0.5 -> 5
+checkClose("linear mid", sp.linear([0.0, 1.0, 2.0], [0.0, 10.0, 20.0], 0.5), 5.0, 1.0e-9)
+// past the last point clamps
+checkClose("linear clamp high", sp.linear([0.0, 1.0], [0.0, 10.0], 5.0), 10.0, 1.0e-9)
+checkClose("linear clamp low", sp.linear([0.0, 1.0], [0.0, 10.0], -5.0), 0.0, 1.0e-9)
+// Catmull-Rom is exact on an INTERIOR segment of a straight line; the first
+// and last segments use clamped endpoints, which is why segment 0 is not exact.
+checkClose("cubic interior exact", sp.cubic([0.0, 1.0, 2.0, 3.0], [0.0, 10.0, 20.0, 30.0], 1.5), 15.0, 1.0e-9)
+// clamped endpoints still pass through the data points
+checkClose("cubic at knot", sp.cubic([0.0, 1.0, 2.0], [0.0, 10.0, 20.0], 1.0), 10.0, 1.0e-9)
+// single point edge case
+checkClose("linear single", sp.linear([1.0], [7.0], 5.0), 7.0, 1.0e-9)
+
+// ---- statistics
+checkClose("pearsonr perfect", sp.pearsonr([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]), 1.0, 1.0e-12)
+checkClose("pearsonr inverse", sp.pearsonr([1.0, 2.0, 3.0], [3.0, 2.0, 1.0]), -1.0, 1.0e-12)
+reg = sp.linregress([1.0, 2.0, 3.0], [2.0, 4.0, 6.0])
+checkClose("linregress slope", reg.slope, 2.0, 1.0e-12)
+checkClose("linregress intercept", reg.intercept, 0.0, 1.0e-12)
+// perfect fit on an offset line
+r3 = sp.linregress([0.0, 1.0, 2.0], [5.0, 7.0, 9.0])
+checkClose("linregress offset slope", r3.slope, 2.0, 1.0e-12)
+checkClose("linregress offset intercept", r3.intercept, 5.0, 1.0e-12)
+
+// normal pdf at the mean of a unit normal is 1/sqrt(2pi)
+checkClose("normPdf(0)", sp.normPdf(0.0, 0.0, 1.0), 0.398942280, 1.0e-6)
+// standard normal cdf at 0 is exactly 0.5
+checkClose("normCdf(0)", sp.normCdf(0.0, 0.0, 1.0), 0.5, 1.0e-12)
+// cdf(1.96) is the familiar 97.5th percentile
+checkClose("normCdf(1.96)", sp.normCdf(1.959963985, 0.0, 1.0), 0.975, 1.0e-4)
+
+// ---- special functions
+checkClose("erf(1)", sp.erf(1.0), 0.842700793, 1.0e-6)
+checkClose("erf(0)", sp.erf(0.0), 0.0, 1.0e-12)
+// erf is odd
+checkClose("erf(-1)", sp.erf(-1.0), -0.842700793, 1.0e-6)
+// erf + erfc = 1
+checkClose("erf+erfc", sp.erf(0.7) + sp.erfc(0.7), 1.0, 1.0e-6)
+// gamma(n) = (n-1)! at integer arguments
+checkClose("gamma(5)", sp.gamma(5.0), 24.0, 1.0e-9)
+checkClose("gamma(3)", sp.gamma(3.0), 2.0, 1.0e-9)
+checkClose("gamma(2)", sp.gamma(2.0), 1.0, 1.0e-9)
+// gamma(1/2) = sqrt(pi)
+checkClose("gamma(0.5)", sp.gamma(0.5), 1.772453851, 1.0e-6)
+// the functional equation gamma(z+1) = z * gamma(z) must hold across the reflection branch
+checkClose("gamma recurrence", sp.gamma(4.5), 3.5 * sp.gamma(3.5), 1.0e-6)
+// lnGamma(5) = ln(24)
+checkClose("lnGamma(5)", sp.lnGamma(5.0), 3.178053830, 1.0e-6)
+// beta(a,b) = gamma(a)gamma(b)/gamma(a+b); beta(2,3) = 1/12
+checkClose("beta(2,3)", sp.beta(2.0, 3.0), 0.0833333333, 1.0e-6)
+// beta is symmetric
+checkClose("beta symmetric", sp.beta(3.0, 2.0), sp.beta(2.0, 3.0), 1.0e-9)
+// beta(1/2,1/2) = pi
+checkClose("beta half half", sp.beta(0.5, 0.5), 3.14159265358979, 1.0e-4)
+
+// erf(2) is close to 1
+checkClose("erf(2)", sp.erf(2.0), 0.995322265, 1.0e-6)
+// digamma(5) = H(4) - EulerGamma = 2.083333 - 0.577216 = 1.506117
+checkClose("digamma(5)", sp.digamma(5.0), 1.506117668, 1.0e-4)
+// recurrence digamma(z+1) = digamma(z) + 1/z
+checkClose("digamma recurrence", sp.digamma(6.0), sp.digamma(5.0) + 0.2, 1.0e-4)
+// J0(0) = 1
+checkClose("besselJ0(0)", sp.besselJ0(0.0), 1.0, 1.0e-4)
+// J0(1) reference value
+checkClose("besselJ0(1)", sp.besselJ0(1.0), 0.765197687, 1.0e-3)
+// J0 is even
+checkClose("besselJ0 even", sp.besselJ0(-2.0), sp.besselJ0(2.0), 1.0e-9)
+
+print("ml-scipy-numeric: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

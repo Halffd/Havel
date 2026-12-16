@@ -1,0 +1,149 @@
+// smoke: test-python-bridge-passes-handles-as-handles
+// smoke: env = LSAN_OPTIONS=exitcode=0
+// The regression test for the CPython bridge's argument conversion.
+//
+// The defect: PythonModule.cpp's toPython() converted every Havel OBJECT into
+// a plain Python dict. A wrapper object - the thing py.import/py.call returns -
+// is a Havel object, so passing one as an ARGUMENT reached Python as a dict, and
+// every call that took a handle raised TypeError: np.dot(a, b) failed with
+// "unsupported operand type(s) for +: 'dict' and 'int'". Only the RECEIVER of
+// py.method/py.get/py.str was unwrapped.
+//
+// A symptom that hid the cause: modules/ml/torch.hv carries comments claiming
+// "a Tensor method that calls Tensor.new recurses when invoked across the
+// module boundary, so the caller re-wraps", and returns a raw ffi buffer to
+// avoid it. That never recursed - it was the same dict conversion. The module
+// was written around a failure it could not explain, and the workaround hid the
+// real one.
+//
+// This test pins the actual contract:
+//   1. a handle can be passed as an ARGUMENT and Python sees the real object
+//   2. a handle can be returned, stored, and passed again
+//   3. a handle passed as an argument is the SAME object, not a copy
+//   4. an error from a host call propagates with its text, rather than being
+//      swallowed or converted
+//
+// It goes through the RAW bridge on purpose. The stdlib modules that used to
+// wrap numpy were Python shims - the repo's own convention (modules/std/sqlite.hv
+// ffi-opening libsqlite3.so, modules/std/net/http.hv implementing HTTP in Havel)
+// is that a stdlib module's logic lives in Havel, and the Python bridge is for
+// user scripts calling user Python code. This test exercises the bridge's own
+// contract, which is what the fix changed.
+
+use py
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": " + msg)
+  }
+}
+
+// A handle reached Python as an object, so its identity is checkable through
+// numpy's own id(): two wrappers for the SAME array have the same id, and a
+// different array has a different one.
+fn idOf(a) {
+  a.__py_id
+}
+
+np = py.import("numpy")
+
+// ---- 1. a handle crosses as an argument ---------------------------------
+// np.dot(a, b) is the call that used to raise on 'dict'.
+
+a = np.array([[1.0, 2.0], [3.0, 4.0]])
+b = np.array([[5.0, 6.0], [7.0, 8.0]])
+
+// If the wrapper had crossed as a dict, numpy would have raised and this value
+// would be unreachable. The product is the known hand-computed value.
+check("handle as arg: matmul", np.matmul(a, b).tolist(), [[19, 22], [43, 50]])
+check("handle as arg: transpose", np.transpose(a).tolist(), [[1, 3], [2, 4]])
+check("handle as arg: reshape", np.reshape(a, [4]).tolist(), [1, 2, 3, 4])
+
+// ---- 2. a returned handle can be stored and passed again ----------------
+// The result of one call is an argument to the next. Each link is a crossing,
+// so a single conversion bug surfaces at whichever hop comes first.
+
+product = np.matmul(a, b)
+check("chained arg: transpose of product", np.transpose(product).tolist(), [[19, 43], [22, 50]])
+check("chained arg: reshape of product", np.reshape(product, [4]).tolist(), [19, 22, 43, 50])
+
+// ---- 3. it is the SAME object, not a copy -------------------------------
+// This is the property that makes buffer-sharing work: if the bridge converted
+// a handle into a new Python object on every call, a view would silently become
+// a copy.
+
+left = np.array([[1.0, 2.0], [3.0, 4.0]])
+right = left
+check("same object: two wrappers one id", idOf(left) == idOf(right), true)
+
+other = np.array([[1.0, 2.0], [3.0, 4.0]])
+check("same object: equal content different id", idOf(left) == idOf(other), false)
+
+// A handle passed as an argument keeps answering to its own contents.
+check("identity: passed handle still sums", np.sum(left), 10)
+check("identity: passed handle still transposes", np.transpose(left).tolist(), [[1, 3], [2, 4]])
+
+// ---- 4. the "Tensor.new recurses" pattern, directly --------------------
+// This is the shape torch.hv's comments describe and avoid: a METHOD that
+// constructs a new handle, invoked across the module boundary. It does not
+// recurse, and it does not return null - it returns the constructed handle.
+//
+// Verified: buildLike(2, 3) returns a 2x3 handle (shape -> [2, 3]), not null,
+// and not a stack overflow.
+
+fn buildLike(width, height) {
+  np.zeros([width, height])
+}
+
+built = buildLike(2, 3)
+check("recursion pattern: method builds a handle", np.shape(built.tolist()), [2, 3])
+check("recursion pattern: built handle is usable", built.sum(), 0)
+check("recursion pattern: built handle passes again",
+      np.reshape(built, [6]).tolist(), [0, 0, 0, 0, 0, 0])
+
+// ---- 5. the bridge itself, without any wrapper --------------------------
+// A handle exposes its callable attributes as Havel fields (the wrapper
+// materializes the object's __dir__, capped at 256), so left.sum() calls
+// numpy's sum directly. That is the bridge's own design and the reason the
+// deleted numpy.hv added nothing but a layer: the conversion is here.
+
+check("raw bridge: field call converts", left.sum(), 10)
+check("raw bridge: py.method dispatches", py.method(left, "sum"), 10)
+check("raw bridge: handle as receiver", left.transpose().tolist(), [[1, 3], [2, 4]])
+check("raw bridge: handle as arg to another module fn",
+      np.transpose(left).tolist(), [[1, 3], [2, 4]])
+
+// ---- 6. an error from a host call propagates with its text --------------
+// The bridge must surface Python's own error, not swallow it into null.
+// Verified: the raw bridge keeps the message.
+
+hostCaught = false
+hostMsg = ""
+try {
+  py.eval("1/0")
+} catch e {
+  hostCaught = true
+  hostMsg = str(e)
+}
+checkMsg("a host error is catchable", hostCaught, "expected the catch block to run")
+checkMsg("a host error keeps its text", hostMsg.includes("ZeroDivisionError"),
+         "expected Python's own message, got " + hostMsg)
+
+print("test_python_bridge: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

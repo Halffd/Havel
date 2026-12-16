@@ -313,6 +313,87 @@ fn blit(dst, dx, dy, src, sx, sy, w, h) {
   null
 }
 
+// Encodes a raw RGBA frame as a base64 PNG. Used to hand an image to the
+// Python bridge, which converts strings and lists but has no zero-copy
+// binary path, so the PNG bytes are produced here and base64'd in Havel.
+fn toPngBase64(img) {
+  if img == null { return null }
+  _tmp = "/tmp/havel_png_" + str(time_now_ms()) + ".png"
+  _ok = save(img, _tmp)
+  if !_ok { return null }
+  _raw = _fs_read_bytes(_tmp)
+  _fs_delete(_tmp)
+  if _raw == null { return null }
+  _b64 = _base64Encode(_raw)
+  ffi.free(_raw)
+  _b64
+}
+
+// Time and filesystem accessors. `bind` lets a caller inject real
+// implementations; the defaults are inert so importing this module never
+// forces those dependencies.
+_timeFn = null
+_fsReadFn = null
+_fsDeleteFn = null
+
+fn bindIo(timeFn, readFn, deleteFn) {
+  _timeFn = timeFn
+  _fsReadFn = readFn
+  _fsDeleteFn = deleteFn
+}
+
+fn time_now_ms() {
+  if _timeFn != null { return _timeFn() }
+  0
+}
+
+fn _fs_read_bytes(path) {
+  if _fsReadFn != null { return _fsReadFn(path) }
+  null
+}
+
+fn _fs_delete(path) {
+  if _fsDeleteFn != null { return _fsDeleteFn(path) }
+  true
+}
+
+const _B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn _base64Encode(bytes) {
+  if bytes == null { return null }
+  out = ""
+  i = 0
+  n = #bytes
+  while i + 2 < n {
+    b0 = int(bytes[i])
+    b1 = int(bytes[i + 1])
+    b2 = int(bytes[i + 2])
+    triple = (b0 << 16) + (b1 << 8) + b2
+    out = out + _B64_ALPHABET[int(triple / 262144) % 64]
+    out = out + _B64_ALPHABET[int(triple / 4096) % 64]
+    out = out + _B64_ALPHABET[int(triple / 64) % 64]
+    out = out + _B64_ALPHABET[triple % 64]
+    i = i + 3
+  }
+  remaining = n - i
+  if remaining == 1 {
+    b0 = int(bytes[i])
+    triple = (b0 << 16)
+    out = out + _B64_ALPHABET[int(triple / 262144) % 64]
+    out = out + _B64_ALPHABET[int(triple / 4096) % 64]
+    out = out + "=="
+  } else if remaining == 2 {
+    b0 = int(bytes[i])
+    b1 = int(bytes[i + 1])
+    triple = (b0 << 16) + (b1 << 8)
+    out = out + _B64_ALPHABET[int(triple / 262144) % 64]
+    out = out + _B64_ALPHABET[int(triple / 4096) % 64]
+    out = out + _B64_ALPHABET[int(triple / 64) % 64]
+    out = out + "="
+  }
+  out
+}
+
 fn save(img, path) {
   if img == null { return false }
   _w = img.width

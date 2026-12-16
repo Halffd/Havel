@@ -1,0 +1,119 @@
+the numbers:
+
+Mode	Time	What it loads
+--minimal (REPL)	0.85 seconds	Bytecode VM, minimal stdlib, no GUI
+Default (full)	5.23 seconds	Qt, X11, Wayland, PipeWire, ALSA, PulseAudio, uinput, MPV, NetworkManager, BrightnessManager, Hotkeys, WindowManager
+5.23 seconds is HORRIBLE for startup. but 0.85 seconds is actually decent for a REPL
+
+the problem: default mode is loading EVERYTHING - even when you just want a REPL
+
+the breakdown of the 5.23 seconds:
+
+Qt initialization (0.5-1s)
+
+X11/Wayland connection (0.2-0.5s)
+
+Audio backends (PipeWire, ALSA, PulseAudio) (0.5-1s)
+
+MPV controller (0.3s)
+
+uinput device (0.1s)
+
+NetworkManager (0.2s)
+
+BrightnessManager (0.1s)
+
+All the module registrations (0.3s)
+
+KeyMap initialization (0.1s)
+
+and 0.85 seconds for minimal is still slow compared to Lua (0.85ms) or CLISP (0.84ms)
+
+0.85 seconds = 850 milliseconds vs Lua's 0.85 milliseconds - that's 1000x slower
+
+Havel's minimal mode is still doing:
+
+Loading and initializing the bytecode VM
+
+Registering stdlib modules
+
+Setting up the REPL
+
+Possibly loading config files
+
+to get to sub-10ms startup, you'd need:
+
+Pre-compiled bytecode for stdlib
+
+Lazy module loading (don't register everything upfront)
+
+No config file parsing unless needed
+
+Minimal memory allocations
+
+but for automation scripts (hotkeys), 0.85 seconds is still too slow. a hotkey should respond in <100ms
+
+  the main culprits in --run mode:
+
+Module registration spam - look at all those "Registering single-file utils module" messages. they happen TWICE for some reason
+
+Config module - loading config files
+
+Help module - why is help module loading for script execution?
+
+Automation module - 5 functions registered, but not needed for "print hello"
+
+optimizations for --run mode:
+
+cpp
+// In runScriptOnly, skip registering non-essential modules
+if (cfg.minimalMode) {
+    // Only register core modules (math, string, array)
+    // Skip: Config, Help, Automation, Utils (if not needed)
+    registerCoreModules(bridge);
+}
+lazy module registration: don't register modules until they're actually used
+
+javascript
+// In script
+import math  // only now load math module
+pre-compiled bytecode for stdlib: instead of registering functions at runtime, have a pre-compiled bytecode blob
+
+current startup breakdown (est):
+
+Process startup, dynamic linking: ~50ms
+
+Module registration: ~100ms
+
+Config loading: ~50ms
+
+Parser/Compiler: ~100ms
+
+VM execution: ~50ms
+
+Shutdown: ~50ms
+
+to get to 10ms, you need:
+
+No dynamic linking (statically link everything)
+
+Pre-compile scripts to bytecode (skip parsing for repeated runs)
+
+Lazy module loading
+
+No config loading unless requested
+
+Faster logging (disable in production)
+
+the real win: for hotkey scripts, run a persistent daemon that loads once, then executes scripts quickly
+
+bash
+haveld &  # daemon with all modules loaded
+havel-run script.hv  # sends script to daemon, executes in <1ms
+this is how AutoHotkey works - a persistent interpreter that stays in memory
+ 5,774 lines of VM code to run print("hello") in 0.5 seconds. Lua does it in 0.85ms with 15,000 lines of C
+
+the ratio: 5,774 / 15,000 = 0.38. your VM is 38% the size of Lua's VM. but 500ms vs 0.85ms = 588x slower
+
+size isn't the problem. design is.
+

@@ -1,4 +1,6 @@
 #include "ui_shim.hpp"
+#include <atomic>
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -248,14 +250,123 @@ void havel_ui_shim_set_pos(void* backend, int64_t id, int x, int y) {
     } catch (...) {}
 }
 
+// Accept both "font-size" and "fontSize" from scripts. The properties the
+// stylesheet reader consults are camelCase (fontSize, fontFamily, padding),
+// so a kebab-case key has to be normalized or the value never applies.
+static std::string normalizeStyleKey(const char* key) {
+    if (!key) return {};
+    std::string out;
+    bool upper = false;
+    for (const char* p = key; *p; ++p) {
+        if (*p == '-') {
+            upper = true;
+            continue;
+        }
+        if (upper) {
+            out += static_cast<char>(std::toupper(static_cast<unsigned char>(*p)));
+            upper = false;
+        } else {
+            out += *p;
+        }
+    }
+    return out;
+}
+
+// Font size, padding and the other numeric style properties are stored as
+// int64. The shim only has a C string, so a purely numeric value has to be
+// converted or applyStylesheet's int64 check rejects it and the style is
+// silently dropped.
+static bool numericStyleValue(const std::string& value, int64_t& out) {
+    if (value.empty()) return false;
+    size_t i = 0;
+    if (value[0] == '+' || value[0] == '-') i = 1;
+    if (i >= value.size()) return false;
+    int64_t acc = 0;
+    for (; i < value.size(); ++i) {
+        char c = value[i];
+        if (c < '0' || c > '9') return false;
+        acc = acc * 10 + (c - '0');
+        if (acc > (1 << 30)) return false;
+    }
+    out = (value[0] == '-') ? -acc : acc;
+    return true;
+}
+
+// Event delivery for the pure-Havel UI path.
+//
+// The Qt filter (UIService::PointerEventFilter) walks the element tree and
+// calls the registered handler. For the Havel path the handler is a no-op
+// here and the numeric event data is written into element props instead, so
+// the Havel side reads x/y/button/key with plain property reads. There is no
+// C ABI for marshalling a Havel closure's arguments, so callback ids cannot
+// be invoked from this TU.
+//
+// A polling reader on the Havel side (modules/ui/ui.hv pointerPoll) drains
+// these props, which keeps dispatch on the scheduler and makes it run
+// exactly once per event.
+static std::atomic<uint64_t> g_eventSeq{0};
+
+void havel_ui_shim_on(void* backend, int64_t id, const char* event, int64_t callbackId) {
+    try {
+        auto elem = findElem(be(backend), id);
+        if (!elem || !event || callbackId == 0) return;
+        // The reserved name routes wireEvents into the pointer filter.
+        elem->on(event, [elem]() {
+            g_eventSeq.fetch_add(1, std::memory_order_relaxed);
+        });
+    } catch (...) {}
+}
+
+// Registers a reserved pointer/key event name on an element so the C++
+// wireEvents installs the shared window filter and routes this event.
+void havel_ui_shim_register_pointer_event(void* backend, int64_t id, const char* event, int64_t callbackId) {
+    try {
+        auto elem = findElem(be(backend), id);
+        if (!elem || !event || callbackId == 0) return;
+        // The reserved name routes wireEvents into the pointer filter.
+        elem->on(event, [callbackId]() {
+            g_eventSeq.fetch_add(1, std::memory_order_relaxed);
+        });
+    } catch (...) {}
+}
+
+int64_t havel_ui_shim_pointer_event_seq(void* backend, int64_t id) {
+    try { return be(backend)->pointerEventSeq(static_cast<havel::ui::ElementId>(id)); }
+    catch (...) { return 0; }
+}
+
 void havel_ui_shim_set_style(void* backend, int64_t id, const char* key, const char* value) {
     try {
         auto elem = findElem(be(backend), id);
         if (elem && key) {
-            PropValue pv = value ? PropValue(std::string(value)) : PropValue(nullptr);
-            be(backend)->applyStyle(elem, key, pv);
+            const std::string normKey = normalizeStyleKey(key);
+            PropValue pv;
+            int64_t numeric = 0;
+            if (value && numericStyleValue(value, numeric)) {
+                pv = PropValue(numeric);
+            } else {
+                pv = value ? PropValue(std::string(value)) : PropValue(nullptr);
+            }
+            be(backend)->applyStyle(elem, normKey, pv);
         }
     } catch (...) {}
+}
+
+const char* havel_ui_shim_get_element_property_string(void* backend, int64_t id, const char* name) {
+    try {
+        auto elem = findElem(be(backend), id);
+        if (!elem || !name) return "";
+        auto it = elem->props.find(name);
+        if (it != elem->props.end() && std::holds_alternative<int64_t>(it->second)) {
+            g_strResult = std::to_string(std::get<int64_t>(it->second));
+            return g_strResult.c_str();
+        }
+        if (it != elem->props.end() && std::holds_alternative<std::string>(it->second)) {
+            g_strResult = std::get<std::string>(it->second);
+            return g_strResult.c_str();
+        }
+    } catch (...) {}
+    return "";
 }
 
 const char* havel_ui_shim_get_value(void* backend, int64_t id) {

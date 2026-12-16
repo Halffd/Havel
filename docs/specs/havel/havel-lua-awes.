@@ -1,0 +1,236 @@
+Alright. The trick that makes **Lua** so easy to embed in things like **awesomewm** or game engines is its **tiny native function interface**. The whole idea is: *the VM treats C functions exactly like script functions*.
+
+No complicated bridge layer. Just a function pointer and a stack.
+
+---
+
+# 1. The core idea
+
+Every native function has the same signature:
+
+```cpp
+int nativeFunc(VM* vm)
+```
+
+It:
+
+1. **reads arguments from the VM stack**
+2. **pushes return values**
+3. **returns number of results**
+
+Lua does exactly this internally.
+
+---
+
+# 2. Minimal VM stack model
+
+Your VM has something like:
+
+```cpp
+struct Value {
+    Type type;
+    union {
+        double number;
+        const char* string;
+        bool boolean;
+        void* ptr;
+    };
+};
+```
+
+And a stack:
+
+```cpp
+std::vector<Value> stack;
+```
+
+Helper functions:
+
+```cpp
+Value vm_get(VM* vm, int index);
+void vm_push(VM* vm, Value v);
+```
+
+---
+
+# 3. Native function example
+
+Let’s expose a WM function:
+
+```cpp
+void wm_focus(int windowId);
+```
+
+Binding:
+
+```cpp
+int havel_focus(VM* vm)
+{
+    int win = vm_get(vm, 0).number;
+    wm_focus(win);
+    return 0;
+}
+```
+
+That’s it.
+
+No wrappers. No glue hell.
+
+---
+
+# 4. Registering functions
+
+VM keeps a table:
+
+```cpp
+std::unordered_map<std::string, NativeFunc> natives;
+```
+
+Register:
+
+```cpp
+vm.registerFunction("focus", havel_focus);
+vm.registerFunction("spawn", havel_spawn);
+vm.registerFunction("windows", havel_windows);
+```
+
+---
+
+# 5. Script side
+
+Now scripts can do:
+
+```id="3pu8ot"
+focus(active())
+spawn("alacritty")
+```
+
+Interpreter sees a call:
+
+```
+CallNode("focus")
+```
+
+It checks:
+
+```
+script function?
+else native function?
+```
+
+Then executes the pointer.
+
+---
+
+# 6. Returning values
+
+Example:
+
+```cpp
+int havel_active(VM* vm)
+{
+    int win = wm_active();
+    vm_push(vm, Value(win));
+    return 1;
+}
+```
+
+Script:
+
+```id="n8n6w3"
+w = active()
+focus(w)
+```
+
+---
+
+# 7. Multiple return values (optional)
+
+Lua style:
+
+```cpp
+vm_push(vm, x);
+vm_push(vm, y);
+return 2;
+```
+
+Script:
+
+```id="yq71np"
+x, y = mouse_position()
+```
+
+You can skip this initially.
+
+---
+
+# 8. Why this design wins
+
+Because your VM never cares if something is:
+
+```
+script function
+native function
+builtin
+```
+
+Everything is:
+
+```
+callable
+```
+
+That simplicity is why Lua embeds everywhere.
+
+---
+
+# 9. Example WM API bindings
+
+You'd expose things like:
+
+```cpp
+spawn(cmd)
+focus(win)
+close(win)
+windows()
+active()
+workspace(n)
+```
+
+Script example:
+
+```id="0y7sjg"
+bind "Mod+Enter" => spawn("alacritty")
+
+on window_open(win) {
+    focus(win)
+}
+```
+
+---
+
+# 10. Optional upgrade later
+
+Later you can add:
+
+```
+modules
+FFI structs
+userdata
+```
+
+But don't start there.
+
+---
+
+# The golden rule
+
+Your VM embedding layer should stay **under ~500 lines**.
+
+If it grows to **2000+ lines**, you designed the interface wrong.
+
+Lua’s C API is famously tiny for a reason.
+
+---
+
+One last strategic thing: if you're serious about embedding Havel into a WM, the **single feature that will save you months later is a `userdata` system** (opaque C++ objects inside the VM). That's how you represent windows safely without leaking pointers. I can show a minimal design for that too. —

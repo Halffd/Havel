@@ -1,0 +1,100 @@
+The problem you’re reintroducing (quietly)
+
+You’re rebuilding a dynamic object system… inside host functions.
+
+This line is the tell:
+
+options_.host_functions["struct.new"]
+
+That means:
+
+Structs are not a language feature
+They’re a runtime hack living in HostBridge
+
+That’s backwards.
+
+Why this will bite you hard
+1. Compiler has zero awareness
+
+Right now your compiler doesn’t know:
+
+what a struct is
+what fields exist
+what types exist
+
+So you cannot:
+
+optimize field access
+validate fields
+inline anything
+do pattern matching properly
+
+Everything becomes:
+
+runtime string lookup + hash map
+
+Congrats, you reinvented slow JavaScript objects.
+
+2. You killed your own “engine architecture”
+
+You just built:
+
+VM → Extension engines (good)
+
+Then immediately did:
+
+VM → HostBridge → struct system (bad)
+
+That’s the same monolith creep you were avoiding.
+
+3. Your enum design is fragile
+
+This:
+
+"__enum"
+"__variant"
+"__payload"
+
+is:
+
+string-based
+unchecked
+user-mutable unless protected
+
+A user can literally do:
+
+obj.__variant = "lol"
+
+Now your “type system” is lying.
+
+What you should do instead (clean model)
+Split responsibilities properly:
+Language-level (compiler + VM)
+
+Real features:
+
+struct Point { x, y }
+enum Option { Some(x), None }
+
+Compiler emits:
+
+field offsets (not strings)
+tagged unions (not "__variant")
+
+VM handles:
+
+fast field access (index, not hashmap)
+pattern matching
+
+Native extensions (your real power)
+
+Heavy stuff goes here:
+
+image
+tensor
+video
+OCR
+
+NOT:
+
+core type system

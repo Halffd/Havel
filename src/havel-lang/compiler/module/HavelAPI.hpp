@@ -56,4 +56,10 @@ HavelValue *valueToHavelValue(VM *vm, const Value &v, int depth = 0);
 /// handle results are additionally registered (registry owns +1 ref).
 Value havelValueToValue(VM *vm, HavelValue *hv, int depth = 0);
 
+/// Releases every handle the registry still holds and empties it. The
+/// registry pins a reference per registered handle, so without this every
+/// handle ever created stays allocated for the life of the process.
+/// Registered as an exit cleanup by the runtime.
+void cleanupCApiHandleRegistry();
+
 } // namespace havel::compiler

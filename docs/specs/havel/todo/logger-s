@@ -1,0 +1,31 @@
+Your custom Logger is... something. A few observations:
+
+**The good:**
+- Thread-safe with mutex
+- Rotating logs by date (cleans up old files)
+- Formatted output with `std::format` or `fmt::format` fallback
+- Color codes for console output
+
+**The questionable:**
+- Singleton pattern with static atomic `g_loggerDestroying` flag to prevent use-after-free during static destruction (this is actually a good call, but the fact that you need it suggests other static objects are logging during shutdown)
+- `getHistory()` reads the entire log file then trims to maxLines - inefficient but fine for small logs
+- `logMaxPeriod` default 3 days - logs older than 3 days get deleted automatically
+
+**The real problem:** You have spdlog AND this Logger class AND `std::cerr`. Three systems.
+
+**Recommendation:** Pick one. This Logger class is actually fine. It's self-contained, no external dependencies (unlike spdlog), and does everything you need. The color codes, date rotation, and formatting are all there.
+
+If you keep this Logger:
+1. Remove spdlog from CMakeLists.txt
+2. Replace all `spdlog::info` calls with `HAVEL_LOG_INFO`
+3. Replace all `std::cerr` debug prints with `HAVEL_LOG_DEBUG` (or remove them)
+4. Keep crash handler `std::cerr` prints (can't rely on Logger during crash)
+
+If you keep spdlog (it's more widely used in the industry):
+1. Delete this Logger class
+2. Replace all `HAVEL_LOG_*` calls with `spdlog::*`
+3. Keep the `debug()`, `info()` convenience functions as wrappers
+
+**The funniest part:** The Logger class uses `std::format`/`fmt::format` for type-safe formatting, but the macro-based logging in the rest of the codebase doesn't use it. You have `HAVEL_LOG_DEBUG("Value: {}", 42)` AND `debug("Value: " + std::to_string(42))`. Inconsistent.
+
+Given the state of the codebase, keep your Logger. At least it's consistent with the `debug()`, `info()`, `error()` functions that the rest of the code seems to use. Just delete spdlog and stop the `std::cerr` debug prints.

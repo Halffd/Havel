@@ -1,0 +1,169 @@
+// test_sql_query_builder.hv — modules/std/sql.hv, SQL query building
+//
+// The builder's contract is the TEXT it renders, so every expected string is
+// written out literally here. No database is opened: the value of a query
+// builder is that you can inspect the statement before running it.
+//
+// Run: hvtest --unit test_sql_query_builder
+
+use "sql" as qb
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - " + str(msg))
+  }
+}
+
+// ------------------------------------------------------------
+// projection and source
+// ------------------------------------------------------------
+
+check("projection lists columns",
+      qb.Query().pick("id", "name").tbl("users").build(),
+      "SELECT \"id\", \"name\" FROM \"users\"")
+
+// No pick() means the star form.
+check("no projection is star",
+      qb.Query().tbl("users").build(),
+      "SELECT * FROM \"users\"")
+
+// A single array argument spreads, so a caller can hold its column list.
+check("array projection spreads",
+      qb.Query().pick(["id", "name"]).tbl("users").build(),
+      "SELECT \"id\", \"name\" FROM \"users\"")
+
+// Identifiers are quoted, so a column named `order` is still valid SQL.
+check("quotes identifiers",
+      qb.Query().pick("order").tbl("order").build(),
+      "SELECT \"order\" FROM \"order\"")
+
+// An embedded double quote is doubled, per SQL's identifier escaping.
+check("escapes embedded quotes",
+      qb.Query().pick("a\"b").tbl("t").build(),
+      "SELECT \"a\"\"b\" FROM \"t\"")
+
+// No table renders a stand-in source rather than invalid SQL.
+check("missing table placeholder",
+      qb.Query().pick("id").build(),
+      "SELECT \"id\" FROM (SELECT NULL)")
+
+// ------------------------------------------------------------
+// predicates and parameter binding
+// ------------------------------------------------------------
+
+// Values never appear in the SQL: a placeholder does.
+// pick("*") is an explicit projection with one column named "*", so it is
+// quoted like any other identifier. The unquoted star form is what no pick()
+// at all produces (checked above).
+check("predicate is a placeholder",
+      qb.Query().pick("*").tbl("users").filter("age", ">", 30).build(),
+      "SELECT \"*\" FROM \"users\" WHERE \"age\" > ?")
+check("predicate binds the value",
+      qb.Query().pick("*").tbl("users").filter("age", ">", 30).params(),
+      [30])
+
+// Repeated calls are ANDed, with their values in the order written.
+check("two predicates are ANDed",
+      qb.Query().tbl("users").filter("age", ">", 30).filter("name", "=", "bob").build(),
+      "SELECT * FROM \"users\" WHERE \"age\" > ? AND \"name\" = ?")
+check("two predicates bind in order",
+      qb.Query().tbl("users").filter("age", ">", 30).filter("name", "=", "bob").params(),
+      [30, "bob"])
+
+// filterRaw passes the caller's SQL through and appends its values.
+check("raw predicate passes through",
+      qb.Query().tbl("t").filterRaw("age > ? AND name <> ?", [30, "x"]).build(),
+      "SELECT * FROM \"t\" WHERE age > ? AND name <> ?")
+check("raw predicate binds values",
+      qb.Query().tbl("t").filterRaw("age > ? AND name <> ?", [30, "x"]).params(),
+      [30, "x"])
+
+// params() returns a COPY: chaining after reading it keeps working.
+q1 = qb.Query().tbl("t").filter("a", "=", 1)
+snapshot = q1.params()
+q1.filter("b", "=", 2)
+check("params returns a copy", #snapshot, 1)
+check("chain still works after params", #q1.params(), 2)
+
+// ------------------------------------------------------------
+// grouping, ordering, paging
+// ------------------------------------------------------------
+
+check("group by renders",
+      qb.Query().pick("k").tbl("t").groupBy("k").build(),
+      "SELECT \"k\" FROM \"t\" GROUP BY \"k\"")
+
+check("sort defaults to asc",
+      qb.Query().tbl("t").sortBy("n").build(),
+      "SELECT * FROM \"t\" ORDER BY \"n\" ASC")
+check("sort desc is upper",
+      qb.Query().tbl("t").sortBy("n", "desc").build(),
+      "SELECT * FROM \"t\" ORDER BY \"n\" DESC")
+
+check("clause order is fixed",
+      qb.Query().pick("k").tbl("t").filter("v", ">", 1).groupBy("k").sortBy("k", "desc").limit(10).offset(20).build(),
+      "SELECT \"k\" FROM \"t\" WHERE \"v\" > ? GROUP BY \"k\" ORDER BY \"k\" DESC LIMIT 10 OFFSET 20")
+
+// count() wraps the same projection and predicates.
+check("count wraps the statement",
+      qb.Query().pick("id").tbl("users").filter("age", ">", 30).count(),
+      "SELECT COUNT(*) AS n FROM \"users\" WHERE \"age\" > ?")
+
+// ------------------------------------------------------------
+// insert / update / delete
+// ------------------------------------------------------------
+
+ins = qb.insert("users", {name: "bob", age: 42})
+checkMsg("insert selects the table", ins.sql.includes("INSERT INTO \"users\""), ins.sql)
+checkMsg("insert lists a column", ins.sql.includes("\"name\""), ins.sql)
+checkMsg("insert lists the other column", ins.sql.includes("\"age\""), ins.sql)
+check("insert binds both values", #ins.params, 2)
+checkMsg("insert binds name", ins.params.includes("bob"), ins.params)
+checkMsg("insert binds age", ins.params.includes(42), ins.params)
+
+upd = qb.update("users", {id: 7}, {age: 43})
+checkMsg("update names the table", upd.sql.includes("UPDATE \"users\""), upd.sql)
+checkMsg("update sets a column", upd.sql.includes("\"age\" = ?"), upd.sql)
+checkMsg("update constrains", upd.sql.includes("\"id\" = ?"), upd.sql)
+check("update binds set then where", upd.params, [43, 7])
+
+delStmt = qb.deleteWhere("users", {id: 7})
+checkMsg("delete names the table", delStmt.sql.includes("DELETE FROM \"users\""), delStmt.sql)
+checkMsg("delete constrains", delStmt.sql.includes("\"id\" = ?"), delStmt.sql)
+check("delete binds the predicate", delStmt.params, [7])
+
+// An insert with no matching keys still renders a valid (if useless) column
+// list rather than throwing.
+empty = qb.insert("t", {})
+checkMsg("insert with no columns renders empty lists",
+         empty.sql == "INSERT INTO \"t\" () VALUES ()", empty.sql)
+checkMsg("insert with no columns binds nothing", #empty.params == 0, empty.params)
+
+// ------------------------------------------------------------
+// operator normalisation
+// ------------------------------------------------------------
+
+// Only the accepted operators are emitted; an unknown one falls back to "="
+// rather than being spliced into a trusted position.
+check("unknown operator falls back",
+      qb.Query().tbl("t").filter("a", "bogus", 1).build(),
+      "SELECT * FROM \"t\" WHERE \"a\" = ?")
+
+print("test_sql_query_builder: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

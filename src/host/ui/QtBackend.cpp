@@ -227,6 +227,12 @@ int QtBackend::runEventLoop() {
   return service_->runEventLoop();
 }
 
+int64_t QtBackend::pointerEventSeq(ui::ElementId elementId) {
+  if (!service_)
+    return 0;
+  return service_->pointerEventSeq(elementId);
+}
+
 void QtBackend::quitEventLoop(int exitCode) {
   // shutdown() resets service_. The shutdown callback can fire after the
   // backend was shut down, and dereferencing a reset unique_ptr is a

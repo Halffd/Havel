@@ -1,0 +1,564 @@
+Looking at your HavelLauncher.cpp, you have a hybrid approach that's already quite sophisticated! Let me break down what you're actually doing:
+
+Your Current Architecture
+1. Two Execution Paths
+cpp
+// Path 1: Full mode (with Qt, GUI, hotkeys, IO)
+runScript() / runDaemon()
+  ├── QApplication (Qt event loop)
+  ├── havel::Havel (full initialization)
+  ├── BytecodeVM
+  ├── HostBridge with all services
+  └── runBytecodePipeline()
+
+// Path 2: Minimal mode (no Qt, pure VM)
+runScriptOnly() / runRepl(minimal)
+  ├── NO Qt, NO GUI
+  ├── HostContext + VM
+  ├── createHostBridge()
+  ├── registerStdLibWithVM()
+  └── runBytecodePipeline()
+2. What You're Asking For (Pure Lua-style)
+You want:
+
+cpp
+// No Qt, no GUI, no hotkeys, just pure language execution
+HavelState::new()
+Parser::parse()
+HavelState::loadLibs()
+compiler::compile()
+compiler::run(state, bytecode)
+Good news: You ALREADY have this in runScriptOnly()!
+
+The Minimal Mode You Already Have
+cpp
+// This is your Lua-style pure execution:
+int runScriptOnly(const LaunchConfig &cfg) {
+    // 1. Read source
+    std::string combinedCode = readScriptFiles();
+    
+    // 2. Create VM and context (NO Qt!)
+    havel::HostContext ctx;
+    havel::compiler::VM tempVm;
+    ctx.vm = &tempVm;
+    
+    // 3. Create host bridge (minimal)
+    auto bridge = havel::compiler::createHostBridge(ctx);
+    bridge->install();
+    
+    // 4. Load standard library modules
+    havel::registerStdLibWithVM(*bridge);
+    
+    // 5. Compile and run
+    havel::compiler::PipelineOptions options = bridge->options();
+    options.vm_override = &tempVm;
+    auto result = havel::compiler::runBytecodePipeline(
+        combinedCode, "__main__", options
+    );
+    
+    return 0;
+}
+What You're Missing (Lua's Clean API)
+You have the pieces, but they're buried in runBytecodePipeline(). You could expose a cleaner API:
+
+cpp
+// Proposed: havel-lang/runtime/PureVM.hpp
+namespace havel::pure {
+
+class PureVM {
+public:
+    PureVM() {
+        // Create minimal context (NO Qt, NO services)
+        ctx_ = std::make_unique<HostContext>();
+        vm_ = std::make_unique<compiler::VM>();
+        ctx_->vm = vm_.get();
+        
+        // Create minimal host bridge
+        bridge_ = compiler::createHostBridge(*ctx_);
+        bridge_->install();
+        
+        // Load core stdlib (math, string, array only)
+        registerStdLibWithVM(*bridge_);
+    }
+    
+    // Parse source to AST
+    std::unique_ptr<ast::Program> parse(const std::string& source, 
+                                        const std::string& filename = "<input>") {
+        parser::Parser parser{};
+        auto program = parser.produceAST(source);
+        if (parser.hasErrors()) {
+            throw ParseError(parser.getErrors());
+        }
+        return program;
+    }
+    
+    // Compile AST to bytecode
+    std::unique_ptr<compiler::BytecodeChunk> compile(ast::Program& program) {
+        compiler::ByteCompiler compiler;
+        auto chunk = compiler.compile(program);
+        if (compiler.hasErrors()) {
+            throw CompileError(compiler.errors());
+        }
+        return chunk;
+    }
+    
+    // Run bytecode
+    Value run(compiler::BytecodeChunk& chunk, const std::string& entry = "__main__") {
+        compiler::PipelineOptions options = bridge_->options();
+        options.vm_override = vm_.get();
+        options.compile_unit_name = entry;
+        
+        // This is the key - you need a way to run without re-compiling
+        // Currently runBytecodePipeline re-parses and re-compiles
+        return vm_->execute(chunk, entry);
+    }
+    
+    // One-shot: parse + compile + run
+    Value eval(const std::string& source) {
+        auto program = parse(source);
+        auto chunk = compile(*program);
+        return run(*chunk);
+    }
+    
+private:
+    std::unique_ptr<HostContext> ctx_;
+    std::unique_ptr<compiler::VM> vm_;
+    std::unique_ptr<compiler::HostBridge> bridge_;
+};
+
+} // namespace havel::pure
+The Problem with runBytecodePipeline()
+Looking at your code, runBytecodePipeline() does everything every time:
+
+Lexes
+
+Parses
+
+Compiles
+
+Runs
+
+There's no separation between compile and run. For a Lua-style system, you want:
+
+cpp
+// Step 1: Compile once
+auto chunk = compiler.compile(program);  // Bytecode
+
+// Step 2: Run many times
+for (int i = 0; i < 100; i++) {
+    vm.execute(chunk, "main");  // Same bytecode, new execution
+}
+
+// Step 3: Save bytecode to disk
+chunk.save("program.hvc");
+
+// Step 4: Load and run later
+auto chunk2 = BytecodeChunk::load("program.hvc");
+vm.execute(chunk2, "main");
+Your Build Mode Already Does This!
+cpp
+// You already have compilation separate:
+int runBuild(const LaunchConfig &cfg) {
+    // Parse
+    auto program = parser.produceAST(combinedCode);
+    
+    // Compile to bytecode
+    auto chunk = compiler.compile(*program);
+    
+    // Serialize to disk
+    serializer.serializeChunk(*chunk);
+    writeToFile(outputPath);
+}
+But you're missing the load and execute part without recompiling:
+
+cpp
+// You need this:
+int runBytecode(const LaunchConfig &cfg) {
+    // Load pre-compiled bytecode
+    auto chunk = BytecodeChunk::load(cfg.bytecodeFile);
+    
+    // Execute directly (NO parsing, NO compilation)
+    PureVM vm;
+    vm.run(*chunk, "__main__");
+}
+What Lua Does (and You Should Copy)
+lua
+-- Lua's compilation is SEPARATE from execution
+luac -o script.luac script.lua   # Compile to bytecode
+lua script.luac                   # Run bytecode directly
+
+-- Or in C API:
+luaL_loadfile(L, "script.lua");   // Load + compile
+lua_pcall(L, 0, 0, 0);            // Execute compiled chunk
+Your Current vs Desired Architecture
+Feature	Current	Desired (Lua-style)
+Parse+Compile+Run	runBytecodePipeline()	Separate: compile() then run()
+Load bytecode	Only in runBytecodeFiles()	First-class: BytecodeChunk::load()
+Save bytecode	--build flag	chunk.save()
+No Qt mode	runScriptOnly()	PureVM class
+REPL with compiled code	Recompiles each line	Compiles once, runs many times
+Simple Fix: Separate Compiler from VM
+cpp
+// havel-lang/compiler/PureCompiler.hpp
+class PureCompiler {
+public:
+    // Parse + compile to bytecode (no execution)
+    static BytecodeChunk compile(const std::string& source) {
+        auto program = Parser().produceAST(source);
+        return ByteCompiler().compile(*program);
+    }
+    
+    // Load from disk
+    static BytecodeChunk load(const std::string& path) {
+        auto data = readFile(path);
+        return ValueSerializer().deserializeChunk(data);
+    }
+    
+    // Save to disk  
+    static void save(const BytecodeChunk& chunk, const std::string& path) {
+        auto data = ValueSerializer().serializeChunk(chunk);
+        writeFile(path, data);
+    }
+};
+
+// havel-lang/vm/PureVM.hpp  
+class PureVM {
+public:
+    PureVM() {
+        // Minimal initialization (NO Qt, NO services)
+        vm_ = std::make_unique<compiler::VM>();
+        bridge_ = createMinimalHostBridge();  // Only core stdlib
+    }
+    
+    // Run compiled bytecode
+    Value run(const BytecodeChunk& chunk, const std::string& entry = "__main__") {
+        return vm_->execute(chunk, entry);
+    }
+    
+    // Run source directly (compile + run)
+    Value eval(const std::string& source) {
+        auto chunk = PureCompiler::compile(source);
+        return run(chunk);
+    }
+};
+Your Answer: Yes, You Already Have It!
+You DO have a Lua-style pure VM in runScriptOnly(). You just need to:
+
+Extract the pure VM logic into a reusable class
+
+Separate compilation from execution
+
+Add bytecode load/save as first-class operations
+
+Remove Qt dependency from the pure path
+
+Your runScriptOnly() already:
+
+✅ No Qt
+
+✅ Pure VM + HostBridge
+
+✅ Minimal stdlib
+
+✅ No GUI/hotkeys
+
+You just need to surface it as an API instead of burying it in runScriptOnly().
+
+
+ That's exactly what you need - a stack-based VM API like Lua's C API. This is much cleaner than your current runBytecodePipeline() monolithic approach.
+
+What You're Describing (Lua-style C API)
+cpp
+// Lua's C API:
+lua_State* L = luaL_newstate();
+luaL_openlibs(L);
+luaL_loadfile(L, "script.lua");  // Push function
+lua_pcall(L, 0, 0, 0);           // Call it
+
+lua_pushnumber(L, 42);           // Push value
+lua_pushstring(L, "hello");
+lua_setglobal(L, "myvar");       // Set global
+
+lua_getglobal(L, "myvar");       // Get global
+double num = lua_tonumber(L, -1); // Get from stack
+Your Proposed Havel VM API
+cpp
+// Your vision (based on what you wrote):
+class PureVM {
+public:
+    // Stack operations
+    void push(Value v);
+    Value pop();
+    Value peek(int index);  // -1 = top
+    void insert(int index, Value v);
+    void remove(int index);
+    
+    // Multiple values
+    void pushMany(const std::vector<Value>& values);
+    std::vector<Value> popMany(int count);
+    
+    // Stack inspection
+    int stackSize();
+    Value get(int index);
+    void set(int index, Value v);
+    
+    // Type checking
+    bool isNumber(int index);
+    bool isString(int index);
+    bool isArray(int index);
+    bool isObject(int index);
+    bool isFunction(int index);
+    bool isCoroutine(int index);
+    
+    // Type conversion
+    double toNumber(int index);
+    std::string toString(int index);
+    bool toBool(int index);
+    std::vector<Value> toArray(int index);
+    std::unordered_map<std::string, Value> toObject(int index);
+    
+    // Comparison
+    bool equal(int idx1, int idx2);
+    int compare(int idx1, int idx2);  // -1, 0, 1
+    
+    // Globals
+    void setGlobal(const std::string& name, Value v);
+    Value getGlobal(const std::string& name);
+    bool hasGlobal(const std::string& name);
+    
+    // Execution
+    Value load(const std::string& source);           // Parse + compile
+    Value loadFile(const std::string& path);
+    Value loadBytecode(const std::vector<uint8_t>& data);
+    Value call(int numArgs, int numResults = -1);    // Call function on stack top
+    Value callMethod(const std::string& name, int numArgs);
+    
+    // Function handling
+    void registerCFunction(const std::string& name, CFunction fn);
+    void registerModule(const std::string& name, ModuleInitializer init);
+    
+    // Coroutines (your nested yield problem!)
+    PureVM* newThread();                     // Create new coroutine
+    Value resume(PureVM* thread, int numArgs);
+    Value yield(int numResults);
+    bool isThread(PureVM* thread);
+    int status(PureVM* thread);              // LUA_YIELD, LUA_OK, etc.
+    
+    // State management
+    PureVM* newState();                      // New independent VM
+    void setState(PureVM* other);            // Switch to different state
+    PureVM* getState();                      // Get current state
+    
+    // Debug
+    std::string stackTrace();
+    void dumpStack();
+    
+    // GC
+    void gc();
+    size_t gcMemory();
+    
+    // Object manipulation
+    void setField(int index, const std::string& key, Value v);
+    Value getField(int index, const std::string& key);
+    void setArray(int index, int pos, Value v);
+    Value getArray(int index, int pos);
+    
+    // Module loading (on-demand)
+    void require(const std::string& module);  // Load module (fs, crypto, etc.)
+};
+
+// Usage:
+PureVM vm;
+vm.registerCFunction("print", [](PureVM* vm) {
+    std::string msg = vm->toString(-1);
+    std::cout << msg << std::endl;
+    return 0;
+});
+
+vm.load("scripts/main.hv");
+vm.call(0, 0);
+
+// Push values and call function
+vm.push(Value::makeInt(42));
+vm.push(Value::makeString("hello"));
+vm.getGlobal("myFunction");
+vm.call(2, 1);  // 2 args, 1 result
+Value result = vm.pop();
+
+// Create array and push
+std::vector<Value> arr = {Value(1), Value(2), Value(3)};
+vm.push(Value::makeArray(arr));
+vm.setGlobal("myArray");
+
+// Nested coroutine fix
+auto coro = vm.newThread();
+coro->load("inner.hv");
+coro->resume(coro, 0);  // First yield returns "inner1"
+Value v = coro->pop();   // Should be "inner1"
+coro->resume(coro, 0);   // Second yield returns "inner2"
+How This Fixes Your Nested Coroutine Issue
+Your current problem:
+
+cpp
+// You're doing this (all-in-one):
+runBytecodePipeline(code, "__main__", options);
+// ^^^ Can't get intermediate yields, can't resume properly
+With the new API:
+
+cpp
+PureVM vm;
+vm.load(R"(
+    fn inner() {
+        yield "inner1";
+        yield "inner2";
+        return "done";
+    }
+    fn outer() {
+        let x = inner();
+        yield x();  // Should yield "inner1"
+        yield x();  // Should yield "inner2"  
+        return x();
+    }
+    let o = outer();
+    return o;
+)");
+
+vm.call(0, 1);  // Execute, get coroutine 'o' on stack
+Value coroValue = vm.pop();  // This is a coroutine
+PureVM* coro = vm.toThread(coroValue);  // Extract thread
+
+// Now you can resume properly
+vm.resume(coro, 0);
+Value r1 = vm.pop();  // "inner1"
+vm.resume(coro, 0);
+Value r2 = vm.pop();  // "inner2"
+vm.resume(coro, 0);
+Value r3 = vm.pop();  // "done" (return value)
+Your Current Code Already Has Some of This!
+Looking at your runBytecodeFiles():
+
+cpp
+// You already have bytecode loading!
+auto chunk = serializer.deserializeChunk(buffer);
+auto result = vm->execute(combinedChunk, "__main__");
+But you're missing:
+
+Stack manipulation (push, pop, peek)
+
+Multiple execution of same chunk
+
+Coroutine thread management
+
+Function calling with arguments
+
+Implementation Plan
+Phase 1: Stack Operations (Already in your Value.hpp)
+cpp
+// You have Value already - just need stack wrapper
+class PureVM {
+    std::vector<Value> stack_;
+    std::unordered_map<std::string, Value> globals_;
+    compiler::VM* vm_;  // Your existing bytecode VM
+    
+public:
+    void push(Value v) { stack_.push_back(v); }
+    Value pop() { 
+        Value v = stack_.back();
+        stack_.pop_back();
+        return v;
+    }
+    
+    Value load(const std::string& source) {
+        auto chunk = compiler::compile(source);
+        return vm_->execute(chunk, "__main__");
+    }
+    
+    Value call(int numArgs, int numResults) {
+        // Get function from stack
+        Value func = stack_[stack_.size() - 1 - numArgs];
+        
+        // Extract args
+        std::vector<Value> args;
+        for (int i = 0; i < numArgs; i++) {
+            args.push_back(pop());
+        }
+        pop(); // Remove function
+        
+        // Call
+        Value result = vm_->call(func, args);
+        
+        // Push results
+        if (numResults > 0) {
+            push(result);
+        }
+        return result;
+    }
+};
+Phase 2: Coroutine Support (Fixes your nested yield bug)
+cpp
+class PureVM {
+    struct Coroutine {
+        std::unique_ptr<PureVM> vm;
+        compiler::VM::State state;  // Saved frame
+        int status;  // YIELD, RUNNING, DEAD
+    };
+    
+    std::unordered_map<Value, Coroutine> coroutines_;
+    
+    Value resume(PureVM* coro, int numArgs) {
+        // Restore coroutine's saved frame
+        // Resume execution
+        // Return yield value
+    }
+    
+    Value yield(int numResults) {
+        // Save current frame
+        // Return control to caller
+        // Return values from stack
+    }
+};
+Phase 3: Module System (On-demand loading)
+cpp
+void PureVM::require(const std::string& module) {
+    // Already loaded?
+    if (loadedModules_.count(module)) return;
+    
+    // Try .hvc bytecode
+    std::string path = "/usr/lib/havel/" + module + ".hvc";
+    if (fs::exists(path)) {
+        auto chunk = BytecodeChunk::load(path);
+        auto result = vm_->execute(chunk, "init");
+        loadedModules_[module] = result;
+        return;
+    }
+    
+    // Try .so native extension
+    path = "/usr/lib/havel/" + module + ".so";
+    if (fs::exists(path)) {
+        auto init = loadSymbol(path, "luaopen_" + module);
+        init(this);
+        loadedModules_[module] = true;
+        return;
+    }
+    
+    error("Module not found: " + module);
+}
+What You Need to Change
+Extract runBytecodePipeline into separate compile/execute phases
+
+Expose stack operations from your VM
+
+Add coroutine thread support (fixes your nested yield bug)
+
+Make module loading dynamic (not all compiled in)
+
+Your HavelLauncher.cpp shows you have all the pieces - they're just coupled together. The fix is to decouple them:
+
+cpp
+// Current (coupled):
+runBytecodePipeline(code, "__main__", options);
+
+// Desired (decoupled):
+auto chunk = compile(code);     // Phase 1: Compile
+vm.load(chunk);                 // Phase 2: Load
+vm.call("main", 0);            // Phase 3: Execute

@@ -14,8 +14,10 @@ namespace havel::host {
 
 struct MediaService::Impl {
   DBusConnection *connection = nullptr;
-  // Non-null once the process-lifetime cleanup is registered. Exactly one
-  // of ~Impl and that cleanup unrefs the connection.
+  // Ownership handover between this object and the process-lifetime exit
+  // cleanup. Non-null once the cleanup is registered; exactly one of the two
+  // unrefs the connection. See the constructor for why the cleanup cannot
+  // reach through `this`.
   std::shared_ptr<std::atomic<bool>> connection_owner_;
   std::string active_player;
 
@@ -197,6 +199,17 @@ struct MediaService::Impl {
     // Static destruction order between translation units is unspecified,
     // so the destructor may run after this cleanup; the null guard is
     // what makes that safe.
+    //
+    // The cleanup must not reach through `this`: the MediaService is
+    // created on the stack per bridge call (MediaBridge.cpp), so it is
+    // destroyed at the end of that call while this process-lifetime
+    // cleanup is still registered. Calling through the stale `this` read
+    // freed memory (observed: heap-buffer-overflow in
+    // MediaService.cpp under ASAN, at process exit).
+    //
+    // Instead the cleanup takes the connection pointer by value, and the
+    // shared flag records whether the connection is still owned by this
+    // object. Exactly one of ~Impl and the exit cleanup unrefs it.
     static std::once_flag dbus_shutdown_once;
     std::call_once(dbus_shutdown_once, [this]() {
       auto conn = connection;

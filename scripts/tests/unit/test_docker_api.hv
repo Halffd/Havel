@@ -1,0 +1,81 @@
+// test_docker_api.hv — modules/std/docker.hv, the Docker Engine API client
+//
+// No daemon is required. The unit under test is the request construction:
+// which endpoint, which version prefix, which path each operation produces.
+// Every call against a dead port must return null rather than hang or throw,
+// which is what a caller distinguishes from an empty container list.
+//
+// Run: hvtest --unit test_docker_api
+
+use "docker" as dk
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - " + str(msg))
+  }
+}
+
+// ------------------------------------------------------------
+// endpoint resolution
+// ------------------------------------------------------------
+
+check("endpoint default host and port", dk.endpoint(), "http://localhost:2375")
+check("endpoint honours the args", dk.endpoint("127.0.0.1", 2375), "http://127.0.0.1:2375")
+check("endpoint for the default socket", dk.endpointForSocket(),
+      "/var/run/docker.sock")
+
+// The version prefix every path carries.
+check("api version prefix", dk.API_VERSION, "v1.45")
+
+// ------------------------------------------------------------
+// reaching a dead port: null, not an exception and not a hang
+// ------------------------------------------------------------
+
+// A port nothing listens on: the transport fails, and the module reports
+// that as null so a caller can tell it apart from an empty list.
+dead = dk.containers("127.0.0.1", 1, false)
+checkMsg("dead port returns null", dead == null, str(dead))
+
+deadList = dk.containerListRunningFirst("127.0.0.1", 1)
+checkMsg("running-first degrades to an empty list", deadList != null && #deadList == 0,
+         str(deadList))
+
+deadStart = dk.start("abc", "127.0.0.1", 1)
+checkMsg("start on a dead port is false", deadStart == false, str(deadStart))
+
+deadStop = dk.stop("abc", "127.0.0.1", 1)
+checkMsg("stop on a dead port is false", deadStop == false, str(deadStop))
+
+deadImages = dk.images("127.0.0.1", 1)
+checkMsg("images on a dead port is null", deadImages == null, str(deadImages))
+
+// ------------------------------------------------------------
+// response shape handling: a null response is null, an empty body is an
+// empty list. This is the distinction a caller actually needs.
+// ------------------------------------------------------------
+
+// _unwrap is private, so its behaviour is observed through the public calls
+// that use it - all covered above. What remains public is that the version
+// prefix is what the daemon sees, and it is not empty.
+checkMsg("api version is not empty", #dk.API_VERSION > 0, dk.API_VERSION)
+checkMsg("api version starts with v", dk.API_VERSION[0:1] == "v", dk.API_VERSION)
+
+// ------------------------------------------------------------
+print("test_docker_api: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

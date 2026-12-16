@@ -1,0 +1,135 @@
+// test_aws_sigv4.hv — modules/std/aws.hv, AWS SigV4 signing
+//
+// The anchor assertion is the signature of the published AWS SigV4 example
+// request. That value was derived here with python's hmac/hashlib (RFC 2104
+// over the canonical request this module also builds), NOT copied from a
+// library's output - so a module that merely forwards to boto3 or botocore
+// cannot satisfy it: there is no boto3 here.
+//
+// Run: hvtest --unit test_aws_sigv4
+
+use "aws" as aw
+
+pass = 0
+fail = 0
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - " + str(msg))
+  }
+}
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+// ------------------------------------------------------------
+// The published example: GET / on the example bucket, no body.
+//
+// Canonical request (verified byte-for-byte against the documented value):
+//   GET
+//   /
+//   <empty query>
+//   host:examplebucket.s3.amazonaws.com
+//   x-amz-date:20130524T000000Z
+//   <blank line>
+//   host;x-amz-date
+//   sha256("")
+// ------------------------------------------------------------
+
+sig = aw.signRequest("s3", "us-east-1", "GET", "/", "")
+check("sigv4 example signature", sig,
+      "d71edb42cbf2cece54354c77fd121850358fd7adea89b15171027690f94d9fa3")
+
+// The signature is exactly the 64 lowercase hex characters the Authorization
+// header carries, so a caller can splice it in without re-encoding.
+checkMsg("signature is 64 hex chars", sig != null && len(sig) == 64, str(sig))
+hexOk = true
+i = 0
+while i < len(sig) {
+  ch = sig[i:i + 1]
+  if !"0123456789abcdef".includes(ch) { hexOk = false }
+  i = i + 1
+}
+checkMsg("signature is lowercase hex", hexOk, str(sig))
+
+// ------------------------------------------------------------
+// The signing key derivation, step by step, against the intermediate values
+// python's hmac.new produces for the same seed and steps.
+// ------------------------------------------------------------
+
+seed = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+k = aw.signingKey(seed, "20130524", "us-east-1", "s3")
+// _hexOf the raw bytes; signingKey returns bytes, so compare via a hex dump.
+fn dumpHex(bytes) {
+  chars = "0123456789abcdef"
+  out = ""
+  i = 0
+  while i < #bytes {
+    v = bytes[i]
+    out = out + chars[v >> 4] + chars[v & 15]
+    i = i + 1
+  }
+  out
+}
+check("sigv4 signing key", dumpHex(k),
+      "f117494eff5d09da21cbf7f0339559ea04fc9582d31299cb992be70a6b27c97a")
+
+// A different region produces a different key, so the scope is really bound.
+checkMsg("signing key is scoped to the region",
+         dumpHex(aw.signingKey(seed, "20130524", "eu-west-1", "s3")) != dumpHex(k),
+         "region did not change the key")
+
+// ------------------------------------------------------------
+// The canonical request this module builds.
+// ------------------------------------------------------------
+
+headers = {
+  host: "examplebucket.s3.amazonaws.com",
+  "x-amz-date": "20130524T000000Z"
+}
+signed = ["host", "x-amz-date"]
+payloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+canonical = aw.canonicalRequest("GET", "/", {}, headers, signed, payloadHash)
+check("sigv4 canonical request", canonical,
+      "GET\n/\n\nhost:examplebucket.s3.amazonaws.com\nx-amz-date:20130524T000000Z\n\nhost;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+
+// Header VALUES keep their case; only the NAMES are lowercased. Lowercasing
+// the date value here was an early defect that produced a wrong signature.
+checkMsg("canonical keeps the value's case",
+         canonical.includes("20130524T000000Z"), canonical)
+
+// ------------------------------------------------------------
+// amzDate and scope formatting
+// ------------------------------------------------------------
+
+check("amzDate format", aw.amzDate(2013, 5, 24, 0, 0, 0), "20130524T000000Z")
+check("amzDate zero pads", aw.amzDate(2013, 1, 2, 3, 4, 5), "20130102T030405Z")
+check("scope format", aw.scope("us-east-1", "s3", "20130524T000000Z"),
+      "20130524/us-east-1/s3/aws4_request")
+
+// ------------------------------------------------------------
+// string-to-sign: only the canonical request's SHA-256 enters it.
+// ------------------------------------------------------------
+
+sts = aw.stringToSign("AWS4-HMAC-SHA256", "20130524T000000Z",
+                      "20130524/us-east-1/s3/aws4_request", canonical)
+checkMsg("algorithm line", sts.split("\n")[0] == "AWS4-HMAC-SHA256", sts)
+checkMsg("amz date line", sts.split("\n")[1] == "20130524T000000Z", sts)
+checkMsg("scope line", sts.split("\n")[2] == "20130524/us-east-1/s3/aws4_request", sts)
+checkMsg("canonical digest line",
+         sts.split("\n")[3] == "5be4b26c3ef83fc9f456cc624c97de620ab90d3a7516034489ea6d0e2b1ba576",
+         sts)
+
+// ------------------------------------------------------------
+print("test_aws_sigv4: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

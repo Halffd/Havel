@@ -21,6 +21,10 @@ void HavelConfig_getConfigDir(char *buf, size_t bufSize);
 void HavelConfig_getConfigFilePath(const char *filename, char *buf, size_t bufSize);
 void HavelConfig_ensureConfigDir(void);
 
+// Releases the cached config paths (config dir, config file, hotkeys dir).
+// Registered as an exit cleanup by the runtime.
+void HavelConfig_cleanupPaths(void);
+
 // File operations
 void HavelConfig_load(HavelConfig *cfg, const char *filename);
 void HavelConfig_save(HavelConfig *cfg, const char *filename);

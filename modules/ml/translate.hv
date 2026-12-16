@@ -1,0 +1,231 @@
+// translate.hv — MarianMT offline translation with cloud fallback
+//
+// Ports src/engine/translator.py from TeyvatTranslator: Helsinki-NLP
+// opus-mt-zh-en locally through transformers, with a Google Translate
+// fallback, plus the same validation rules that reject echo, untranslated
+// Chinese, and repetitive decode loops.
+//
+// The model lives in the Python side (_hml_backend.py) because Havel has no
+// tensor runtime. py.run cannot return a value and py.call only imports
+// modules, so the bridge is py.import("_hml_backend"), which materializes the
+// backend's callables as direct fields whose return values are converted.
+
+use py
+use json
+use "net/http" as http
+use "time" as time
+
+MODEL_NAME = "Helsinki-NLP/opus-mt-zh-en"
+TRANSLATION_UNAVAILABLE = "[Translation unavailable]"
+REPETITION_WINDOW = 4
+CACHE_MAX = 200
+RETRY_DELAY_MS = 1000
+
+_state = {ready: false, failed: null, cache: {}, cacheOrder: [], retryAt: 0, handle: null}
+
+// Loads the Python backend module once. Returns null when py.* or the module
+// is unavailable, which every public entry point reports as "cloud only".
+// py.import materializes the backend's callables; a helper that returns null
+// (module absent, optional dependency missing) must not be fed to json.parse,
+// which throws on null.
+fn _parseJson(value) {
+  if value == null { return null }
+  if type(value) != "string" { return null }
+  if value == "" { return null }
+  json.parse(value)
+}
+
+fn _backend() {
+  if _state.handle != null { return _state.handle }
+  if _state.failed != null && _state.failed != "" { return null }
+  if !py.available() {
+    _state.failed = "py bridge unavailable"
+    return null
+  }
+  _handle = py.import("_hml_backend")
+  if _handle == null {
+    _state.failed = "_hml_backend not importable"
+    return null
+  }
+  _state.handle = _handle
+  _handle
+}
+
+fn available() {
+  _backend() != null
+}
+
+// Downloads the model on first use and runs the warmup pass. Idempotent.
+fn offlineCapable() {
+  _h = _backend()
+  if _h == null { return false }
+  if _state.ready { return true }
+  _status = _parseJson(_h.load_marian())
+  if _status == null || !_status.ok {
+    _state.failed = _status != null && _status.error != null ? _status.error : "marian load failed"
+    return false
+  }
+  _state.ready = true
+  _state.failed = null
+  true
+}
+
+fn backend() {
+  if _state.ready { return "MarianMT" }
+  "Google Translate"
+}
+
+fn isChineseChar(ch) {
+  if ch == "" || #ch != 1 { return false }
+  code = ord(ch)
+  code >= 0x4E00 && code <= 0x9FFF
+}
+
+fn isChineseText(text) {
+  if text == null || text == "" { return false }
+  chinese = 0
+  total = 0
+  for ch in text {
+    total = total + 1
+    if isChineseChar(ch) { chinese = chinese + 1 }
+  }
+  chinese > 0 && chinese >= total * 0.3
+}
+
+// The four rejection rules from translator.is_valid_english_translation.
+fn isValidEnglish(inputText, result) {
+  if result == null { return false }
+  cleanResult = str(result).trim()
+  cleanInput = str(inputText).trim()
+  if cleanResult == "" { return false }
+  if cleanResult == cleanInput || cleanResult == TRANSLATION_UNAVAILABLE { return false }
+  if isChineseText(cleanResult) { return false }
+  if isRepetitive(cleanResult) { return false }
+  true
+}
+
+fn isRepetitive(text) {
+  words = text.split(" ")
+  if #words < REPETITION_WINDOW { return false }
+  i = 0
+  while i + REPETITION_WINDOW <= #words {
+    first = words[i]
+    same = true
+    j = 1
+    while j < REPETITION_WINDOW {
+      if words[i + j] != first { same = false }
+      j = j + 1
+    }
+    if same && first != "" { return true }
+    i = i + 1
+  }
+  false
+}
+
+fn _translateMarian(text) {
+  if !offlineCapable() { return null }
+  _h = _backend()
+  if _h == null { return null }
+  _candidate = _h.translate(text)
+  if isValidEnglish(text, _candidate) { _candidate } else { null }
+}
+
+fn _urlEncode(value) {
+  if value == null || value == "" { return "" }
+  source = str(value)
+  out = ""
+  i = 0
+  while i < #source {
+    ch = source[i]
+    safe = (ch >= "0" && ch <= "9") || (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch == "-" || ch == "_" || ch == "." || ch == "~"
+    if safe { out = out + ch }
+    else {
+      code = ord(ch)
+      bytes = []
+      if code < 0x80 { bytes.push(code) }
+      else if code < 0x800 { bytes.push(0xC0 + int(code / 64)); bytes.push(0x80 + (code % 64)) }
+      else if code < 0x10000 { bytes.push(0xE0 + int(code / 4096)); bytes.push(0x80 + (int(code / 64) % 64)); bytes.push(0x80 + (code % 64)) }
+      else { bytes.push(0xF0 + int(code / 262144)); bytes.push(0x80 + (int(code / 4096) % 64)); bytes.push(0x80 + (int(code / 64) % 64)); bytes.push(0x80 + (code % 64)) }
+      digits = "0123456789ABCDEF"
+      bi = 0
+      while bi < #bytes {
+        n = bytes[bi]
+        out = out + "%" + digits[int(n / 16)] + digits[n % 16]
+        bi = bi + 1
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+fn _translateGoogle(text, source) {
+  url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + _urlEncode(source) + "&tl=en&dt=t&q=" + _urlEncode(text)
+  response = http.get(url, {}, 4000)
+  if response == null || response.status != 200 || response.body == null { return null }
+  parsed = json.parse(response.body)
+  if parsed == null || parsed.length() == 0 || parsed[0].length() == 0 { return null }
+  parts = []
+  i = 0
+  while i < parsed[0].length() {
+    segment = parsed[0][i]
+    if segment.length() > 0 && segment[0] != null { parts.push(segment[0]) }
+    i = i + 1
+  }
+  candidate = parts.join("")
+  if isValidEnglish(text, candidate) { candidate } else { null }
+}
+
+fn cacheGet(key) {
+  if _state.cache.has(key) {
+    index = _state.cacheOrder.indexOf(key)
+    if index >= 0 { _state.cacheOrder.remove(index); _state.cacheOrder.push(key) }
+    _state.cache[key]
+  } else { null }
+}
+
+fn cachePut(key, value) {
+  if _state.cache.has(key) {
+    index = _state.cacheOrder.indexOf(key)
+    if index >= 0 { _state.cacheOrder.remove(index) }
+  }
+  _state.cache[key] = value
+  _state.cacheOrder.push(key)
+  while #_state.cacheOrder > CACHE_MAX {
+    drop = _state.cacheOrder[0]
+    _state.cacheOrder.remove(0)
+    _state.cache.delete(drop)
+  }
+}
+
+// Primary entry point. Local model first, then the source app's cloud chain:
+// requested locale, simplified, plain zh, auto.
+fn translate(text, sourceLang) {
+  if text == null || str(text).trim() == "" { return "" }
+  if sourceLang == null || sourceLang == "" { sourceLang = "zh-TW" }
+  key = sourceLang + "|" + text
+  cached = cacheGet(key)
+  if cached != null { return cached }
+
+  result = _translateMarian(text)
+  if result == null { result = _translateGoogle(text, sourceLang) }
+  if result == null && sourceLang == "zh-TW" { result = _translateGoogle(text, "zh-CN") }
+  if result == null { result = _translateGoogle(text, "zh") }
+  if result == null { result = _translateGoogle(text, "auto") }
+
+  if result == null {
+    result = TRANSLATION_UNAVAILABLE
+    _state.retryAt = time.now() + RETRY_DELAY_MS
+  } else {
+    cachePut(key, result)
+  }
+  result
+}
+
+fn preload() {
+  offlineCapable()
+}
+
+fn status() {
+  {backend: backend(), offline: _state.ready, model: MODEL_NAME}
+}

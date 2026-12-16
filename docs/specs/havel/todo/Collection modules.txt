@@ -1,0 +1,421 @@
+**Collection modules for Havel — pure implementations, no C++.**
+
+```
+modules/collections/
+├── arraylist.hv      # Dynamic array (resizable)
+├── linkedlist.hv     # Doubly-linked list
+├── hashset.hv        # Hash-based set (unique values)
+├── treeset.hv        # Tree-based sorted set
+├── hashmap.hv        # Hash-based map
+├── treemap.hv        # Tree-based sorted map
+└── aggregate.hv      # Iterator/concrete aggregate patterns
+```
+
+## `arraylist.hv`
+
+```javascript
+// arraylist.hv - Dynamic array implementation
+struct ArrayList {
+    data, size, capacity
+}
+
+fn new(capacity=16) {
+    return ArrayList{data: [], size: 0, capacity: capacity}
+}
+
+fn add(list, value) {
+    if list.size >= list.capacity {
+        list.capacity = list.capacity * 2
+        // grow logic
+    }
+    list.data[list.size] = value
+    list.size += 1
+}
+
+fn get(list, index) {
+    if index < 0 || index >= list.size { return null }
+    return list.data[index]
+}
+
+fn set(list, index, value) {
+    if index < 0 || index >= list.size { return null }
+    let old = list.data[index]
+    list.data[index] = value
+    return old
+}
+
+fn remove(list, index) {
+    if index < 0 || index >= list.size { return null }
+    let old = list.data[index]
+    for i in index..list.size-1 {
+        list.data[i] = list.data[i+1]
+    }
+    list.size -= 1
+    return old
+}
+
+fn size(list) { return list.size }
+fn isEmpty(list) { return list.size == 0 }
+fn clear(list) { list.data = []; list.size = 0 }
+
+fn forEach(list, fn) {
+    for i in 0..list.size {
+        fn(list.data[i], i)
+    }
+}
+
+fn map(list, fn) {
+    let result = new()
+    for i in 0..list.size {
+        add(result, fn(list.data[i], i))
+    }
+    return result
+}
+
+fn filter(list, fn) {
+    let result = new()
+    for i in 0..list.size {
+        if fn(list.data[i], i) {
+            add(result, list.data[i])
+        }
+    }
+    return result
+}
+
+fn contains(list, value) {
+    for i in 0..list.size {
+        if list.data[i] == value { return true }
+    }
+    return false
+}
+
+fn indexOf(list, value) {
+    for i in 0..list.size {
+        if list.data[i] == value { return i }
+    }
+    return -1
+}
+
+export new, add, get, set, remove, size, isEmpty, clear
+export forEach, map, filter, contains, indexOf
+```
+
+## `linkedlist.hv`
+
+```javascript
+// linkedlist.hv - Doubly-linked list
+struct Node {
+    prev, next, value
+}
+
+struct LinkedList {
+    head, tail, size
+}
+
+fn new() {
+    return LinkedList{head: null, tail: null, size: 0}
+}
+
+fn add(list, value) {
+    let node = Node{prev: list.tail, next: null, value: value}
+    if list.tail != null {
+        list.tail.next = node
+    } else {
+        list.head = node
+    }
+    list.tail = node
+    list.size += 1
+}
+
+fn addFirst(list, value) {
+    let node = Node{prev: null, next: list.head, value: value}
+    if list.head != null {
+        list.head.prev = node
+    } else {
+        list.tail = node
+    }
+    list.head = node
+    list.size += 1
+}
+
+fn get(list, index) {
+    if index < 0 || index >= list.size { return null }
+    let node = list.head
+    for i in 0..index {
+        node = node.next
+    }
+    return node.value
+}
+
+fn remove(list, index) {
+    if index < 0 || index >= list.size { return null }
+    let node = list.head
+    for i in 0..index {
+        node = node.next
+    }
+    if node.prev != null { node.prev.next = node.next }
+    if node.next != null { node.next.prev = node.prev }
+    if node == list.head { list.head = node.next }
+    if node == list.tail { list.tail = node.prev }
+    list.size -= 1
+    return node.value
+}
+
+fn size(list) { return list.size }
+fn isEmpty(list) { return list.size == 0 }
+
+export new, add, addFirst, get, remove, size, isEmpty
+```
+
+## `hashset.hv`
+
+```javascript
+// hashset.hv - Hash-based set (unique values)
+struct HashSet {
+    buckets, size, capacity
+}
+
+fn new(capacity=16) {
+    let buckets = []
+    for i in 0..capacity { buckets.push([]) }
+    return HashSet{buckets: buckets, size: 0, capacity: capacity}
+}
+
+fn _hash(value) {
+    // Simple hash for strings/numbers
+    if value.isString() {
+        let h = 0
+        for c in value { h = (h * 31 + c.charCodeAt()) % 2^32 }
+        return h
+    }
+    return value
+}
+
+fn _bucketIndex(set, value) {
+    return _hash(value) % set.capacity
+}
+
+fn add(set, value) {
+    let idx = _bucketIndex(set, value)
+    let bucket = set.buckets[idx]
+    for v in bucket {
+        if v == value { return false }
+    }
+    bucket.push(value)
+    set.size += 1
+    return true
+}
+
+fn contains(set, value) {
+    let idx = _bucketIndex(set, value)
+    let bucket = set.buckets[idx]
+    for v in bucket {
+        if v == value { return true }
+    }
+    return false
+}
+
+fn remove(set, value) {
+    let idx = _bucketIndex(set, value)
+    let bucket = set.buckets[idx]
+    for i in 0..bucket.len() {
+        if bucket[i] == value {
+            bucket.splice(i, 1)
+            set.size -= 1
+            return true
+        }
+    }
+    return false
+}
+
+fn size(set) { return set.size }
+fn isEmpty(set) { return set.size == 0 }
+fn clear(set) {
+    for i in 0..set.capacity {
+        set.buckets[i] = []
+    }
+    set.size = 0
+}
+
+fn toArray(set) {
+    let result = []
+    for bucket in set.buckets {
+        for v in bucket {
+            result.push(v)
+        }
+    }
+    return result
+}
+
+fn union(set1, set2) {
+    let result = new()
+    for v in toArray(set1) { add(result, v) }
+    for v in toArray(set2) { add(result, v) }
+    return result
+}
+
+fn intersection(set1, set2) {
+    let result = new()
+    for v in toArray(set1) {
+        if contains(set2, v) { add(result, v) }
+    }
+    return result
+}
+
+export new, add, contains, remove, size, isEmpty, clear, toArray
+export union, intersection
+```
+
+## `treeset.hv`
+
+```javascript
+// treeset.hv - Sorted set using binary tree
+struct TreeNode {
+    value, left, right
+}
+
+struct TreeSet {
+    root, size, compare
+}
+
+fn new(compare=null) {
+    if compare == null {
+        compare = fn(a,b) a < b ? -1 : a > b ? 1 : 0
+    }
+    return TreeSet{root: null, size: 0, compare: compare}
+}
+
+fn _insert(node, value, compare) {
+    if node == null { return TreeNode{value: value, left: null, right: null} }
+    let cmp = compare(value, node.value)
+    if cmp < 0 {
+        node.left = _insert(node.left, value, compare)
+    } else if cmp > 0 {
+        node.right = _insert(node.right, value, compare)
+    }
+    return node
+}
+
+fn add(set, value) {
+    if contains(set, value) { return false }
+    set.root = _insert(set.root, value, set.compare)
+    set.size += 1
+    return true
+}
+
+fn _contains(node, value, compare) {
+    if node == null { return false }
+    let cmp = compare(value, node.value)
+    if cmp < 0 { return _contains(node.left, value, compare) }
+    if cmp > 0 { return _contains(node.right, value, compare) }
+    return true
+}
+
+fn contains(set, value) {
+    return _contains(set.root, value, set.compare)
+}
+
+fn first(set) {
+    let node = set.root
+    if node == null { return null }
+    while node.left != null { node = node.left }
+    return node.value
+}
+
+fn last(set) {
+    let node = set.root
+    if node == null { return null }
+    while node.right != null { node = node.right }
+    return node.value
+}
+
+fn size(set) { return set.size }
+fn isEmpty(set) { return set.size == 0 }
+
+export new, add, contains, first, last, size, isEmpty
+```
+
+## `aggregate.hv` — Iterator pattern
+
+```javascript
+// aggregate.hv - Concrete aggregate/iterator interfaces
+use arraylist
+
+prot Iterator {
+    fn next()
+    fn hasNext()
+    fn current()
+}
+
+prot Iterable {
+    fn iterator()
+}
+
+struct ArrayListIterator {
+    list, index
+}
+
+fn arrayListIterator(list) {
+    return ArrayListIterator{list: list, index: 0}
+}
+
+impl Iterator for ArrayListIterator {
+    fn hasNext(self) {
+        return self.index < self.list.size
+    }
+    fn next(self) {
+        let val = arraylist.get(self.list, self.index)
+        self.index += 1
+        return val
+    }
+    fn current(self) {
+        return arraylist.get(self.list, self.index)
+    }
+}
+
+// For loop integration (if Havel supports)
+// When you do `for item in collection`, it calls collection.iterator()
+
+export Iterator, Iterable, ArrayListIterator, arrayListIterator
+```
+
+**Usage:**
+
+```javascript
+use arraylist
+use hashset
+use treeset
+
+// ArrayList
+let arr = arraylist.new()
+arraylist.add(arr, 10)
+arraylist.add(arr, 20)
+arraylist.forEach(arr, fn(v) { print(v) })
+
+// HashSet
+let set = hashset.new()
+hashset.add(set, "apple")
+hashset.add(set, "banana")
+if hashset.contains(set, "apple") { print("has apple") }
+
+// TreeSet (sorted)
+let sorted = treeset.new()
+treeset.add(sorted, 5)
+treeset.add(sorted, 1)
+treeset.add(sorted, 9)
+print(treeset.first(sorted))  // 1
+print(treeset.last(sorted))   // 9
+
+// Union
+let set1 = hashset.new()
+let set2 = hashset.new()
+hashset.add(set1, 1); hashset.add(set1, 2)
+hashset.add(set2, 2); hashset.add(set2, 3)
+let union = hashset.union(set1, set2)  // {1,2,3}
+```
+
+**These are pure Havel implementations.** No C++ collections module needed. Users can choose what they need.
+
+**Time estimate:** 2-3 hours for all collections.
+
+**Priority:** Low. Native arrays and objects work for most use cases. Collections are for specialized needs.

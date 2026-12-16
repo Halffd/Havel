@@ -1,0 +1,5 @@
+[package]
+name = "image"
+version = "1.0.0"
+description = "Image pipelines over the image host functions: threshold, invert, resize and pixel access in Havel"
+license = "MIT"

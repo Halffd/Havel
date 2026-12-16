@@ -717,6 +717,10 @@ public:
     uint32_t timer_id = 0;
     bool is_timeout = false;
     bool has_callback_id = false;
+    // The interval's in-flight flag. Cleared once this callback's body
+    // has finished, so the interval can schedule its next fire. A null
+    // flag (timeouts, callback-id producers) means "nothing to clear".
+    std::shared_ptr<std::atomic<bool>> in_flight;
   };
   std::vector<PendingTimerCallback> pending_timer_callbacks_;
   std::mutex pending_timer_mutex_;
@@ -804,6 +808,14 @@ public:
   // real result when it eventually returns, so a placeholder here would land
   // on top of the still-active frames' operand stack and corrupt its resume.
   bool budget_unwind_no_result_ = false;
+  // A runtime error caught in the fast dispatch loop's execBinaryOp label
+  // block, carried out to slow_dispatch_fallback. C++ forbids a goto out of a
+  // catch, so the error cannot be raised there; it is stashed and re-raised
+  // where the slow path's handlers can route it to the script's `catch`.
+  // Cleared when the slow path consumes it, so it cannot resurface on a later
+  // fallback.
+  bool has_pending_runtime_error_ = false;
+  std::string pending_runtime_error_;
 
   bool fastTickExpired() const { return fast_tick_budget_ != 0; }
   // True once the armed per-tick instruction budget has been consumed. The

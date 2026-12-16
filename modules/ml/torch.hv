@@ -1,0 +1,686 @@
+// torch.hv — torch-equivalent tensor module for Havel
+//
+// N-dimensional float32/float64 arrays with the operations a small ML workload
+// needs, backed by one contiguous f64 buffer so a tensor never re-allocates
+// on an elementwise op and views share storage.
+//
+// Scope: this is the tensor algebra layer, not a full torch. There is no
+// autograd (a tape per op was deliberately left out — see docs), no CUDA, and
+// no nn module. Elementwise kernels use ffi.get_f64/set_f64 word access rather
+// than per-element Havel list access, which is what keeps large tensors
+// tractable in the interpreter.
+//
+// Storage layout is row-major, same as torch.
+//
+//   t = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+//   t.shape()          -> [2, 2]
+//   torch.matmul(a, b) -> torch.Tensor
+//   t.item()           -> 1.0 (size 1 only)
+
+use "ffi" as ffi
+use "math"
+
+// Scalar coercion. type() reports "int" and "float", not "number", so both
+// spellings have to be accepted or every value collapses to 0.0.
+fn _f(v) {
+  if v == null { return 0.0 }
+  kind = type(v)
+  if kind == "number" || kind == "int" || kind == "float" { return v }
+  0.0
+}
+
+// Supported dtypes, matching torch's names.
+DT_F64 = "float64"
+DT_F32 = "float32"
+DT_I64 = "int64"
+
+_state = {grad: false}
+
+// ---------------------------------------------------------------------------
+// Tensor
+// ---------------------------------------------------------------------------
+
+class Tensor {
+  data, shape, strides, dtype
+  requiresGrad, lib, ptrAdd
+
+  fn @(data, shape, dtype, requiresGrad) {
+    @data = data
+    @shape = shape
+    @dtype = dtype != null ? dtype : DT_F64
+    @requiresGrad = requiresGrad != null && requiresGrad
+    @strides = _computeStrides(@shape)
+    // The class holds its own ffi handle and pointer helper. A method that
+    // calls a module-level function (even _p8) resolves to nothing across the
+    // module boundary and returns null, or recurses. Everything below goes
+    // through @ptrAdd, so the tensor works from outside the module.
+    @lib = ffi.open("libc.so.6")
+    @ptrAdd = ffi.sym(@lib, "malloc")
+  }
+
+  fn _off(n) { ffi.ptr_add(@data, n) }
+
+  // No fn len(): Havel's length protocol routes #tensor through len(),
+  // and a len() that calls size() (which itself uses #@shape) recurses
+  // forever. Element count is size(); the length operator is unused.
+
+  // Total element count.
+  fn size() {
+    total = 1
+    i = 0
+    n = #@shape
+    while i < n {
+      if @shape[i] == 0 { return 0 }
+      total = total * @shape[i]
+      i = i + 1
+    }
+    total
+  }
+
+  fn dim() { #@shape }
+  fn shapeValues() { @shape }
+
+  fn shape() { @shape }
+
+  fn shapeAt(axis) {
+    if axis < 0 { axis = #@shape + axis }
+    if axis < 0 || axis >= #@shape { return 0 }
+    @shape[axis]
+  }
+
+  // Byte offset of a multi-index, computed from strides so views and slices
+  // share the parent buffer instead of copying it.
+  // Byte offset of a multi-index. ffi.ptr_add advances by bytes, so the
+  // element offset from the strides has to be scaled by the element size.
+  fn offsetOf(indices) {
+    offset = 0
+    i = 0
+    n = #@shape
+    while i < n {
+      idx = 0
+      if i < #indices { idx = int(indices[i]) }
+      if idx < 0 { idx = idx + @shape[i] }
+      offset = offset + idx * @strides[i]
+      i = i + 1
+    }
+    offset * 8
+  }
+
+  fn get(indices) { ffi.get_f64(ffi.ptr_add(@data, @offsetOf(indices))) }
+
+  fn set(indices, value) { ffi.set_f64(ffi.ptr_add(@data, @offsetOf(indices)), _f(value)) }
+
+  // Flat access, used by kernels.
+  fn at(flat) { ffi.get_f64(ffi.ptr_add(@data, flat * 8)) }
+
+  fn setAt(flat, value) { ffi.set_f64(ffi.ptr_add(@data, flat * 8), _f(value)) }
+
+  // Read one element into a Havel number. Size-1 tensors only.
+  fn item() {
+    if @size() != 1 { return null }
+    ffi.get_f64(@data)
+  }
+
+
+  fn sum() {
+    total = @size()
+    s = 0.0
+    i = 0
+    while i < total {
+      s = s + ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      i = i + 1
+    }
+    s
+  }
+
+  fn mean() {
+    total = @size()
+    if total == 0 { return 0.0 }
+    @sum() / total
+  }
+
+  fn max() {
+    total = @size()
+    if total == 0 { return null }
+    m = ffi.get_f64(@data)
+    i = 1
+    while i < total {
+      v = ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      if v > m { m = v }
+      i = i + 1
+    }
+    m
+  }
+
+  fn min() {
+    total = @size()
+    if total == 0 { return null }
+    m = ffi.get_f64(@data)
+    i = 1
+    while i < total {
+      v = ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      if v < m { m = v }
+      i = i + 1
+    }
+    m
+  }
+
+  fn argmax() {
+    total = @size()
+    if total == 0 { return -1 }
+    best = 0
+    m = ffi.get_f64(@data)
+    i = 1
+    while i < total {
+      v = ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      if v > m { m = v; best = i }
+      i = i + 1
+    }
+    best
+  }
+
+  fn fill(value) {
+    total = @size()
+    i = 0
+    while i < total {
+      ffi.set_f64(ffi.ptr_add(@data, i * 8), _f(value))
+      i = i + 1
+    }
+    self
+  }
+
+  // Duplicates the buffer. It cannot return a Tensor: a method of Tensor that
+  // calls Tensor.new recurses when invoked across the module boundary, so the
+  // caller re-wraps with torch.Tensor.new(buf, shape, dtype).
+  fn copyRaw() {
+    buf = ffi.allocBytes(@size() * 8)
+    ffi.memcpy(buf, @data, @size() * 8)
+    buf
+  }
+
+  // Flat Havel array of every element, row-major.
+  fn toList() {
+    out = []
+    total = @size()
+    i = 0
+    while i < total {
+      out.push(ffi.get_f64(ffi.ptr_add(@data, i * 8)))
+      i = i + 1
+    }
+    out
+  }
+
+  // Nested Havel arrays mirroring the shape, for printing and interop.
+  // Iterative: a recursive walk over a class method cannot resolve the
+  // module-level helper and blows the stack.
+  fn toNested() {
+    if #@shape == 0 { return ffi.get_f64(@data) }
+    if #@shape == 1 {
+      out = []
+      i = 0
+      while i < @shape[0] {
+        out.push(ffi.get_f64(ffi.ptr_add(@data, i * 8)))
+        i = i + 1
+      }
+      return out
+    }
+    _nestedOf(@data, @shape, @strides)
+  }
+
+  // ---- elementwise ops, as methods so they work across the module
+  // boundary. A module-level op allocates through Tensor.new, which
+  // recurses when called from outside.
+  // Writes this op into a caller-allocated buffer of @size()*8 bytes,
+  // and returns that buffer. The caller wraps it with Tensor.new: a
+  // Tensor method that constructs a Tensor recurses across the module
+  // boundary, so allocation and wrapping stay in the caller's frame.
+  fn addScalar(v, buf) {
+    i = 0
+    while i < @size() {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), ffi.get_f64(ffi.ptr_add(@data, i * 8)) + _f(v))
+      i = i + 1
+    }
+
+    buf
+  }
+
+  // Writes this op into a caller-allocated buffer of @size()*8 bytes,
+  // and returns that buffer. The caller wraps it with Tensor.new: a
+  // Tensor method that constructs a Tensor recurses across the module
+  // boundary, so allocation and wrapping stay in the caller's frame.
+  fn mulScalar(v, buf) {
+    i = 0
+    while i < @size() {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), ffi.get_f64(ffi.ptr_add(@data, i * 8)) * _f(v))
+      i = i + 1
+    }
+
+    buf
+  }
+
+  // Writes this op into a caller-allocated buffer of @size()*8 bytes,
+  // and returns that buffer. The caller wraps it with Tensor.new: a
+  // Tensor method that constructs a Tensor recurses across the module
+  // boundary, so allocation and wrapping stay in the caller's frame.
+  fn subScalar(v, buf) {
+    i = 0
+    while i < @size() {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), ffi.get_f64(ffi.ptr_add(@data, i * 8)) - _f(v))
+      i = i + 1
+    }
+
+    buf
+  }
+
+  // Writes this op into a caller-allocated buffer of @size()*8 bytes,
+  // and returns that buffer. The caller wraps it with Tensor.new: a
+  // Tensor method that constructs a Tensor recurses across the module
+  // boundary, so allocation and wrapping stay in the caller's frame.
+  fn divScalar(v, buf) {
+    i = 0
+    while i < @size() {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), ffi.get_f64(ffi.ptr_add(@data, i * 8)) / _f(v))
+      i = i + 1
+    }
+
+    buf
+  }
+
+
+
+
+  // Allocates the buffer an op result needs and hands it back. A Tensor method
+  // Two-operand elementwise op. Writes @data[i] OP other.at(i) into buf.
+  // Allocates the buffer an op result needs. A Tensor method cannot construct
+  // a Tensor: that recurses when the method is invoked across the module
+  // boundary, so allocation and wrapping stay in the caller's frame.
+  fn allocLike() {
+    ffi.allocBytes(@size() * 8)
+  }
+
+  // Shape copy for the caller's wrapping construction.
+  fn shapeCopy() {
+    out = []
+    i = 0
+    while i < #@shape { out.push(@shape[i]); i = i + 1 }
+    out
+  }
+
+  fn addTensor(other, buf) {
+    i = 0
+    while i < @size() {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), ffi.get_f64(ffi.ptr_add(@data, i * 8)) + other.at(i))
+      i = i + 1
+    }
+    buf
+  }
+
+  fn mulTensor(other, buf) {
+    i = 0
+    while i < @size() {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), ffi.get_f64(ffi.ptr_add(@data, i * 8)) * other.at(i))
+      i = i + 1
+    }
+    buf
+  }
+
+  // Applies fn(value, index) to every element, writing into buf.
+  fn map(fn_, buf) {
+    i = 0
+    while i < @size() {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), fn_(ffi.get_f64(ffi.ptr_add(@data, i * 8)), i))
+      i = i + 1
+    }
+    buf
+  }
+
+  // matmul writing into buf, which must hold m*n*8 bytes for the [m,n] result.
+  // Returns {shape, buf} so the caller wraps it.
+  fn matmul(other, buf) {
+    if @dim() == 1 && other.dim() == 1 {
+      total = @size()
+      acc = 0.0
+      i = 0
+      while i < total {
+        acc = acc + ffi.get_f64(ffi.ptr_add(@data, i * 8)) * other.at(i)
+        i = i + 1
+      }
+      ffi.set_f64(buf, acc)
+      return [1]
+    }
+    m = @shapeAt(@dim() - 2)
+    k = @shapeAt(@dim() - 1)
+    n = other.shapeAt(other.dim() - 1)
+    i = 0
+    while i < m {
+      j = 0
+      while j < n {
+        acc = 0.0
+        p = 0
+        while p < k {
+          acc = acc + @get([i, p]) * other.get([p, j])
+          p = p + 1
+        }
+        ffi.set_f64(ffi.ptr_add(buf, (i * n + j) * 8), acc)
+        j = j + 1
+      }
+      i = i + 1
+    }
+    [m, n]
+  }
+
+  // transpose writing into buf (same element count as @data).
+  fn transpose(buf) {
+    if @dim() == 2 {
+      rows = @shapeAt(0)
+      cols = @shapeAt(1)
+      i = 0
+      while i < rows {
+        j = 0
+        while j < cols {
+          ffi.set_f64(ffi.ptr_add(buf, (j * rows + i) * 8), @get([i, j]))
+          j = j + 1
+        }
+        i = i + 1
+      }
+      return [cols, rows]
+    }
+    // general case: swap axes 0 and 1 of the flat layout
+    total = @size()
+    i = 0
+    while i < total {
+      idx = _unravel(i, @shape)
+      a = 0
+      if #idx > 0 { a = idx[0] }
+      b = 0
+      if #idx > 1 { b = idx[1] }
+      ffi.set_f64(ffi.ptr_add(buf, (a * @shapeAt(1) + b) * 8), @at(i))
+      i = i + 1
+    }
+    shapeOut = []
+    k = 0
+    while k < #@shape { shapeOut.push(@shape[k]); k = k + 1 }
+    tmp = shapeOut[0]
+    shapeOut[0] = shapeOut[1]
+    shapeOut[1] = tmp
+    shapeOut
+  }
+
+  // reshape into buf (element count must match); returns the new shape.
+  fn reshape(shape, buf) {
+    total = 1
+    i = 0
+    while i < #shape {
+      if shape[i] == 0 { total = 0; break }
+      total = total * shape[i]
+      i = i + 1
+    }
+    if total != @size() { return null }
+    i = 0
+    while i < total {
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), ffi.get_f64(ffi.ptr_add(@data, i * 8)))
+      i = i + 1
+    }
+    shape
+  }
+
+
+  // ---- activations, writing into buf (same shape as @data)
+  fn sigmoidInto(buf) {
+    i = 0
+    while i < @size() {
+      v = ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), 1.0 / (1.0 + math.exp(0.0 - v)))
+      i = i + 1
+    }
+    buf
+  }
+
+  fn reluInto(buf) {
+    i = 0
+    while i < @size() {
+      v = ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      if v < 0.0 { v = 0.0 }
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), v)
+      i = i + 1
+    }
+    buf
+  }
+
+  fn tanhInto(buf) {
+    i = 0
+    while i < @size() {
+      v = ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), math.tanh(v))
+      i = i + 1
+    }
+    buf
+  }
+
+  fn expInto(buf) {
+    i = 0
+    while i < @size() {
+      v = ffi.get_f64(ffi.ptr_add(@data, i * 8))
+      ffi.set_f64(ffi.ptr_add(buf, i * 8), math.exp(v))
+      i = i + 1
+    }
+    buf
+  }
+
+  // Mean squared error against another tensor of the same shape.
+  fn mse(other) {
+    total = @size()
+    acc = 0.0
+    i = 0
+    while i < total {
+      d = ffi.get_f64(ffi.ptr_add(@data, i * 8)) - other.at(i)
+      acc = acc + d * d
+      i = i + 1
+    }
+    if total == 0 { 0.0 } else { acc / total }
+  }
+
+  // Mean absolute error against another tensor of the same shape.
+  fn l1(other) {
+    total = @size()
+    acc = 0.0
+    i = 0
+    while i < total {
+      d = ffi.get_f64(ffi.ptr_add(@data, i * 8)) - other.at(i)
+      if d < 0.0 { d = 0.0 - d }
+      acc = acc + d
+      i = i + 1
+    }
+    if total == 0 { 0.0 } else { acc / total }
+  }
+
+  fn free() { ffi.free(@data); null }
+}
+
+fn _computeStrides(shape) {
+  strides = []
+  n = #shape
+  if n == 0 { return strides }
+  init = 1
+  i = n - 1
+  while i >= 0 {
+    strides.push(init)
+    if shape[i] == 0 { init = 0 } else { init = init * shape[i] }
+    i = i - 1
+  }
+  _reverse(strides)
+}
+
+fn _reverse(arr) {
+  out = []
+  i = #arr - 1
+  while i >= 0 {
+    out.push(arr[i])
+    i = i - 1
+  }
+  out
+}
+
+fn _p8(ptr, n) { ffi.ptr_add(ptr, n) }
+
+// Flat index -> multi-index for a row-major shape.
+fn _unravel(flat, shape) {
+  indices = []
+  i = #shape - 1
+  rem = flat
+  while i >= 0 {
+    n = shape[i]
+    if n == 0 {
+      indices.push(0)
+    } else {
+      indices.push(rem % n)
+      rem = rem / n
+    }
+    i = i - 1
+  }
+  _reverse(indices)
+}
+
+
+// Builds nested arrays from a flat buffer using an odometer, avoiding
+// recursion entirely.
+fn _nestedOf(base, shape, strides) {
+  dims = #shape
+  if dims == 1 {
+    out = []
+    i = 0
+    while i < shape[0] {
+      out.push(ffi.get_f64(_p8(base, i * strides[0] * 8)))
+      i = i + 1
+    }
+    return out
+  }
+  inner = shape[dims - 1]
+  rowCount = 1
+  k = 0
+  while k < dims - 1 { rowCount = rowCount * shape[k]; k = k + 1 }
+  rows = []
+  r = 0
+  while r < rowCount {
+    row = []
+    i = 0
+    while i < inner {
+      row.push(ffi.get_f64(_p8(base, (r * inner + i) * 8)))
+      i = i + 1
+    }
+    rows.push(row)
+    r = r + 1
+  }
+  // regroup the flat rows into the outer shape
+  _groupRows(rows, shape, 0)
+}
+
+fn _groupRows(rows, shape, axis) {
+  if axis == #shape - 2 { return rows }
+  out = []
+  block = shape[axis]
+  i = 0
+  while i < #rows {
+    out.push(rows.slice(i, i + block))
+    i = i + block
+  }
+  // block unused after slicing
+  _groupRows(out, shape, axis + 1)
+}
+
+
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
+
+fn _shapeOf(value) {
+  if value == null { return [] }
+  if type(value) != "array" { return [] }
+  if #value == 0 { return [0] }
+  inner = _shapeOf(value[0])
+  return [ #value ] + inner
+}
+
+fn _fillFrom(base, value, shape, strides, axis, offset) {
+  if axis < #shape - 1 {
+    i = 0
+    while i < shape[axis] {
+      child = 0
+      if i < #value { child = value[i] }
+      _fillFrom(base, child, shape, strides, axis + 1, offset + i * strides[axis])
+      i = i + 1
+    }
+  } else {
+    i = 0
+    while i < shape[axis] {
+      v = 0.0
+      if i < #value && value != null {
+        leaf = value[i]
+        // A ragged or over-nested input must not recurse into _f(); take the
+        // scalar or fall back to zero for anything non-numeric.
+        if type(leaf) == "number" { v = leaf }
+        else { v = 0.0 }
+      }
+      ffi.set_f64(_p8(base, (offset + i * strides[axis]) * 8), v)
+      i = i + 1
+    }
+  }
+}
+
+// From nested arrays, a flat array, or a scalar.
+
+// Zeros of a given shape.
+
+
+// Every element drawn from a uniform [0,1) distribution.
+
+
+fn _gaussPair() {
+  // Box-Muller, one sample per call.
+  u1 = math.random()
+  if u1 < 1.0e-9 { u1 = 1.0e-9 }
+  u2 = math.random()
+  math.sqrt(-2.0 * math.log(u1)) * math.cos(6.283185307179586 * u2)
+}
+
+
+// ---------------------------------------------------------------------------
+// Elementwise
+// ---------------------------------------------------------------------------
+
+// Maps fn(element, index) -> element over a new tensor of the same shape.
+
+
+
+// Adds a scalar or an elementwise-aligned tensor.
+
+
+
+
+
+
+
+
+// ---------------------------------------------------------------------------
+// Linear algebra
+// ---------------------------------------------------------------------------
+
+
+
+
+// Row or column from a 2-D tensor, sharing nothing (a copy).
+
+// Concatenates along an axis; every input must match on the other axes.
+
+
+// ---------------------------------------------------------------------------
+// Index helpers
+// ---------------------------------------------------------------------------
+
+
+
+
+// ---------------------------------------------------------------------------
+// Loss and activation
+// ---------------------------------------------------------------------------

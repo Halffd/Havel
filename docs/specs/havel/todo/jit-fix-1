@@ -1,0 +1,23 @@
+the const_cast is a smell:
+
+auto* mutable_callee = const_cast<BytecodeFunction*>(callee);
+mutable_callee->execution_count++;
+
+type_feedback and execution_count should probably be mutable in the struct since they're profiling data, not semantic state
+
+the NaN-boxing tag for int is wrong:
+
+auto boxInt = [&](llvm::Value* raw) {
+    uint64_t tagBits = (0x7FF8000000000000ULL | (1ULL << 48));
+    return builder.CreateOr(raw, ConstantInt::get(i64, tagBits));
+};
+
+if the raw int has bits set above bit 47 this corrupts the value — needs a mask before OR
+
+sign extension missing in unboxInt:
+
+auto unboxInt = [&](llvm::Value* boxed) {
+    return builder.CreateAnd(boxed, ConstantInt::get(i64, 0x0000FFFFFFFFFFFFULL));
+};
+
+48-bit integers need sign extension otherwise negative numbers break

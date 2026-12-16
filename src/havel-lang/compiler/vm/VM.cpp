@@ -343,6 +343,14 @@ void VM::closeOpenUpvaluesForSpawn(uint32_t closure_id) {
 }
 
 VM::~VM() {
+  // Stop the timer threads BEFORE anything else. Their callbacks read
+  // the event queue pointer (which the owner may already have released)
+  // and push into it; a timer still ticking when the VM - or the queue's
+  // owner - goes away reads freed memory. The timer threads capture
+  // `this`, so they must not outlive the VM.
+  heap_.stopAllIntervals();
+  heap_.stopAllTimeouts();
+
   // Safety net for embedders that never call flushTier2Queue() from their own
   // shutdown path. HavelEngine::shutdown() flushes while the JIT is still
   // attached; from here the backend is normally already released, so this
@@ -2346,7 +2354,27 @@ void VM::runDispatchLoop(size_t stop_frame_depth) {
 
   if (use_fast_path) {
 #if HAVE_COMPUTED_GOTO
-    runDispatchFast(stop_frame_depth);
+    // The fast loop re-raises a runtime error it caught in its execBinaryOp
+    // label block (VMDispatch.cpp's slow_dispatch_fallback), because a goto out
+    // of a catch is illegal. Catch it here, where the same std::runtime_error
+    // arm as the slow path below routes it through handleScriptThrow into the
+    // script's `catch`.
+    try {
+      runDispatchFast(stop_frame_depth);
+    } catch (const ScriptThrow &thrown) {
+      ::havel::stdlib::notifyRuntimeError(thrown.value.toString());
+      if (!handleScriptThrow(thrown.value)) {
+        throw ScriptError(thrown.value, "Uncaught exception", "", 0, 0);
+      }
+    } catch (const std::runtime_error &e) {
+      Value exceptionValue = Value::makeStringId(heap_.allocateString(e.what()).id);
+      ::havel::stdlib::notifyRuntimeError(e.what());
+      if (handleScriptThrow(exceptionValue)) {
+        current_executing_fiber_ = saved_fiber_flag;
+        goto slow_path;
+      }
+      rethrowHostError(e);
+    }
     // If suspension was requested (indicated by last_suspension_reason_),
     // return immediately so caller can handle it
     if (g_sleep_trace) {
@@ -5782,41 +5810,58 @@ Value VM::deepWrapModuleFunctions(
             // The wrapped frame is the one this wrapper pushed; nested module
             // calls may push/peek above it. Capture its index before the loop.
             const size_t wrapped_frame_depth = frame_count_ - 1;
+            // Same tick-budget hazard as callFunctionSync (VM.cpp:538): this dispatch is
+            // a SYNCHRONOUS nested call, not a time-slice point. The wrapper must
+            // hand back a concrete result to the caller, whose ip has already
+            // advanced past its CALL. Cutting the wrapped body off mid-flight
+            // leaves that frame orphaned - doCall suppresses the result push
+            // (budget_unwind_no_result_), so the caller resumes with no operand
+            // while the wrapped frame is still live. Measured on
+            // ml/scipy.hv minimize: the wrapper unwinds once, the driver
+            // requeues the goroutine every tick forever, and the wrapped frame
+            // never completes (44 requeues, 0 completions).
+            //
+            // Only the BUDGET is disarmed. The instruction counter keeps
+            // counting: it drives the periodic checkpoints that run GC, the
+            // yield callback and the run-wide instruction limit, and resetting
+            // it here would stop those from ever firing again.
+            //
+            // The restore is RAII, not a straight-line assignment: a Havel
+            // throw out of the wrapped body unwinds through the catch block
+            // below, and a rethrow there would otherwise leave
+            // fast_tick_budget_ == 0 for the rest of the process, disabling
+            // every later tick preemption (verified: a throwing module call
+            // followed by a busy loop never yielded).
+            const uint64_t sync_saved_tick_budget = fast_tick_budget_;
+            fast_tick_budget_ = 0;
+            struct SyncTickBudgetGuard {
+              VM *vm;
+              uint64_t saved;
+              ~SyncTickBudgetGuard() { vm->fast_tick_budget_ = saved; }
+            } sync_tick_budget_guard{this, sync_saved_tick_budget};
             runDispatchLoop(wrapped_frame_depth);
             module_wrapper_execution_depth_.fetch_sub(1);
             // The wrapped frame — not the current top frame — owns the
             // caller-map push so the caller scope is restored when it returns.
-            if (suspension_requested_ || last_suspension_reason_ != 0 ||
-                (tickBudgetExhausted() && frame_count_ > wrapped_frame_depth)) {
+            //
+            // Only a real suspension unwinds from here. The tick budget was
+            // disarmed around this dispatch, so tickBudgetExhausted() cannot
+            // be true at this point; a budget cutoff would no longer be
+            // resumable anyway (see the disarm comment above).
+            if (suspension_requested_ || last_suspension_reason_ != 0) {
               // The dispatch loop suspended (e.g. time.sleep inside the
-              // module function) or was cut off by the per-tick budget and
-              // returned as if complete. The fiber machinery saved execution
-              // state at that point and resumes by re-entering the dispatch
-              // loop directly, so the completion path below must NOT run. The
-              // caller's map is ALREADY on globals_stack_ (pushed at entry).
-              // Mark the WRAPPED frame as the owner so its eventual RET pops
-              // that push and restores the caller's scope. Ambient stays the
-              // module map — exactly what the resumed module function sees.
-              // No-push nested calls (same module map already ambient) leave
-              // nothing to pop: the outer frame's completion restores.
+              // module function) and returned as if complete. The fiber
+              // machinery saved execution state at that point and resumes by
+              // re-entering the dispatch loop directly, so the completion
+              // path below must NOT run. The caller's map is ALREADY on
+              // globals_stack_ (pushed at entry). Mark the WRAPPED frame as
+              // the owner so its eventual RET pops that push and restores the
+              // caller's scope. Ambient stays the module map — exactly what
+              // the resumed module function sees. No-push nested calls (same
+              // module map already ambient) leave nothing to pop: the outer
+              // frame's completion restores.
               if (wrapper_pushed_globals && wrapped_frame_depth < frame_count_) {
                 frame_arena_[wrapped_frame_depth].owns_globals = true;
-              }
-              if (tickBudgetExhausted() && !suspension_requested_ && last_suspension_reason_ == 0) {
-                // Budget cutoff, NOT a suspension. The wrapped frame is still
-                // live and will push its real result when it resumes and
-                // returns. Suppress the placeholder push here — the caller's
-                // operand stack must stay exactly as the cut-off frames left
-                // it, or the resume reads the placeholder as their operand.
-                budget_unwind_no_result_ = true;
-              }
-              if (const char *mw_env = std::getenv("HAVEL_TRACE_WRAPPER");
-                  mw_env && mw_env[0] == '1') {
-                std::fprintf(stderr,
-                             "[mw-null] %s reason=suspend susp=%d last=%d budget=%d depth=%zu\n",
-                             wrapperName.c_str(), static_cast<int>(suspension_requested_),
-                             static_cast<int>(last_suspension_reason_),
-                             tickBudgetExhausted() ? 1 : 0, frame_count_);
               }
               return Value::makeNull();
             }
@@ -5834,6 +5879,15 @@ Value VM::deepWrapModuleFunctions(
             }
             globals_mirror_object_id_ = savedMirrorId;
             current_chunk = savedChunk;
+            // A throw out of the wrapped body means there is no
+            // wrapped-frame result to defer, so the suppression flag must be
+            // cleared here, not left to the next beginFastTick. It is otherwise
+            // sticky (consumed once, by an arbitrary later host call): the
+            // next unrelated host function then has its result push
+            // suppressed and the caller receives null - observed as
+            // "Attempted to call non-callable value of type null" on a plain
+            // local fn() call after a module call throws.
+            budget_unwind_no_result_ = false;
             throw;
           }
           if (stack.size() <= frame_stack_depth) {
@@ -6065,13 +6119,28 @@ Value VM::deepWrapModuleFunctions(
                              "). Possible infinite recursion in module function calls.");
             }
             const size_t wrapped_frame_depth = frame_count_ - 1;
+            // Same tick-budget discipline as the $module_fn_ wrapper: this is
+            // a synchronous nested call that must return a concrete result to
+            // a caller whose ip already advanced past its CALL. Cutting it off
+            // mid-body orphans the wrapped frame. See the comment there. Only
+            // the budget is disarmed - the instruction counter keeps counting.
+            // The restore is RAII so a Havel throw out of the body cannot leave
+            // fast_tick_budget_ == 0 and disable later tick preemption.
+            const uint64_t sync_saved_tick_budget = fast_tick_budget_;
+            fast_tick_budget_ = 0;
+            struct SyncTickBudgetGuard {
+              VM *vm;
+              uint64_t saved;
+              ~SyncTickBudgetGuard() { vm->fast_tick_budget_ = saved; }
+            } sync_tick_budget_guard{this, sync_saved_tick_budget};
             runDispatchLoop(wrapped_frame_depth);
             module_wrapper_execution_depth_.fetch_sub(1);
-            if (suspension_requested_ || last_suspension_reason_ != 0 ||
-                (tickBudgetExhausted() && frame_count_ > wrapped_frame_depth)) {
+            // Same rule as the $module_fn_ wrapper: only a real suspension unwinds.
+            // The tick budget was disarmed around this dispatch, so
+            // tickBudgetExhausted() cannot be true here.
+            if (suspension_requested_ || last_suspension_reason_ != 0) {
               // Same rule as the $module_fn_ wrapper: a suspension (sleep /
-              // yield) or a per-tick budget cutoff inside the closure body must
-              // propagate to the CALL site without restoring
+              // yield) must propagate to the CALL site without restoring
               // globals/current_chunk, or the fiber resume would run module
               // code against the caller's globals. The caller's map is already
               // on globals_stack_ (pushed at entry); mark the WRAPPED frame as
@@ -6080,12 +6149,6 @@ Value VM::deepWrapModuleFunctions(
               // frame's completion restores.
               if (closure_pushed_globals && wrapped_frame_depth < frame_count_) {
                 frame_arena_[wrapped_frame_depth].owns_globals = true;
-              }
-              if (tickBudgetExhausted() && !suspension_requested_ && last_suspension_reason_ == 0) {
-                // Budget cutoff, not a suspension: suppress the placeholder
-                // push so the live wrapped frame's eventual RET supplies the
-                // caller's result (see budget_unwind_no_result_).
-                budget_unwind_no_result_ = true;
               }
               return Value::makeNull();
             }
@@ -6103,6 +6166,10 @@ Value VM::deepWrapModuleFunctions(
             }
             globals_mirror_object_id_ = savedMirrorId;
             current_chunk = savedChunk;
+            // Same as the $module_fn_ twin: the deferred-result suppression
+            // flag is sticky and must not survive an unwind, or the next
+            // unrelated host call has its result push suppressed.
+            budget_unwind_no_result_ = false;
             throw;
           }
           if (stack.size() <= frame_stack_depth) {

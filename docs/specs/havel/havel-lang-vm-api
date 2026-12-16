@@ -1,0 +1,769 @@
+If you prefer **direct API**, you’re already thinking in the same direction as modern embeddable runtimes like QuickJS and Wren. They moved away from the pure stack model of Lua because the stack API is… honestly a pain to maintain.
+
+But you can **merge both** cleanly. The trick is:
+
+**Direct API for users, stack internally for the VM.**
+
+That gives you:
+
+* simple embedding
+* fast interpreter
+* minimal ABI
+* no ugly push/pop chains
+
+---
+
+# The hybrid model
+
+Internally your VM probably already has something like:
+
+```
+Value stack[...]
+```
+
+Keep that.
+
+But your **public API returns values directly**.
+
+Conceptually:
+
+```
+Host code
+   ↓
+Direct API (Value)
+   ↓
+VM stack (internal)
+   ↓
+Interpreter
+```
+
+So host code never sees the stack.
+
+---
+
+# Example: pure stack API (Lua style)
+
+```
+push(5)
+push(3)
+add()
+pop()
+```
+
+Your host code becomes ugly fast.
+
+---
+
+# Example: direct API (what you want)
+
+```
+Value a = number(5)
+Value b = number(3)
+
+Value c = add(a,b)
+```
+
+Cleaner. Easier to debug.
+
+---
+
+# How Havel could look
+
+You likely already have a runtime `Value`.
+
+Something like:
+
+```
+enum Type {
+    NIL
+    NUMBER
+    STRING
+    ARRAY
+    OBJECT
+    FUNCTION
+}
+```
+
+Then:
+
+```
+struct Value {
+    Type type
+    union {
+        double number
+        Obj* object
+    }
+}
+```
+
+Your direct API becomes extremely simple.
+
+---
+
+# Direct call API
+
+Example host function call:
+
+```
+Value result = vm.call(func, args)
+```
+
+Implementation internally:
+
+```
+push(func)
+push(args...)
+execute
+pop result
+```
+
+But **hidden**.
+
+---
+
+# Registering native functions
+
+Instead of Lua's stack function:
+
+```
+int add(lua_State* L)
+```
+
+You can do:
+
+```
+Value add(VM& vm, Span<Value> args)
+```
+
+Example:
+
+```
+Value add(VM& vm, Span<Value> args) {
+    return number(args[0].num + args[1].num)
+}
+```
+
+Much nicer.
+
+---
+
+# Property access
+
+Direct API:
+
+```
+Value name = vm.get(obj, "name")
+vm.set(obj, "hp", number(100))
+```
+
+Internally:
+
+```
+lookup property table
+resolve trait fallback
+return value
+```
+
+---
+
+# Calling script functions
+
+```
+Value result = vm.call(func, {arg1, arg2})
+```
+
+or
+
+```
+Value result = vm.call(func, args)
+```
+
+No stack manipulation.
+
+---
+
+# Object creation
+
+```
+Value obj = vm.newObject()
+vm.set(obj,"x",number(5))
+```
+
+---
+
+# Arrays
+
+```
+Value arr = vm.newArray()
+
+vm.push(arr, number(10))
+vm.push(arr, number(20))
+```
+
+---
+
+# Error handling
+
+Avoid Lua's `longjmp` insanity.
+
+Use:
+
+```
+Result<Value>
+```
+
+Example:
+
+```
+auto r = vm.call(func,args)
+
+if (!r.ok)
+    print(r.error)
+```
+
+Much safer.
+
+---
+
+# Why modern runtimes moved to direct APIs
+
+Lua’s stack model works but:
+
+Problems:
+
+```
+off-by-one bugs
+wrong stack index
+forgotten pop
+hard debugging
+```
+
+Direct APIs eliminate that entire class of bugs.
+
+---
+
+# What the hybrid layer looks like internally
+
+Very small.
+
+```
+Value VM::call(Value func, Span<Value> args) {
+    push(func)
+
+    for a in args
+        push(a)
+
+    execute()
+
+    return pop()
+}
+```
+
+That's literally it.
+
+---
+
+# My honest recommendation for Havel
+
+Your runtime is already getting complex (traits, modules, host API etc).
+
+Do **direct API only**.
+
+Not even hybrid publicly.
+
+Something like:
+
+```
+Value vm.call(func,args)
+Value vm.get(obj,key)
+void  vm.set(obj,key,value)
+Value vm.newObject()
+Value vm.newArray()
+```
+
+Maybe **15–20 API functions total**.
+
+Super clean.
+
+---
+
+# The big architectural rule
+
+Keep **Value** as the universal runtime object.
+
+Everything becomes:
+
+```
+Value
+```
+
+Numbers, arrays, objects, functions, structs.
+
+Same trick used by:
+
+* Lua (`TValue`)
+* QuickJS (`JSValue`)
+* Wren (`Value`)
+
+It keeps the interpreter extremely simple.
+
+---
+
+If you want, I can also show a **very clean runtime layout (~500 lines)** for a language like Havel:
+
+```
+Value
+Obj
+TypeInfo
+VM
+CallFrame
+GC
+```
+
+This is basically the architecture used by Lua, Wren, and QuickJS, and it scales shockingly well. —
+You pasted the **Lua C API manual**, which is actually one of the most important pieces of engineering in scripting language history. It explains *why Lua embedding works so well*.
+
+Let’s strip it down to the **core ideas**, because if you’re building your own language runtime (which you are), this is extremely relevant.
+
+---
+
+# The core design of the Lua API
+
+Everything revolves around **one thing**:
+
+```
+lua_State* L
+```
+
+This represents the **entire VM state**.
+
+Inside it:
+
+```
+VM
+stack
+globals
+registry
+GC
+threads
+```
+
+Every API function takes it.
+
+Example:
+
+```c
+lua_pushnumber(L, 5);
+lua_pushnumber(L, 3);
+lua_arith(L, LUA_OPADD);
+```
+
+This is essentially a **stack machine**.
+
+---
+
+# Why Lua uses a stack API
+
+Lua could have done:
+
+```
+lua_add(a,b)
+```
+
+But instead it uses:
+
+```
+push
+push
+operation
+```
+
+Why?
+
+### 1. Minimal ABI
+
+C functions only need:
+
+```
+lua_State*
+```
+
+No structs.
+
+No generics.
+
+No complex signatures.
+
+This makes Lua easy to embed anywhere.
+
+---
+
+### 2. Varargs become trivial
+
+Lua functions can return multiple values.
+
+Example:
+
+```lua
+a,b = f()
+```
+
+C stack handles this naturally.
+
+Example:
+
+```c
+lua_call(L, 0, 2)
+```
+
+Stack:
+
+```
+[ result1 ]
+[ result2 ]
+```
+
+---
+
+### 3. Very small API surface
+
+Instead of hundreds of function signatures you get a **tiny instruction set**:
+
+```
+push
+pop
+get
+set
+call
+compare
+```
+
+It’s basically a **VM assembly language**.
+
+---
+
+# Stack indexes (important trick)
+
+Lua supports:
+
+```
+positive indexes
+negative indexes
+```
+
+Example stack:
+
+```
+1   "hello"
+2   42
+3   table
+```
+
+Indexes:
+
+```
+1  -> first
+2
+3
+-1 -> top
+-2
+-3
+```
+
+So:
+
+```c
+lua_getfield(L, -1, "x");
+```
+
+means:
+
+```
+table.x
+```
+
+---
+
+# C functions inside Lua
+
+This is genius-level simple.
+
+Signature:
+
+```c
+int myfunc(lua_State* L)
+```
+
+Arguments:
+
+```
+stack[1]
+stack[2]
+stack[3]
+```
+
+Return values:
+
+push them
+
+return count.
+
+Example:
+
+```c
+int add(lua_State* L) {
+    double a = lua_tonumber(L,1);
+    double b = lua_tonumber(L,2);
+
+    lua_pushnumber(L, a+b);
+    return 1;
+}
+```
+
+Done.
+
+---
+
+# C closures (super underrated)
+
+Lua lets C functions have **upvalues**.
+
+Example:
+
+```
+push value
+push value
+create closure
+```
+
+Internally:
+
+```
+function + hidden values
+```
+
+This allows things like:
+
+```
+bind data to function
+```
+
+Without globals.
+
+Very elegant.
+
+---
+
+# The registry (hidden global table)
+
+Lua exposes a **private storage** for C code.
+
+Access:
+
+```
+LUA_REGISTRYINDEX
+```
+
+This is used for:
+
+```
+references
+internal structures
+userdata mappings
+```
+
+You can store C objects there safely.
+
+---
+
+# Error handling
+
+Lua doesn't use return codes.
+
+It uses:
+
+```
+longjmp
+```
+
+Meaning:
+
+```
+lua_error()
+```
+
+jumps up the stack.
+
+To catch it:
+
+```
+lua_pcall
+```
+
+Example:
+
+```
+pcall in Lua
+```
+
+maps to:
+
+```
+lua_pcall
+```
+
+---
+
+# Yield / coroutines
+
+Lua coroutines work by **longjmp suspension**.
+
+But C stacks can't survive longjmp.
+
+So Lua introduced:
+
+```
+lua_callk
+lua_pcallk
+lua_yieldk
+```
+
+These support **continuations**.
+
+This is extremely advanced runtime engineering.
+
+Most scripting languages never solved this cleanly.
+
+---
+
+# Why Lua's API is considered brilliant
+
+Compared to other runtimes:
+
+* Python C API is huge and messy
+* JavaScript engines expose unstable APIs
+* Lua API is tiny and stable
+
+Lua API:
+
+```
+~200 functions
+```
+
+And basically unchanged for **20+ years**.
+
+---
+
+# What matters for your language
+
+You’re already building something similar.
+
+You need to decide:
+
+### stack VM API
+
+like Lua
+
+```
+push
+pop
+call
+```
+
+or
+
+### direct value API
+
+like QuickJS
+
+```
+JSValue call(...)
+```
+
+---
+
+# Lua model
+
+```
+C
+ ↓
+stack operations
+ ↓
+VM
+```
+
+---
+
+# QuickJS model
+
+```
+C
+ ↓
+JSValue objects
+ ↓
+VM
+```
+
+---
+
+# The big tradeoff
+
+Stack API:
+
+Pros
+
+```
+very small ABI
+easy embedding
+fast
+stable
+```
+
+Cons
+
+```
+annoying to use
+error-prone
+hard to debug
+```
+
+---
+
+# Fun fact
+
+Lua’s entire interpreter is about:
+
+```
+~30k lines of C
+```
+
+Ridiculously small.
+
+For comparison:
+
+* V8 → ~1.5 million lines
+* CPython → ~400k lines
+
+---
+
+# The most important lesson
+
+Lua API is not about stacks.
+
+It’s about **making the VM boundary extremely simple**.
+
+Just:
+
+```
+lua_State*
+```
+
+Everything goes through that.
+
+---
+
+If you're interested, I can also show you something **very relevant for your language**:
+
+**The 5 internal structures that power Lua’s entire runtime** (tables, closures, TValue, stack, GC).
+
+Once you see those, Lua’s architecture suddenly becomes ridiculously clear. —

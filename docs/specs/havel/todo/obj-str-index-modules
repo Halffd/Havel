@@ -1,0 +1,85 @@
+Your module loader's export mechanism can't return objects properly. The __export_* globals work, but objects get lost.
+
+Also broken in sandbox:
+
+s[i] string indexing — uses s[i:i+1] slice instead
+
+obj[key] object access — arrays work around it
+
+The parser.hv workaround for missing s[i]:
+
+havel
+while i < len {
+  let ch = line[i:i+1]  // slice instead of index
+  ...
+}
+The crypto.hv workaround for missing ord():
+
+havel
+fn _charVal(ch) {
+  let table = " !\"#$%..."
+  while i < #table {
+    if table[i:i+1] == ch { return i + 32 }
+  }
+}
+The real fix: Fix objects and string indexing in the module sandbox. Then these workarounds can be deleted.Current structure from your diff:
+
+text
+/usr/share/havel/stdlib/
+├── sys.hv
+├── shell.hv
+├── time.hv
+├── env.hv
+├── parser.hv
+├── crypto.hv
+├── fs.hv          # TODO
+├── path.hv        # TODO
+├── math.hv        # TODO
+└── parse/
+    ├── json.hv
+    ├── yaml.hv
+    ├── toml.hv
+    └── csv.hv
+But parser.hv already has CSV. That's a naming conflict.
+
+Two options:
+
+Option A: parser.hv is the master parsing module. It exports csv(), ini(), kv(), args(), lines(), tokens(). No separate parse/csv.hv.
+
+Option B: Split into parse/csv.hv, parse/ini.hv, parse/args.hv. parser.hv just re-exports them.
+
+Option A is simpler for now. Your crypto.hv is already monolithic — same pattern.
+
+What's missing from stdlib:
+
+text
+stdlib/
+├── fs.hv          # File operations (read, write, glob)
+├── path.hv        # Path manipulation (join, basename, dirname, ext)
+├── math.hv        # Math constants and functions (sin, cos, sqrt, random)
+├── regex.hv       # Regex wrapper (or just re-export host regex)
+├── json.hv        # JSON encode/decode (pure Havel or host wrapper)
+├── toml.hv        # TOML parse (pure Havel)
+└── yaml.hv        # YAML parse (pure Havel or host wrapper)
+The installation rule in CMake:
+
+cmake
+install(DIRECTORY stdlib/ 
+    DESTINATION share/havel/stdlib
+    COMPONENT Runtime
+    FILES_MATCHING PATTERN "*.hv")
+Your hpkg already installs packages to ~/.havel/packages/. The module loader should check ~/.havel/stdlib/ before system path for user overrides.
+
+Priority order in module loader:
+
+Current script directory
+
+~/.havel/stdlib/ (user overrides)
+
+~/.havel/packages/ (installed packages)
+
+/usr/share/havel/stdlib/ (system)
+
+HAVEL_PATH env var paths
+
+Right now the module loader uses stdlibPath_ set from HavelEngine. That's single path. Need to extend to support multiple paths with priority.update HavelEngine stdlib path to point to modules

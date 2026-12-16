@@ -1,0 +1,106 @@
+1. TargetMachine creation is expensive
+
+You're creating a TargetMachine on every compile for debug output. Move to member variable:
+
+cpp
+class BytecodeOrcJIT {
+    std::unique_ptr<llvm::TargetMachine> target_machine_;
+    
+    void initTargetMachine() {
+        auto target_triple = llvm::sys::getDefaultTargetTriple();
+        std::string error;
+        auto target = llvm::TargetRegistry::lookupTarget(target_triple, error);
+        if (target) {
+            target_machine_.reset(target->createTargetMachine(
+                target_triple, "generic", "", llvm::TargetOptions(), std::nullopt));
+        }
+    }
+};
+2. PassManager is legacy
+
+You're using legacy::PassManager instead of PassBuilder. Modern LLVM:
+
+cpp
+#include "llvm/Passes/PassBuilder.h"
+
+void optimizeModule(llvm::Module& module, int opt_level) {
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    
+    llvm::PassBuilder pb;
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cgam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cgam, mam);
+    
+    llvm::ModulePassManager mpm;
+    if (opt_level == 0) {
+        mpm = pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
+    } else if (opt_level == 1) {
+        mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O1);
+    } else if (opt_level == 2) {
+        mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+    } else {
+        mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
+    }
+    
+    mpm.run(module, mam);
+}
+3. No type feedback integration
+
+You need to pass type feedback to the translator:
+
+cpp
+struct TypeFeedback {
+    uint64_t left_type_mask;
+    uint64_t right_type_mask;
+    uint64_t result_type_mask;
+    uint32_t execution_count;
+};
+
+void BytecodeOrcJIT::compileFunction(const BytecodeFunction& func, 
+                                     const TypeFeedback* feedback) {
+    // Use feedback to generate specialized code
+}
+4. No deoptimization
+
+When type feedback is wrong (int add sees string), you need to bail out:
+
+cpp
+// In generated IR
+%type_check = and i64 %left, 0x7FF8000000000000  ; NaN-box tag
+%is_int = icmp eq i64 %type_check, 0x7FF9000000000000
+br i1 %is_int, label %int_path, label %deopt
+
+deopt:
+    call void @havel_deoptimize(i64 %left, i64 %right, i8* @func_name)
+    ret i64 0
+5. Function signature mismatch
+
+You're using Value but passing raw pointers. Ensure boxing/unboxing is handled:
+
+cpp
+// Generated IR for ADD
+define i64 @add(i64 %lhs, i64 %rhs) {
+    ; Unbox
+    %l_raw = and i64 %lhs, 0x0000FFFFFFFFFFFF
+    %r_raw = and i64 %rhs, 0x0000FFFFFFFFFFFF
+    %res = add i64 %l_raw, %r_raw
+    ; Re-box
+    %boxed = or i64 %res, 0x7FF9000000000000
+    ret i64 %boxed
+}
+The Big Picture
+Your JIT is working at the function level. The next steps are:
+
+Type feedback – collect profiles in interpreter, use in JIT
+
+Specialization – generate multiple versions (int, float, string)
+
+Deoptimization – fall back to interpreter when assumptions fail
+
+On-stack replacement (OSR) – JIT long-running loops
+

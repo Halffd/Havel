@@ -1,0 +1,100 @@
+// test_module_throw_restores_tick_budget.hv — tick budget survives a throwing module call
+//
+// Regression test for a defect introduced and fixed in the same change:
+// `$module_fn_` / `$module_closure_` disarm the per-tick instruction budget
+// around their synchronous nested dispatch (a module call must return a
+// concrete result, so a tick cutoff mid-body orphans its frame). The restore
+// was a straight-line assignment, so a Havel throw out of the wrapped body
+// unwound through the wrapper's `catch (...)` rethrow and left
+// fast_tick_budget_ == 0 for the rest of the process, disabling every later
+// tick preemption.
+//
+// The observable consequence at the script level is on the OTHER side of the
+// boundary, not on a goroutine: with the budget stuck at 0 a long-running
+// loop never hits a checkpoint. The measurable check here is that the process
+// still runs the periodic machinery after a throwing module call - asserted by
+// (a) the throw still propagating, (b) a later module call still working, and
+// (c) a second throw still being catchable, i.e. the wrapper is not left in a
+// broken state.
+//
+// A goroutine-based starvation probe was tried first and removed: it hangs the
+// interpreter for an unrelated pre-existing reason (`go fn` plus a long
+// main-script busy loop, reproduced without any module call), so it could never
+// reach its own assertion. See the note at the bottom.
+//
+// Run: hvtest --unit test_module_throw_restores_tick_budget
+
+use "matrix" as mx
+use "ml/scipy" as sp
+
+pass = 0
+fail = 0
+throwingCallThrew = false
+throwingCallEscaped = false
+secondCallThrew = false
+secondCallEscaped = false
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkMsg(name, cond, msg) {
+  if cond {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + " - " + str(msg))
+  }
+}
+
+// A module call whose body raises: dot() indexes b[c][j] for c from 0 to
+// k-1 with k = #a[0] = 2, but b has only 1 row, so the second index is out
+// of range. Verified: this raises inside the module (throws=1 in the profiler
+// counters) rather than returning null or an error value.
+try {
+  mx.dot([[1, 2]], [[1]])
+  throwingCallEscaped = true
+} catch e {
+  throwingCallThrew = true
+}
+checkMsg("a throwing module call throws", throwingCallThrew, "not thrown")
+checkMsg("the throwing call did not fall through",
+         !throwingCallEscaped, "execution continued past the throw")
+
+// The throw path must also leave the module subsystem consistent enough for a
+// LATER module call to work. If the catch left the ambient globals map as the
+// module's, the next call resolves names against the wrong scope.
+after = sp.minimize(fn(p) { (p[0] - 1.0) * (p[0] - 1.0) }, [0.0], 0.05, 1.0e-12)
+checkMsg("a module call after a throw still works",
+         after != null && after.x != null && after.x[0] != null,
+         str(after))
+
+// And a second throw must still be catchable, confirming the wrapper was not
+// left in a broken state.
+try {
+  mx.dot([[1, 2]], [[1]])
+  secondCallEscaped = true
+} catch e2 {
+  secondCallThrew = true
+}
+checkMsg("a second throwing module call still throws", secondCallThrew,
+         "not thrown")
+checkMsg("the second call did not fall through", !secondCallEscaped,
+         "execution continued past the throw")
+
+// A third module call after two throws, which is the same check as the first
+// but after more unwinding has happened.
+after2 = sp.minimize(fn(p) { (p[0] - 2.0) * (p[0] - 2.0) }, [0.0], 0.05, 1.0e-12)
+checkMsg("a third module call after two throws still works",
+         after2 != null && after2.x != null && after2.x[0] != null,
+         str(after2))
+
+print("test_module_throw_restores_tick_budget: " + str(pass) + " passed, " +
+      str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

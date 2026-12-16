@@ -1,0 +1,176 @@
+🧠 What you actually have
+
+Right now you likely have:
+
+HavelValue → old interpreter runtime value
+BuiltinFunction → old function wrapper
+BytecodeValue → new VM value
+
+That’s two value systems + two function systems coexisting.
+
+That’s technical debt waiting to bite you.
+
+🔪 Step 1 — pick a single source of truth
+
+You need ONE runtime value type.
+
+👉 That should be:
+
+BytecodeValue (because your VM is the future)
+
+So yes:
+
+❌ HavelValue → delete (eventually)
+❌ BuiltinFunction → delete (replace)
+✅ BytecodeValue → becomes the only value
+🏷️ Step 2 — rename only after convergence
+
+Renaming early is how people confuse themselves.
+
+Do this in order:
+
+Make everything use BytecodeValue
+Kill old paths
+THEN rename:
+using Value = BytecodeValue;
+
+or just:
+
+struct Value { ... };
+Why not rename now?
+
+Because you’ll end up with:
+
+“Value (old)”
+“Value (new)”
+comments like “this is actually BytecodeValue”
+
+Congrats, now debugging is psychological warfare.
+
+🔁 Step 3 — unify function representation
+
+This is the part people mess up.
+
+Right now you probably have:
+
+BuiltinFunction (C++ callable)
+VM functions (bytecode)
+
+You want ONE abstraction:
+
+struct Function {
+    enum Type {
+        Bytecode,
+        Native
+    };
+
+    Type type;
+
+    union {
+        BytecodeFn bytecode;
+        NativeFn native;
+    };
+};
+
+Or cleaner:
+
+using NativeFn = std::function<Value(std::span<Value>)>;
+
+struct Function {
+    std::variant<BytecodeFn, NativeFn> impl;
+};
+Result:
+VM doesn’t care if function is native or bytecode
+HostBridge just injects NativeFn
+No more BuiltinFunction
+⚠️ Step 4 — don’t leak VM types into services
+
+Critical.
+
+Your service layer should NEVER see:
+
+Value
+BytecodeValue
+VM stuff
+
+Only bindings deal with that.
+
+Good:
+std::string readFile(std::string path);
+Bad:
+Value readFile(Value path);
+
+If you mess this up, your architecture collapses instantly.
+
+🧩 Step 5 — conversions belong in ONE place
+
+Right now conversions are probably scattered.
+
+Centralize:
+
+Value toValue(...)
+T fromValue<T>(Value)
+
+Only used in:
+
+HostBridge
+Modules
+
+Now your core stays clean.
+
+🧨 Step 6 — watch out for hidden assumptions
+
+When merging value systems, check:
+
+ownership (copy vs ref vs GC)
+string representation
+numeric types (double? int64?)
+null/undefined semantics
+
+If HavelValue and BytecodeValue differ here, you’ll get:
+
+subtle bugs that feel like memory corruption but aren’t
+
+🧠 Naming strategy (don’t overthink it)
+
+After cleanup:
+
+Value ✅
+Function ✅
+NativeFn ✅
+
+Avoid:
+
+RuntimeValue
+VMValue
+DynamicValue
+
+Those just scream “I wasn’t sure what this is”.
+
+🔥 Clean end-state
+
+You want this:
+
+VM
+ ├── Value
+ ├── Function (native + bytecode)
+ └── HostBridge (conversion layer)
+
+Services
+ └── pure C++ (no Value)
+
+Bindings
+ └── Value <-> C++ conversions
+TL;DR
+Yes → delete HavelValue
+Yes → delete BuiltinFunction
+Yes → BytecodeValue becomes the only value
+Rename to Value after migration is complete
+Merge native + bytecode functions into one abstraction
+Keep VM types out of services or everything rots
+
+If you do this right, your runtime becomes coherent.
+
+If you rush it, you’ll end up with:
+
+“temporary adapters” that survive 2 years and ruin everything. —

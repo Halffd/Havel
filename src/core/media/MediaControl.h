@@ -8,10 +8,12 @@
 #include <vector>
 #include <stdexcept>
 #include <memory>
+#include "host/media/MediaConnection.hpp"
 
 class MediaControl {
 private:
     DBusConnection* connection = nullptr;
+    std::shared_ptr<havel::host::MediaConnectionOwner> connection_owner_;
     std::string active_player;
 
     // Auto-cleanup for DBus message
@@ -127,12 +129,15 @@ public:
         if (!connection) {
             throw std::runtime_error("Failed to connect to DBus");
         }
+        connection_owner_ = std::make_shared<havel::host::MediaConnectionOwner>(connection);
+        havel::host::trackMediaConnection(connection_owner_);
 
         find_active_player();
     }
 
     ~MediaControl() {
-        if (connection) {
+        if (connection && (!connection_owner_ || connection_owner_->owned.exchange(false))) {
+            dbus_connection_set_exit_on_disconnect(connection, FALSE);
             dbus_connection_unref(connection);
         }
     }

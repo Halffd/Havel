@@ -1,5 +1,6 @@
 #pragma once
 #include "havel-lang/compiler/vm/VMApi.hpp"
+#include "../common/Export.hpp"
 
 namespace havel::stdlib {
 
@@ -17,23 +18,23 @@ namespace havel::stdlib {
 
 // Serialize a Havel value to text in `format`. Throws on an unsupported
 // format or a dependency that is not compiled in.
-std::string formatSerialize(const compiler::VMApi &api, const compiler::Value &value,
+HAVEL_EXPORT std::string formatSerialize(const compiler::VMApi &api, const compiler::Value &value,
                              const std::string &format);
 
 // Parse text in `format` into a Havel value. Throws on malformed input, so a
 // caller can report the file and line rather than silently discarding it.
-compiler::Value formatParse(const compiler::VMApi &api, const std::string &text,
+HAVEL_EXPORT compiler::Value formatParse(const compiler::VMApi &api, const std::string &text,
                              const std::string &format);
 
 // Extension for a format name ("toml" -> ".toml"), without the leading dot
 // for the default's empty lookup.
-std::string formatExtension(const std::string &format);
+HAVEL_EXPORT std::string formatExtension(const std::string &format);
 
 // Format implied by a path's extension, or "" when the extension says nothing
 // (and the caller must supply one).
-std::string formatFromPath(const std::string &path);
+HAVEL_EXPORT std::string formatFromPath(const std::string &path);
 
 // The default format, from HAVEL_FORMAT if set, else "toml".
-std::string formatDefault();
+HAVEL_EXPORT std::string formatDefault();
 
 } // namespace havel::stdlib

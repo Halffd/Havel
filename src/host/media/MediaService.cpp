@@ -8,9 +8,54 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 #include "utils/ExitHandler.hpp"
 
 namespace havel::host {
+
+struct MediaConnectionOwner {
+  explicit MediaConnectionOwner(DBusConnection *c) : connection(c) {}
+  DBusConnection *connection;
+  std::atomic<bool> owned{true};
+};
+
+std::mutex &mediaOwnerMutex() {
+  static auto *mutex = new std::mutex;
+  return *mutex;
+}
+
+std::vector<std::weak_ptr<MediaConnectionOwner>> &mediaOwners() {
+  static auto *owners = new std::vector<std::weak_ptr<MediaConnectionOwner>>;
+  return *owners;
+}
+
+void trackMediaConnection(const std::shared_ptr<MediaConnectionOwner> &owner) {
+  static std::once_flag shutdown_once;
+  std::call_once(shutdown_once, [] {
+    havel::registerExitCleanup([] {
+      std::vector<std::shared_ptr<MediaConnectionOwner>> live;
+      {
+        std::lock_guard lock(mediaOwnerMutex());
+        for (const auto &weak : mediaOwners()) {
+          if (auto current = weak.lock()) live.push_back(std::move(current));
+        }
+        mediaOwners().clear();
+      }
+      // Every connection is unref'd BEFORE dbus_shutdown invalidates the
+      // process-wide DBus generation. The registry is necessary because
+      // MediaService is constructed once per bridge call, not once per process.
+      for (const auto &current : live) {
+        if (current->owned.exchange(false)) {
+          dbus_connection_set_exit_on_disconnect(current->connection, FALSE);
+          dbus_connection_unref(current->connection);
+        }
+      }
+      dbus_shutdown();
+    });
+  });
+  std::lock_guard lock(mediaOwnerMutex());
+  mediaOwners().push_back(owner);
+}
 
 struct MediaService::Impl {
   DBusConnection *connection = nullptr;
@@ -18,7 +63,7 @@ struct MediaService::Impl {
   // cleanup. Non-null once the cleanup is registered; exactly one of the two
   // unrefs the connection. See the constructor for why the cleanup cannot
   // reach through `this`.
-  std::shared_ptr<std::atomic<bool>> connection_owner_;
+  std::shared_ptr<MediaConnectionOwner> connection_owner_;
   std::string active_player;
 
   struct DBusMessageDeleter {
@@ -210,21 +255,8 @@ struct MediaService::Impl {
     // Instead the cleanup takes the connection pointer by value, and the
     // shared flag records whether the connection is still owned by this
     // object. Exactly one of ~Impl and the exit cleanup unrefs it.
-    static std::once_flag dbus_shutdown_once;
-    std::call_once(dbus_shutdown_once, [this]() {
-      auto conn = connection;
-      auto still_owned = std::make_shared<std::atomic<bool>>(true);
-      havel::registerExitCleanup([conn, still_owned]() {
-        if (conn && still_owned->exchange(false)) {
-          dbus_connection_set_exit_on_disconnect(conn, FALSE);
-          dbus_connection_unref(conn);
-        }
-        dbus_shutdown();
-      });
-      // The process-lifetime cleanup and this destructor agree on ownership
-      // through the flag; neither side needs to dereference a dead Impl.
-      connection_owner_ = still_owned;
-    });
+    connection_owner_ = std::make_shared<MediaConnectionOwner>(connection);
+    trackMediaConnection(connection_owner_);
 
     find_active_player();
   }
@@ -236,7 +268,7 @@ struct MediaService::Impl {
       // cache still flagged, and the cleanup's dbus_shutdown() would
       // _exit(1) again. Both orderings must be safe.
       dbus_connection_set_exit_on_disconnect(connection, FALSE);
-      if (!connection_owner_ || connection_owner_->exchange(false)) {
+      if (!connection_owner_ || connection_owner_->owned.exchange(false)) {
         dbus_connection_unref(connection);
       }
       connection = nullptr;

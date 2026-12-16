@@ -1,0 +1,173 @@
+// test_matrix_havel.hv — modules/std/matrix.hv, matrix arithmetic in Havel
+//
+// Every expected value is derived by hand in this file's comments, so a module
+// that returns whatever some other runtime returns cannot pass. The deleted
+// modules/ml/*.hv files were Python shims that skipped when their dependency
+// was absent, which is how 12 modules shipped with zero coverage.
+//
+// Run: hvtest --unit test_matrix_havel (or ./build-debug/hvtest --unit matrix_havel)
+
+use "matrix" as mx
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkClose(name, got, expected, tol = 1.0e-6) {
+  if got == null || abs(got - expected) > tol {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  } else {
+    pass = pass + 1
+  }
+}
+
+// Local absolute value: `abs` is not a global in Havel (see
+// modules/std/math.hv for the math module's own abs).
+fn abs(v) {
+  if v < 0 { 0.0 - v } else { v }
+}
+
+// ------------------------------------------------------------
+// dot
+// ------------------------------------------------------------
+
+// [[1,2],[3,4]] . [[5,6],[7,8]]
+//   row0: 1*5+2*7 = 19, 1*6+2*8 = 22
+//   row1: 3*5+4*7 = 43, 3*6+4*8 = 50
+check("dot of 2x2 matrices",
+      mx.dot([[1, 2], [3, 4]], [[5, 6], [7, 8]]),
+      [[19, 22], [43, 50]])
+
+// A 1x3 times a 3x1 gives a 1x1:
+//   1*1 + 2*2 + 3*3 = 1 + 4 + 9 = 14
+check("dot of a row and a column",
+      mx.dot([[1, 2, 3]], [[1], [2], [3]]),
+      [[14]])
+
+// A 2x2 times a 2x1 gives a 2x1:
+//   row0: 1*1 + 2*0 = 1
+//   row1: 3*1 + 4*0 = 3
+check("dot with a matrix-vector product",
+      mx.dot([[1, 2], [3, 4]], [[1], [0]]),
+      [[1], [3]])
+
+// Dot with floats stays float:
+//   0.5*2 + 1.5*4 = 1 + 6 = 7
+checkClose("dot of float matrices",
+           mx.dot([[0.5, 1.5]], [[2.0], [4.0]])[0][0], 7.0)
+
+// A zero-sized inner dimension gives zeroes, not an error.
+check("dot with an empty inner dimension",
+      mx.dot([[1, 2]], []),
+      [[]])
+
+// ------------------------------------------------------------
+// transpose
+// ------------------------------------------------------------
+
+// [[1,2,3],[4,5,6]] transposed is 3x2: [[1,4],[2,5],[3,6]]
+check("transpose of a 2x3 matrix",
+      mx.transpose([[1, 2, 3], [4, 5, 6]]),
+      [[1, 4], [2, 5], [3, 6]])
+
+// A 1x3 transposed is a 3x1.
+check("transpose of a row",
+      mx.transpose([[1, 2, 3]]),
+      [[1], [2], [3]])
+
+// Transposing twice gives the original back.
+check("transpose is an involution",
+      mx.transpose(mx.transpose([[1, 2], [3, 4]])),
+      [[1, 2], [3, 4]])
+
+// ------------------------------------------------------------
+// identity
+// ------------------------------------------------------------
+
+check("identity of size 3",
+      mx.identity(3),
+      [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+
+check("identity of size 1", mx.identity(1), [[1]])
+
+check("identity of size 0", mx.identity(0), [])
+
+// identity(n) is the multiplicative identity for dot:
+check("identity is the dot identity",
+      mx.dot(mx.identity(3), [[1, 2], [3, 4], [5, 6]]),
+      [[1, 2], [3, 4], [5, 6]])
+
+// ------------------------------------------------------------
+// solve
+// ------------------------------------------------------------
+
+// 2x + y = 5, x + 3y = 10  =>  x = 1, y = 3
+// (2*1 + 3 = 5; 1 + 3*3 = 10)
+check("solve of a 2x2 system",
+      mx.solve([[2, 1], [1, 3]], [5, 10]),
+      [1, 3])
+
+// 3x + y = 9, x - y = 1  =>  x = 2.5, y = 1.5
+// (3*2.5 + 1.5 = 9; 2.5 - 1.5 = 1)
+checkClose("solve with fractional results",
+           mx.solve([[3, 1], [1, -1]], [9, 1])[0], 2.5)
+checkClose("solve with fractional results, second component",
+           mx.solve([[3, 1], [1, -1]], [9, 1])[1], 1.5)
+
+// A singular matrix has no unique solution.
+check("solve of a singular matrix returns null",
+      mx.solve([[1, 1], [2, 2]], [1, 2]), null)
+
+// ------------------------------------------------------------
+// inverse and det
+// ------------------------------------------------------------
+
+// det([[1,2],[3,4]]) = 1*4 - 2*3 = 4 - 6 = -2
+check("determinant of a 2x2 matrix",
+      mx.det([[1, 2], [3, 4]]), -2)
+
+// det([[6]]) = 6
+check("determinant of a 1x1 matrix", mx.det([[6]]), 6)
+
+// The inverse of [[1,2],[3,4]] is [[-2,1],[1.5,-0.5]]
+// (1*(-2) + 2*1.5 = -2 + 3 = 1; 1*1 + 2*(-0.5) = 0;
+//  3*(-2) + 4*1.5 = -6 + 6 = 0; 3*1 + 4*(-0.5) = 1)
+inv = mx.inverse([[1, 2], [3, 4]])
+checkClose("inverse entry (0,0)", inv[0][0], -2.0)
+checkClose("inverse entry (0,1)", inv[0][1], 1.0)
+checkClose("inverse entry (1,0)", inv[1][0], 1.5)
+checkClose("inverse entry (1,1)", inv[1][1], -0.5)
+
+// A times A^-1 is the identity.
+prod = mx.dot([[1, 2], [3, 4]], inv)
+checkClose("A * A^-1 is the identity (0,0)", prod[0][0], 1.0)
+checkClose("A * A^-1 is the identity (0,1)", prod[0][1], 0.0)
+checkClose("A * A^-1 is the identity (1,0)", prod[1][0], 0.0)
+checkClose("A * A^-1 is the identity (1,1)", prod[1][1], 1.0)
+
+// A singular matrix has no inverse.
+check("inverse of a singular matrix returns null",
+      mx.inverse([[1, 1], [2, 2]]), null)
+
+// ------------------------------------------------------------
+// flatten
+// ------------------------------------------------------------
+
+// [[1,2],[3,4]] flattened row-major is [1,2,3,4]
+check("flatten of a 2x2 matrix",
+      mx.flatten([[1, 2], [3, 4]]), [1, 2, 3, 4])
+
+check("flatten of an empty matrix", mx.flatten([]), [])
+
+print("test_matrix_havel: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

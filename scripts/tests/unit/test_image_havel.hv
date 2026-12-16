@@ -1,0 +1,186 @@
+// test_image_havel.hv — modules/std/image.hv, image operations in Havel
+//
+// Every expected value is derived by hand in this file's comments, so a module
+// that returns whatever some other runtime returns cannot pass. The deleted
+// modules/ml/*.hv files were Python shims that skipped when their dependency
+// was absent, which is how 12 modules shipped with zero coverage.
+//
+// The image host functions are native OpenCV; this file tests the Havel logic
+// layered over them: the ramp fixture, the luminance policy, the histogram
+// binning and the range expansion. Those are the parts that are Havel's.
+//
+// Run: hvtest --unit test_image_havel (or ./build-debug/hvtest --unit image_havel)
+
+// The Havel stdlib module, not the host's native image module: `use "image"`
+// resolves to the host's image plugin (the C++ OpenCV primitives), while
+// `use "std/image"` resolves to modules/std/image.hv - the Havel layer this
+// file tests. The host module's own API is a different thing and is not
+// what these assertions are about.
+use "std/image" as im
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkClose(name, got, expected, tol = 1.0e-6) {
+  if got == null || abs(got - expected) > tol {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  } else {
+    pass = pass + 1
+  }
+}
+
+// Local absolute value: `abs` is not a global in Havel (see
+// modules/std/math.hv for the math module's own abs).
+fn abs(v) {
+  if v < 0 { 0.0 - v } else { v }
+}
+
+// ------------------------------------------------------------
+// creation and pixel access
+// ------------------------------------------------------------
+
+img = im.create(3, 2, 1)
+check("a created image has the requested width", im.width(img), 3)
+check("a created image has the requested height", im.height(img), 2)
+check("a created image has the requested channels", im.channels(img), 1)
+
+// setPixel writes, getPixel reads back the same value.
+im.setPixel(img, 1, 1, 10, 20, 30)
+p = im.getPixel(img, 1, 1)
+check("getPixel reads the red channel", p["r"], 10)
+check("getPixel reads the green channel", p["g"], 20)
+check("getPixel reads the blue channel", p["b"], 30)
+
+// setGray writes the same value to all three channels.
+im.setGray(img, 0, 0, 77)
+g = im.getPixel(img, 0, 0)
+check("setGray writes red", g["r"], 77)
+check("setGray writes green", g["g"], 77)
+check("setGray writes blue", g["b"], 77)
+
+// A pixel that was never written is black.
+z = im.getPixel(img, 2, 0)
+check("an untouched pixel is black", z["r"], 0)
+
+// ------------------------------------------------------------
+// ramp: the fixture built in Havel
+// ------------------------------------------------------------
+
+// ramp(w) writes luminance x*255/(w-1) at column x, so the first column is 0
+// and the last is 255. For w = 4: 0, 85, 170, 255.
+r = im.ramp(4, 1, 1)
+check("ramp has the requested width", im.width(r), 4)
+check("ramp starts at zero", im.getPixel(r, 0, 0)["r"], 0)
+check("ramp's second column is a quarter", im.getPixel(r, 1, 0)["r"], 85)
+check("ramp's third column is three quarters", im.getPixel(r, 2, 0)["r"], 170)
+check("ramp ends at full scale", im.getPixel(r, 3, 0)["r"], 255)
+
+// A ramp of width 1 has no division by zero: its single pixel is 255.
+r1 = im.ramp(1, 1, 1)
+check("a one-pixel ramp is full scale", im.getPixel(r1, 0, 0)["r"], 255)
+
+// ------------------------------------------------------------
+// luminance: the Rec. 601 policy computed in Havel
+// ------------------------------------------------------------
+
+// For a pure red pixel (255, 0, 0):
+//   (0.299*255 + 0.587*0 + 0.114*0) / 255 = 0.299
+red = im.create(1, 1, 1)
+im.setPixel(red, 0, 0, 255, 0, 0)
+checkClose("luminance of red is the Rec. 601 red weight",
+           im.luminance(red)[0], 0.299, 1.0e-3)
+
+// For a pure green pixel (0, 255, 0):
+//   (0.299*0 + 0.587*255 + 0.114*0) / 255 = 0.587
+green = im.create(1, 1, 1)
+im.setPixel(green, 0, 0, 0, 255, 0)
+checkClose("luminance of green is the Rec. 601 green weight",
+           im.luminance(green)[0], 0.587, 1.0e-3)
+
+// For a pure blue pixel (0, 0, 255):
+//   (0.299*0 + 0.587*0 + 0.114*255) / 255 = 0.114
+blue = im.create(1, 1, 1)
+im.setPixel(blue, 0, 0, 0, 0, 255)
+checkClose("luminance of blue is the Rec. 601 blue weight",
+           im.luminance(blue)[0], 0.114, 1.0e-3)
+
+// White is the sum of the weights: 0.299 + 0.587 + 0.114 = 1.0
+white = im.create(1, 1, 1)
+im.setPixel(white, 0, 0, 255, 255, 255)
+checkClose("luminance of white is one", im.luminance(white)[0], 1.0, 1.0e-3)
+
+// ------------------------------------------------------------
+// histogram: the binning policy computed in Havel
+// ------------------------------------------------------------
+
+// Two pixels, one black and one white: bin 0 and bin 255 each hold one.
+hw = im.create(2, 1, 1)
+im.setPixel(hw, 0, 0, 0, 0, 0)
+im.setPixel(hw, 1, 0, 255, 255, 255)
+hist = im.histogram(hw)
+check("the histogram has 256 bins", #hist, 256)
+check("the black pixel lands in bin 0", hist[0], 1)
+check("the white pixel lands in bin 255", hist[255], 1)
+check("no pixel lands in the middle bins", hist[128], 0)
+
+// Every pixel is counted exactly once, so the bins sum to the pixel count.
+r4 = im.ramp(4, 1, 1)
+h4 = im.histogram(r4)
+total = 0
+i = 0
+while i < #h4 { total = total + h4[i]; i = i + 1 }
+check("the histogram counts every pixel once", total, 4)
+
+// ------------------------------------------------------------
+// expand: the range stretch computed in Havel
+// ------------------------------------------------------------
+
+// A ramp from 0 to 255 expanded to [0, 1] leaves the endpoints in place.
+ex = im.expand(im.ramp(4, 1, 1), 0.0, 1.0)
+checkClose("expand keeps the darkest pixel dark",
+           im.luminance(ex)[0], 0.0, 1.0e-3)
+checkClose("expand keeps the brightest pixel bright",
+           im.luminance(ex)[3], 1.0, 1.0e-3)
+
+// A flat image has no range to stretch, so it is returned unchanged.
+flat = im.create(2, 1, 1)
+im.setPixel(flat, 0, 0, 50, 50, 50)
+im.setPixel(flat, 1, 0, 50, 50, 50)
+checkClose("expand leaves a flat image alone",
+           im.luminance(im.expand(flat, 0.0, 1.0))[0], 50.0 / 255.0, 1.0e-3)
+
+// ------------------------------------------------------------
+// transforms return a new image
+// ------------------------------------------------------------
+
+// resize produces the requested dimensions.
+rs = im.resize(im.create(4, 4, 1), 2, 3)
+check("resize changes the width", im.width(rs), 2)
+check("resize changes the height", im.height(rs), 3)
+
+// crop takes a region out of the middle.
+cr = im.crop(im.create(4, 4, 1), 1, 1, 2, 2)
+check("crop changes the width", im.width(cr), 2)
+check("crop changes the height", im.height(cr), 2)
+
+// threshold splits the image at a level: below the level is black, at or
+// above it is white.
+th = im.threshold(im.ramp(4, 1, 1), 128)
+check("threshold blackens below the level", im.getPixel(th, 0, 0)["r"], 0)
+check("threshold blackens just below the level", im.getPixel(th, 1, 0)["r"], 0)
+check("threshold whitens at the level", im.getPixel(th, 2, 0)["r"], 255)
+check("threshold whitens above the level", im.getPixel(th, 3, 0)["r"], 255)
+
+print("test_image_havel: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

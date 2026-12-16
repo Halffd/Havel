@@ -24,7 +24,11 @@
 // how 12 files shipped with zero coverage.
 
 use "matrix" as mx
-use "image" as im
+// `use "std/image"`, not `use "image"`: the host registers a native `image`
+// module (the C++ OpenCV primitives) and the host registry wins the name, so
+// the bare name would load that instead of the Havel module this contract is
+// about. Every other module here has no host module of the same name.
+use "std/image" as im
 use "dataframe" as df
 use "ml" as ml
 use "aws" as aw
@@ -135,6 +139,24 @@ if centers != null && len(centers) == 3 {
   for c in centers { total = total + c[0] + c[1] }
   // The cluster means sum to 0+0 + 10+0 + 0+10 = 20.
   checkClose("ml.kMeans centroid sum", total, 20.0)
+}
+
+// linearRegressionMulti + predictMulti: the same exact fit, through the
+// matrix path.
+//
+//   y = 2 + 4x   for x = 1, 2, 3
+//
+// so the fitted intercept is 2, the slope is 4, and a prediction at x = 5 is
+// 2 + 4*5 = 22. The model solves the normal equations through mx.solve, so
+// this also covers that the multivariate form reuses the single-output fit's
+// solver rather than a second, divergent one.
+multi = ml.linearRegressionMulti([[1], [2], [3]], [6, 10, 14])
+checkMsg("ml.linearRegressionMulti returns a model", multi != null, "fit failed")
+if multi != null {
+  checkClose("ml.linearRegressionMulti intercept", multi.beta[0], 2.0)
+  checkClose("ml.linearRegressionMulti slope", multi.beta[1], 4.0)
+  checkClose("ml.predictMulti at a fitted point", ml.predictMulti(multi, [1]), 6.0)
+  checkClose("ml.predictMulti off the fitted points", ml.predictMulti(multi, [5]), 22.0)
 }
 
 // ---- 4. image -------------------------------------------------------------

@@ -1,0 +1,192 @@
+// test_dataframe_havel.hv — modules/std/dataframe.hv, tabular data in Havel
+//
+// Every expected value is derived by hand in this file's comments, so a module
+// that returns whatever some other runtime returns cannot pass. The deleted
+// modules/ml/*.hv files were Python shims that skipped when their dependency
+// was absent, which is how 12 modules shipped with zero coverage.
+//
+// Run: hvtest --unit test_dataframe_havel (or ./build-debug/hvtest --unit dataframe_havel)
+
+use "dataframe" as df
+use "object"
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+fn checkClose(name, got, expected, tol = 1.0e-6) {
+  if got == null || abs(got - expected) > tol {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  } else {
+    pass = pass + 1
+  }
+}
+
+// Local absolute value: `abs` is not a global in Havel (see
+// modules/std/math.hv for the math module's own abs).
+fn abs(v) {
+  if v < 0 { 0.0 - v } else { v }
+}
+
+// The sample frame used throughout:
+//   name  | age
+//   alice | 30
+//   bob   | 25
+//   carol | 35
+rows = [
+  {name: "alice", age: 30},
+  {name: "bob", age: 25},
+  {name: "carol", age: 35}
+]
+frame = df.DataFrame(rows)
+
+// ------------------------------------------------------------
+// construction
+// ------------------------------------------------------------
+
+check("row count", frame.length(), 3)
+check("column names are sorted", frame.columns, ["age", "name"])
+check("a row is reachable by index", frame.at(0), {age: 30, name: "alice"})
+check("a column is extracted", frame.column("age"), [30, 25, 35])
+check("a missing column yields nulls", frame.column("nope"), [null, null, null])
+
+// An empty frame has no rows and no columns.
+empty = df.DataFrame([])
+check("an empty frame has no rows", empty.length(), 0)
+check("an empty frame has no columns", empty.columns, [])
+
+// Explicit columns override the inferred ones, in the given order.
+ordered = df.DataFrame(rows, ["name", "age"])
+check("explicit columns keep their order", ordered.columns, ["name", "age"])
+
+// ------------------------------------------------------------
+// project / filter / map
+// ------------------------------------------------------------
+
+// project keeps only the named columns; a row missing one gets null.
+projected = frame.project(["name"])
+check("project keeps one column", projected.columns, ["name"])
+check("project drops the other columns", projected.at(0), {name: "alice"})
+
+// filter keeps the rows the callback accepts: age > 26 keeps 30 and 35.
+filtered = frame.filter(fn(r) { r.age > 26 })
+check("filter keeps two rows", filtered.length(), 2)
+check("filter keeps the right rows", filtered.column("age"), [30, 35])
+
+// map applies the callback to each row and returns the results as an array.
+mapped = frame.map(fn(r) { r.name + ":" + str(r.age) })
+check("map applies to every row", mapped, ["alice:30", "bob:25", "carol:35"])
+
+// ------------------------------------------------------------
+// groupBy
+// ------------------------------------------------------------
+
+// groupBy("kind") on a frame with two groups returns an object whose values
+// are the rows of each group, in first-appearance order.
+g = df.DataFrame([
+  {kind: "a", v: 1},
+  {kind: "b", v: 2},
+  {kind: "a", v: 3}
+]).groupBy("kind")
+
+check("groupBy has one key per distinct value", object.keys(g), ["a", "b"])
+check("groupBy keeps every row of a group", g["a"], [{kind: "a", v: 1}, {kind: "a", v: 3}])
+check("groupBy keeps a singleton group", g["b"], [{kind: "b", v: 2}])
+
+// ------------------------------------------------------------
+// describe
+// ------------------------------------------------------------
+
+// describe("age") over [30, 25, 35]:
+//   count = 3
+//   mean  = (30 + 25 + 35) / 3 = 90 / 3 = 30
+//   min   = 25
+//   max   = 35
+d = frame.describe("age")
+check("describe counts the values", d.count, 3)
+checkClose("describe computes the mean", d.mean, 30.0)
+check("describe finds the minimum", d.min, 25)
+check("describe finds the maximum", d.max, 35)
+
+// The sample standard deviation of [30,25,35]:
+//   mean 30; squared deviations 0, 25, 25; sum 50
+//   population variance = 50/3; sample variance = 50/2 = 25; sqrt(25) = 5
+checkClose("describe computes the sample standard deviation", d.stdev, 5.0)
+
+// A series over the same values has the same statistics.
+s = frame.series("age")
+check("a series has the right length", s.length(), 3)
+checkClose("a series computes the mean", s.mean(), 30.0)
+check("a series sums its values", s.sum(), 90)
+
+// ------------------------------------------------------------
+// sortBy
+// ------------------------------------------------------------
+
+// sortBy("age") puts 25, 30, 35 in order.
+sorted = frame.sortBy("age")
+check("sortBy orders by the column", sorted.column("age"), [25, 30, 35])
+check("sortBy carries the other column along", sorted.column("name"),
+      ["bob", "alice", "carol"])
+
+// sortBy is stable: equal keys keep their input order.
+stable = df.DataFrame([
+  {k: "x", v: 1},
+  {k: "x", v: 2},
+  {k: "x", v: 3}
+]).sortBy("k")
+check("sortBy is stable", stable.column("v"), [1, 2, 3])
+
+// ------------------------------------------------------------
+// readCsv / writeCsv
+// ------------------------------------------------------------
+
+csv = df.readCsv("name,age\nalice,30\nbob,25\n")
+check("readCsv names the columns", csv.columns, ["name", "age"])
+check("readCsv keeps every data row", csv.length(), 2)
+check("readCsv keeps the values as text", csv.at(0), {name: "alice", age: "30"})
+
+// An empty input has no columns and no rows.
+blank = df.readCsv("")
+check("readCsv of empty text has no rows", blank.length(), 0)
+check("readCsv of empty text has no columns", blank.columns, [])
+
+// Whitespace-only input is the same as empty input.
+ws = df.readCsv("   ")
+check("readCsv of whitespace has no columns", ws.columns, [])
+
+// writeCsv is the inverse: a header row, then one line per row.
+check("writeCsv renders the header", df.writeCsv(csv),
+      "name,age\nalice,30\nbob,25\n")
+
+// A round trip preserves the data.
+rt = df.readCsv(df.writeCsv(csv))
+check("a CSV round trip preserves the columns", rt.columns, ["name", "age"])
+check("a CSV round trip preserves the rows", rt.length(), 2)
+
+// ------------------------------------------------------------
+// column helpers
+// ------------------------------------------------------------
+
+// fromColumns builds a frame from a column-name -> values object.
+fc = df.fromColumns({a: [1, 2], b: [3, 4]})
+check("fromColumns has one row per value", fc.length(), 2)
+check("fromColumns fills every column", fc.at(0), {a: 1, b: 3})
+
+// toColumns is the inverse.
+tc = df.toColumns(fc)
+check("toColumns returns the values", tc["a"], [1, 2])
+check("toColumns returns every column", tc["b"], [3, 4])
+
+print("test_dataframe_havel: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

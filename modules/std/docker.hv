@@ -14,6 +14,7 @@
 // request construction rather than starting a container.
 
 use "net/http" as http
+use "json" as json
 
 // The Docker Engine API path prefix. A daemon reports the version it supports;
 // this is the floor the module requires, and it goes on every path.

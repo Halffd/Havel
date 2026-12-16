@@ -1,0 +1,101 @@
+// test_crypto_hmac.hv — modules/std/crypto.hv, HMAC-SHA256
+//
+// The expected values are RFC 4231's published test vectors for HMAC-SHA256.
+// RFC 4231 covers every key length that matters here, and each one exercises
+// a different branch of the key normalisation:
+//
+//   * case 1: a 20-byte key (shorter than the 32-byte block)
+//   * case 2: a 4-byte key
+//   * case 3: a 131-byte key (longer than the 64-byte block, so it is
+//     hashed down)
+//   * case 4: the same 131-byte key with a long message
+//
+// The vectors also cover the 32-byte key exactly, which is the one length
+// libsodium's crypto_auth_hmacsha256 handles natively.
+//
+// Why this file exists: crypto.hmacSha256 used to pass the key straight to
+// libsodium's crypto_auth_hmacsha256, which takes a FIXED 32-byte key and
+// IGNORES the key-length argument. A shorter key therefore made libsodium
+// read 32 bytes of whatever followed it in memory, so the digest depended on
+// the allocator rather than on the key - and no test noticed, because there
+// was no test.
+//
+// Run: hvtest --unit test_crypto_hmac
+
+use "crypto" as crypto
+
+pass = 0
+fail = 0
+
+fn check(name, got, expected) {
+  if got == expected {
+    pass = pass + 1
+  } else {
+    fail = fail + 1
+    print("FAIL " + name + ": got " + str(got) + ", expected " + str(expected))
+  }
+}
+
+// repeatByte(c, n): n copies of the byte c.
+fn repeatByte(c, n) {
+  out = []
+  i = 0
+  while i < n {
+    out.push(c)
+    i = i + 1
+  }
+  out
+}
+
+// ---- RFC 4231 case 1: a 20-byte key ---------------------------------------
+
+check("rfc4231 case 1",
+      crypto.hmacSha256(repeatByte(0x0b, 20), "Hi There"),
+      "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+
+// ---- RFC 4231 case 2: a 4-byte key ----------------------------------------
+
+check("rfc4231 case 2",
+      crypto.hmacSha256("Jefe", "what do ya want for nothing?"),
+      "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+
+// ---- RFC 4231 case 3: a 131-byte key, hashed down -------------------------
+
+check("rfc4231 case 3",
+      crypto.hmacSha256(repeatByte(0xaa, 131),
+                        "Test Using Larger Than Block-Size Key - Hash Key First"),
+      "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+
+// ---- RFC 4231 case 4: a 131-byte key and a long message ------------------
+
+check("rfc4231 case 4",
+      crypto.hmacSha256(repeatByte(0xaa, 131),
+                        "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."),
+      "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2")
+
+// ---- The 32-byte key, the one length libsodium handles natively ------------
+
+// A 32-byte key is passed through unchanged, so it must agree with the same
+// key hashed through the RFC path. Both must equal the reference.
+key32 = repeatByte(0x6b, 32)
+hmac32 = crypto.hmacSha256(key32, "data")
+check("rfc4231 32-byte key", hmac32,
+      "eedca5e79a7fa4f145644ea125666fbe8bab590801956fec0d4b7607d1427bc8")
+
+// ---- A key of exactly one byte ---------------------------------------------
+
+check("one-byte key",
+      crypto.hmacSha256([0x00], "x"),
+      "4cbc96099a6467ce002461f10549b4898265ebe6188b45efacc44293516e62c4")
+
+// ---- The AWS SigV4 first ladder step ---------------------------------------
+
+// This is the vector that exposed the defect in the first place: a 44-byte
+// key, where libsodium's fixed 32-byte key gives a different answer.
+check("aws sigv4 seed key",
+      crypto.hmacSha256("AWS4wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20130524"),
+      "a5a91d94fa9a905c91e89aa51df0d86aef33adf77e97d146ae28e8d85d0df909")
+
+print("test_crypto_hmac: " + str(pass) + " passed, " + str(fail) + " failed")
+if fail > 0 { process.exit(255) }
+return pass

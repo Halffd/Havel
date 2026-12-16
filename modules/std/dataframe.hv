@@ -60,10 +60,28 @@ class Series {
     m
   }
 
-  // Population variance and its square root, in Havel.
+  // Sample variance (n - 1) and its square root, in Havel.
+  //
+  // The default is the SAMPLE estimator, matching std/stats.hv: a column of
+  // values is overwhelmingly a sample, and guessing "population" silently
+  // changes every standard deviation downstream. The population variant is
+  // one call away, so the choice stays explicit at the call site.
   fn variance() {
+    @_variance(true)
+  }
+
+  // populationVariance: the population variance (n).
+  fn populationVariance() {
+    @_variance(false)
+  }
+
+  // _variance(sample): the shared body. A separate exported entry point per
+  // default value, because an optional parameter that the caller omits
+  // arrives as null at the wrapper - so `sample = true` in the signature is
+  // not honoured. Same shape as std/stats.hv.
+  fn _variance(sample) {
     n = #@values
-    if n == 0 { return null }
+    if n < 2 { return null }
     mu = @mean()
     acc = 0.0
     i = 0
@@ -72,11 +90,20 @@ class Series {
       acc = acc + d * d
       i = i + 1
     }
-    acc / n
+    denom = n - 1
+    if sample != true { denom = n }
+    acc / denom
   }
 
   fn stdev() {
     v = @variance()
+    if v == null { return null }
+    math.sqrt(v)
+  }
+
+  // populationStdev: the square root of the population variance.
+  fn populationStdev() {
+    v = @populationVariance()
     if v == null { return null }
     math.sqrt(v)
   }
@@ -96,7 +123,7 @@ class DataFrame {
       @columns = []
       if #rows > 0 {
         i = 0
-        for k in sorted(keys(rows[0])) {
+        for k in sorted(rows[0].keys()) {
           @columns.push(k)
         }
       }
@@ -124,11 +151,14 @@ class DataFrame {
     out = []
     i = 0
     while i < #@rows {
+      source = @rows[i]
       row = {}
       j = 0
       while j < #columns {
         c = columns[j]
-        if row has c { row[c] = @rows[i][c] } else { row[c] = null }
+        // The presence test is on the SOURCE row: a row that does not carry
+        // this column gets null in the projection.
+        if source.has(c) { row[c] = source[c] } else { row[c] = null }
         j = j + 1
       }
       out.push(row)
@@ -185,8 +215,10 @@ class DataFrame {
     }
     // Convert to the object a caller expects. Built as one literal from two
     // parallel arrays, so no subscripted method call and no empty-literal
-    // followed by statements.
-    out = {}
+    // followed by statements. `!{}` is the unsorted object literal: a plain
+    // `{}` sorts its keys, which would lose the first-appearance order
+    // this method documents.
+    out = !{}
     x = 0
     while x < #keys { out[keys[x]] = groups[x]; x = x + 1 }
     out
@@ -241,7 +273,7 @@ class DataFrame {
           while y < #other.columns {
             c = other.columns[y]
             if c != onColumn {
-              if merged has c {
+              if merged.has(c) {
               } else {
                 merged[c] = null
               }
@@ -351,7 +383,10 @@ fn readCsv(text) {
 // writeCsv(df): the inverse, producing text with a header row.
 fn writeCsv(frame) {
   if #frame.rows == 0 { return "" }
-  out = joinCells(frame.columns)
+  // Every record ends with a newline, the header included: that is the CSV
+  // convention (each record terminated by a line break), and it keeps the
+  // output appendable - concatenating two CSVs yields two valid CSVs.
+  out = joinCells(frame.columns) + "\n"
   i = 0
   while i < #frame.rows {
     cells = []
@@ -361,7 +396,7 @@ fn writeCsv(frame) {
       if v == null { cells.push("") } else { cells.push(str(v)) }
       c = c + 1
     }
-    out = out + "\n" + joinCells(cells)
+    out = out + joinCells(cells) + "\n"
     i = i + 1
   }
   out
@@ -369,21 +404,25 @@ fn writeCsv(frame) {
 
 // fromColumns(columns): build a frame from an object of parallel arrays.
 fn fromColumns(data) {
-  keys = sorted(keys(data))
-  n = #data[keys[0]]
+  // The prototype method form (data.keys()), not the keys(data) function:
+  // naming the local `keys` would shadow the callee inside its own
+  // initializer, and the function form is not resolvable from a module
+  // scope that has not imported it.
+  cols = sorted(data.keys())
+  n = #data[cols[0]]
   rows = []
   i = 0
   while i < n {
     row = {}
     k = 0
-    while k < #keys {
-      row[keys[k]] = data[keys[k]][i]
+    while k < #cols {
+      row[cols[k]] = data[cols[k]][i]
       k = k + 1
     }
     rows.push(row)
     i = i + 1
   }
-  DataFrame(rows, keys)
+  DataFrame(rows, cols)
 }
 
 // toColumns(df): the inverse - an object of parallel arrays.

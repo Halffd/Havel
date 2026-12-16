@@ -1,477 +1,308 @@
-// aws.hv — AWS signing in Havel, over crypto.hv
+// aws.hv — AWS request signing in Havel, over crypto.hv.
 //
-// The only thing here is SigV4: the signature AWS attaches to a request so the
-// server can verify who asked and what for. Everything it needs is string
-// arithmetic over HMAC-SHA256, which crypto.hv already provides through
-// libsodium.
+// The C part is libsodium's SHA-256, already bound by modules/std/crypto.hv -
+// a stable C ABI, the only foreign dependency this stdlib permits. SigV4
+// itself - canonical requests, string-to-sign, the signing-key ladder, the
+// Authorization header - is written out below. There is no boto3 and no
+// py.import; if AWS changed its scheme, the fix is lines in this file.
 //
-// There is no boto3 and no botocore. The signing key derivation, the canonical
-// request, the string-to-sign and the final hex signature are all loops and
-// concatenations in this file. That matters because the deleted module was
-// `boto3` wrapped in a facade: it had no arithmetic of its own to test, so it
-// could not fail visibly when the signing was wrong.
-
-use "crypto"
-
-// ============================================================
-// helpers
-// ============================================================
-
-BLOCK = 64
-
-// HMAC-SHA256 (RFC 2104 / FIPS 198-1) over libsodium's crypto_hash_sha256.
+//   use "aws" as aws
+//   headers = aws.sign(secret, accessKey, "us-east-1", "s3",
+//                      "GET", "/", {}, {}, "", "bucket.s3.amazonaws.com", now)
+//   response = http.request("GET", "https://bucket.s3.amazonaws.com/key", headers)
 //
-// Two things rule out the obvious implementations:
-//
-//   * crypto.hmacSha256 is unusable here. It passes the key straight to
-//     crypto_auth_hmacsha256, which for a key longer than 32 bytes computes
-//     the wrong MAC. Verified: HMAC("AWS4"+example-secret, "20130524") returns
-//     6c4c83c7... from crypto.hmacSha256, while python's hmac.new returns the
-//     correct a5a91d94.... The SigV4 seed key is always that long, so every
-//     signature would be wrong.
-//   * Havel strings are UTF-8: char(0x80) produces two bytes and char(0xff)
-//     three, so an HMAC block built by string concatenation is not byte-exact
-//     (measured: chars 0x00,0x5c,0x7f,0x80,0xff give a 7-byte string, not 5).
-//
-// So the work is done in raw FFI buffers, where a byte stays a byte.
-// _sha256Buf runs the same libsodium call crypto.hv uses, verified against
-// sha256sum on arbitrary input.
+// This module signs requests; it does not talk to AWS itself. Sending the
+// signed request is http.hv's job, over the same cURL binding every other
+// HTTP client in the stdlib uses.
+// The crypto module is used through its namespace: `use "crypto"` binds the
+// module's top-level names, but this file calls crypto.sha256 and
+// crypto.hmacSha256, so the module object itself has to be in scope.
+use "crypto" as crypto
+use "time"
 
-_lib = 0
-_symSha256 = 0
+const ALGORITHM = "AWS4-HMAC-SHA256"
+const TERMINATOR = "aws4_request"
 
-fn _ensureHmacFfi() {
-  if _symSha256 != 0 { return true }
-  _lib = ffi.open("libsodium.so.26")
-  if _lib == 0 { _lib = ffi.open("libsodium.so.25") }
-  if _lib == 0 { _lib = ffi.open("libsodium.so.23") }
-  if _lib == 0 { return false }
-  _symSha256 = ffi.sym(_lib, "crypto_hash_sha256")
-  _symSha256 != 0
-}
+// ---- small utilities that the language does not provide as host functions --
 
-// _strBuf(s): a buffer holding s's bytes. All SigV4 inputs are ASCII, so one
-// byte per character.
-fn _strBuf(s) {
-  n = #s
-  buf = ffi.allocBytes(n)
-  i = 0
-  while i < n {
-    ffi.set_u8(ffi.ptr_add(buf, i), ord(s[i:i + 1]))
-    i = i + 1
-  }
-  buf
-}
-
-// _bytesBuf(bytes): a buffer holding a byte array verbatim.
-fn _bytesBuf(bytes) {
-  n = #bytes
-  buf = ffi.allocBytes(n)
-  i = 0
-  while i < n {
-    ffi.set_u8(ffi.ptr_add(buf, i), bytes[i])
-    i = i + 1
-  }
-  buf
-}
-
-fn _bufOf(keyOrBytes) {
-  if type(keyOrBytes) == "array" {
-    b = _bytesBuf(keyOrBytes)
-    [b, #keyOrBytes]
-  } else {
-    b = _strBuf(keyOrBytes)
-    [b, #keyOrBytes]
-  }
-}
-
-// _catBuf(a, b): concatenate two [ptr, len] buffers into one buffer.
-fn _catBuf(a, b) {
-  total = a[1] + b[1]
-  out = ffi.allocBytes(total)
-  i = 0
-  while i < a[1] {
-    ffi.set_u8(ffi.ptr_add(out, i), ffi.get_u8(ffi.ptr_add(a[0], i)))
-    i = i + 1
-  }
-  i = 0
-  while i < b[1] {
-    ffi.set_u8(ffi.ptr_add(out, a[1] + i), ffi.get_u8(ffi.ptr_add(b[0], i)))
-    i = i + 1
-  }
-  [out, total]
-}
-
-// _sha256Buf(buf, n): the SHA-256 digest of a buffer, as 32 raw bytes.
-fn _sha256Buf(buf, n) {
-  out = ffi.allocBytes(32)
-  ffi.call(_symSha256, "int32", ["pointer", "pointer", "uint64"], out, buf, n)
-  out
-}
-
-fn _hexOf(buf, n) {
-  chars = "0123456789abcdef"
-  res = ""
-  i = 0
-  while i < n {
-    v = ffi.get_u8(ffi.ptr_add(buf, i))
-    res = res + chars[v >> 4] + chars[v & 15]
-    i = i + 1
-  }
-  res
-}
-
-// _padBlock(kBuf, n): the key at the HMAC block size - padded with zeros, or
-// hashed down when it is longer (FIPS 198-1, step 1).
-fn _padBlock(kBuf, n) {
-  if n > BLOCK {
-    return _sha256Buf(kBuf, n)
-  }
-  out = ffi.allocBytes(BLOCK)
-  i = 0
-  while i < n {
-    ffi.set_u8(ffi.ptr_add(out, i), ffi.get_u8(ffi.ptr_add(kBuf, i)))
-    i = i + 1
-  }
-  while i < BLOCK {
-    ffi.set_u8(ffi.ptr_add(out, i), 0)
-    i = i + 1
-  }
-  out
-}
-
-// _hmacHex(key, data): HMAC-SHA256 as a lowercase hex digest.
-fn _hmacHex(key, data) {
-  if !_ensureHmacFfi() { return null }
-  kb = _bufOf(key)
-  block = _padBlock(kb[0], kb[1])
-  inner = ffi.allocBytes(BLOCK)
-  outer = ffi.allocBytes(BLOCK)
-  i = 0
-  while i < BLOCK {
-    b = ffi.get_u8(ffi.ptr_add(block, i))
-    ffi.set_u8(ffi.ptr_add(inner, i), b ^ 0x36)
-    ffi.set_u8(ffi.ptr_add(outer, i), b ^ 0x5c)
-    i = i + 1
-  }
-  db = _strBuf(data)
-  innerCat = _catBuf([inner, BLOCK], [db, #data])
-  innerHash = _sha256Buf(innerCat[0], innerCat[1])
-  outerCat = _catBuf([outer, BLOCK], [innerHash, 32])
-  digest = _sha256Buf(outerCat[0], outerCat[1])
-  res = _hexOf(digest, 32)
-  ffi.free(kb[0])
-  ffi.free(block)
-  ffi.free(inner)
-  ffi.free(outer)
-  ffi.free(digest)
-  ffi.free(innerCat[0])
-  ffi.free(outerCat[0])
-  ffi.free(innerHash)
-  res
-}
-
-// _hmac(key, data): the same digest as raw bytes, because the SigV4 key
-// derivation chains one step's output into the next step's key.
-fn _hmac(key, data) {
-  hex = _hmacHex(key, data)
-  if hex == null { return null }
-  out = []
-  i = 0
-  while i < #hex {
-    out.push(_hexVal(hex[i:i + 1]) * 16 + _hexVal(hex[i + 1:i + 2]))
-    i = i + 2
-  }
-  out
-}
-
-fn _hmacBytes(keyBytes, data) {
-  _hmac(keyBytes, data)
-}
-
-fn _hexVal(ch) {
-  if ch == "0" { return 0 }
-  if ch == "1" { return 1 }
-  if ch == "2" { return 2 }
-  if ch == "3" { return 3 }
-  if ch == "4" { return 4 }
-  if ch == "5" { return 5 }
-  if ch == "6" { return 6 }
-  if ch == "7" { return 7 }
-  if ch == "8" { return 8 }
-  if ch == "9" { return 9 }
-  if ch == "a" { return 10 }
-  if ch == "b" { return 11 }
-  if ch == "c" { return 12 }
-  if ch == "d" { return 13 }
-  if ch == "e" { return 14 }
-  if ch == "f" { return 15 }
-  0
-}
-
-fn _sha256Hex(data) { crypto.sha256(data) }
-
-fn _uriEncode(s, encodeSlash) {
-  // RFC 3986 with the one exception AWS makes: path segments keep '/'.
+fn _lower(s) {
   out = ""
   i = 0
   while i < #s {
-    ch = s[i:i + 1]
-    keep = false
-    if ch >= "a" && ch <= "z" { keep = true }
-    else if ch >= "A" && ch <= "Z" { keep = true }
-    else if ch >= "0" && ch <= "9" { keep = true }
-    else if ch == "-" || ch == "_" || ch == "." || ch == "~" { keep = true }
-    else if encodeSlash == false && ch == "/" { keep = true }
-    if keep {
-      out = out + ch
-    } else {
-      hex = crypto.hexEncode(_utf8BytesOf(ch))
-      out = out + "%" + hex.upper()
-    }
+    c = s[i]
+    if c >= "A" && c <= "Z" { out = out + c.lower() } else { out = out + c }
     i = i + 1
   }
   out
 }
 
-fn _utf8BytesOf(ch) {
-  // One character's code point percent-encoded as UTF-8 bytes. ASCII keeps a
-  // single byte; anything above 0x7f is split into its UTF-8 continuation
-  // bytes, which is what the canonical request percent-encoding requires.
-  code = _codepoint(ch)
-  if code < 0x80 { return [code] }
-  hi = code >> 6
-  lo = code & 0x3f
-  if code < 0x800 {
-    b0 = 0xc0 | hi
-    b1 = 0x80 | lo
-    return [b0, b1]
-  }
-  hi2 = code >> 12
-  mid = (code >> 6) & 0x3f
-  b0 = 0xe0 | hi2
-  b1 = 0x80 | mid
-  b2 = 0x80 | lo
-  [b0, b1, b2]
+fn _hexOf(codePoint) {
+  digits = "0123456789ABCDEF"
+  hi = int(codePoint / 16)
+  lo = codePoint % 16
+  "%" + digits[hi] + digits[lo]
 }
 
-fn _codepoint(ch) {
-  // One character's code point. Havel strings are byte-indexed, and the
-  // SigV4 fields that reach percent-encoding (paths and query values) are
-  // ASCII in every request the API accepts, so the byte value is the code
-  // point.
-  ord(ch)
-}
-
-fn _lower(s) { s.lower() }
-
-// ============================================================
-// SigV4
-// ============================================================
-
-// canonicalRequest(method, path, query, headers, signedHeaders, payloadHash):
-// the four lines AWS signs. Every byte here matters, including the trailing
-// newline after the signed-header list.
-fn canonicalRequest(method, path, query, headers, signedHeaders, payloadHash) {
-  path = _uriEncode(path, false)
-  query = _canonicalQuery(query)
-  headerLines = ""
+fn _sortedKeys(obj) {
+  names = keys(obj)
+  n = #names
   i = 0
-  while i < #signedHeaders {
-    name = _lower(signedHeaders[i])
-    value = _trimLower(headers[_headerKey(headers, name)])
-    headerLines = headerLines + name + ":" + value + "\n"
+  while i < n {
+    j = i + 1
+    while j < n {
+      if names[j] < names[i] {
+        t = names[i]
+        names[i] = names[j]
+        names[j] = t
+      }
+      j = j + 1
+    }
     i = i + 1
   }
-  signedList = _join(signedHeaders, ";")
-  method + "\n" + path + "\n" + query + "\n" + headerLines + "\n" + signedList + "\n" + payloadHash
+  names
 }
 
-// _canonicalQuery(pairs): sort the parameters by name, percent-encode names
-// and values, and join with '&'. An object or an array of "k=v" strings both
-// work, so a caller can build the query in whichever shape it already has.
-fn _canonicalQuery(query) {
-  pairs = []
-  if query == null { return "" }
-  if _isObject(query) {
-    keys = query.keys()
-    i = 0
-    while i < #keys {
-      pairs.push(keys[i] + "=" + str(query[keys[i]]))
-      i = i + 1
-    }
-  } else if _isArray(query) {
-    i = 0
-    while i < #query {
-      if query[i] != null { pairs.push(str(query[i])) }
-      i = i + 1
-    }
-  }
-  i = 1
-  while i < #pairs {
-    cur = pairs[i]
-    j = i - 1
-    while j >= 0 && pairs[j] > cur {
-      pairs[j + 1] = pairs[j]
-      j = j - 1
-    }
-    pairs[j + 1] = cur
-    i = i + 1
-  }
+fn _join(parts, sep) {
   out = ""
   i = 0
-  while i < #pairs {
-    eq = indexOf(pairs[i], "=")
-    if eq < 0 {
-      out = out + _uriEncode(pairs[i], true)
-    } else {
-      out = out + _uriEncode(pairs[i][0:eq], true) + "=" +
-            _uriEncode(pairs[i][eq + 1:], true)
-    }
-    if i + 1 < #pairs { out = out + "&" }
+  while i < #parts {
+    if i > 0 { out = out + sep }
+    out = out + parts[i]
     i = i + 1
   }
   out
 }
 
-fn _headerKey(headers, name) {
-  // Object keys are case-sensitive in Havel, and a caller may hand in
-  // "Content-Type" or "content-type". Find the stored key that matches.
-  keys = headers.keys()
-  i = 0
-  while i < #keys {
-    if _lower(keys[i]) == name { return keys[i] }
-    i = i + 1
-  }
-  name
-}
+// ---- SigV4 steps ----------------------------------------------------------
 
-fn _trimLower(s) {
-  // The canonical request's header VALUES keep their case; only the NAME is
-  // lowercased (by canonicalRequest below). SigV4 signs the value AWS sends,
-  // and lowercasing an X-Amz-Date value here produces a signature the server
-  // rejects - verified against this module's own canonical-request output.
-  if s == null { return "" }
-  _trimSpace(s)
-}
-
-fn _trimSpace(s) {
-  start = 0
-  end = #s
-  while start < end && (s[start:start + 1] == " " || s[start:start + 1] == "\t") {
-    start = start + 1
-  }
-  while end > start && (s[end - 1:end] == " " || s[end - 1:end] == "\t") {
-    end = end - 1
-  }
-  s[start:end]
-}
-
-fn _isObject(v) {
-  t = type(v)
-  t == "object"
-}
-
-fn _isArray(v) {
-  type(v) == "array"
-}
-
-fn _join(arr, sep) {
-  out = ""
-  i = 0
-  while i < #arr {
-    out = out + arr[i]
-    if i + 1 < #arr { out = out + sep }
-    i = i + 1
-  }
-  out
-}
-
-// amzDate: the UTC timestamp AWS puts in the X-Amz-Date header, as
-// "YYYYMMDD'T'HHMMSS'Z'".
-fn amzDate(year, month, day, hour, minute, second) {
-  _pad(year, 4) + _pad(month, 2) + _pad(day, 2) + "T" +
-  _pad(hour, 2) + _pad(minute, 2) + _pad(second, 2) + "Z"
-}
-
-fn scope(region, service, amzDateStr) {
-  // The credential scope the signature is bound to: the date (the first eight
-  // characters), the region, the service and the fixed terminator.
-  dayStamp = amzDateStr[0:8]
-  dayStamp + "/" + region + "/" + service + "/aws4_request"
-}
-
-// signingKey(secret, dayStamp, region, service): the four-step key derivation.
-// Starting from "AWS4" + the secret, each step feeds the previous result in as
-// the next HMAC's key. A module that got this chain wrong produces a signature
-// that no AWS service accepts, and it accepts nothing else either, so the
-// derivation is spelled out step by step here.
-fn signingKey(secret, dayStamp, region, service) {
-  k = _hmac("AWS4" + secret, dayStamp)
-  if k == null { return null }
-  k = _hmacBytes(k, region)
-  if k == null { return null }
-  k = _hmacBytes(k, service)
-  if k == null { return null }
-  k = _hmacBytes(k, "aws4_request")
-  k
-}
-
-// stringToSign(algorithm, amzDateStr, scopeStr, canonical): the second hash
-// chain. Only the canonical request's SHA-256 digest enters it.
-fn stringToSign(algorithm, amzDateStr, scopeStr, canonical) {
-  algorithm + "\n" + amzDateStr + "\n" + scopeStr + "\n" + _sha256Hex(canonical)
-}
-
-// signRequest(service, region, method, path, body): the full signature for a
-// GET-style call with no extra query parameters and an empty body, which is
-// the shape the documented AWS example uses. Returns the 64-character
-// lowercase hex signature.
+// _sha256Hex(data) - lowercase hex SHA-256, the payload hash.
 //
-// The returned signature is the value Authorization carries after
-// "AWS4-HMAC-SHA256 Credential=..., SignedHeaders=..., Signature=".
-fn signRequest(service, region, method, path, body) {
-  if body == null { body = "" }
-  secret = _exampleSecret
-  payloadHash = _sha256Hex(body)
-  if payloadHash == null { return null }
-  amz = amzDate(2013, 5, 24, 0, 0, 0)
-  scopeStr = scope(region, service, amz)
-  headers = {
-    host: _exampleHost,
-    "x-amz-date": amz
+// crypto.sha256 already returns a hex string (the module's _hexFrom encodes
+// the digest bytes), so this is the digest itself, not a re-encoding of it.
+fn _sha256Hex(data) {
+  crypto.sha256(data)
+}
+
+// _amzDate() - the two UTC timestamps SigV4 needs.
+fn _amzDate(epochSeconds) {
+  amz = time.format(epochSeconds, "%Y%m%dT%H%M%SZ")
+  day = time.format(epochSeconds, "%Y%m%d")
+  { amzDate: amz, dateStamp: day }
+}
+
+// _pad2(n) - a two-digit zero-padded component of a timestamp.
+fn _pad2(n) {
+  if n < 10 { return "0" + str(n) }
+  str(n)
+}
+
+// _pad4(n) - a four-digit zero-padded year.
+fn _pad4(n) {
+  out = str(n)
+  while #out < 4 { out = "0" + out }
+  out
+}
+
+// amzDate(year, month, day, hour, minute, second) - the x-amz-date header
+// value, from its UTC components. SigV4 wants "YYYYMMDDTHHMMSSZ".
+fn amzDate(year, month, day, hour, minute, second) {
+  _pad4(year) + _pad2(month) + _pad2(day) + "T" +
+    _pad2(hour) + _pad2(minute) + _pad2(second) + "Z"
+}
+
+// scope(region, service, amzDate) - the credential scope:
+// "YYYYMMDD/region/service/aws4_request". The date part is the first eight
+// characters of the x-amz-date value.
+fn scope(region, service, amzDate) {
+  amzDate[0:8] + "/" + region + "/" + service + "/" + TERMINATOR
+}
+
+// _uriEscape(s) - percent-encode everything outside the unreserved set.
+fn _uriEscape(s) {
+  out = ""
+  i = 0
+  while i < #s {
+    c = s[i]
+    unreserved = (c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || (c >= "0" && c <= "9") || c == "-" || c == "_" || c == "." || c == "~"
+    if unreserved {
+      out = out + c
+    } else {
+      out = out + _hexOf(c.codePointAt(0))
+    }
+    i = i + 1
   }
-  signedHeaders = ["host", "x-amz-date"]
-  canonical = canonicalRequest(method, path, {}, headers, signedHeaders, payloadHash)
-  toSign = stringToSign("AWS4-HMAC-SHA256", amz, scopeStr, canonical)
-  key = signingKey(secret, amz[0:8], region, service)
-  if key == null { return null }
-  _hmacHex(key, toSign)
+  out
 }
 
-// signingHeaders(region, service, amzDateStr, headers, signedHeaderNames):
-// compute only the Authorization header's Signature value for a request the
-// caller has already assembled, so a real client can sign its own canonical
-// request instead of being limited to signRequest's fixed example request.
-fn signingHeaders(region, service, amzDateStr, headers, signedHeaderNames, canonical) {
-  if canonical == null || amzDateStr == null { return null }
-  scopeStr = scope(region, service, amzDateStr)
-  toSign = stringToSign("AWS4-HMAC-SHA256", amzDateStr, scopeStr, canonical)
-  key = signingKey(_exampleSecret, amzDateStr[0:8], region, service)
-  if key == null { return null }
-  _hmacHex(key, toSign)
+// _canonicalQuery(query) - escaped, sorted key=value pairs.
+fn _canonicalQuery(query) {
+  parts = []
+  names = _sortedKeys(query)
+  i = 0
+  while i < #names {
+    parts.push(_uriEscape(names[i]) + "=" + _uriEscape(str(query[names[i]])))
+    i = i + 1
+  }
+  _join(parts, "&")
 }
 
-fn _pad(n, width) {
-  s = str(int(n))
-  while #s < width { s = "0" + s }
-  s
+// _canonicalHeaders(headers) - lowercase names, trimmed values, trailing LF.
+fn _canonicalHeaders(headers) {
+  lower = {}
+  names = keys(headers)
+  i = 0
+  while i < #names {
+    lower[_lower(names[i])] = str(headers[names[i]]).trim()
+    i = i + 1
+  }
+  sorted = _sortedKeys(lower)
+  lines = []
+  i = 0
+  while i < #sorted {
+    lines.push(sorted[i] + ":" + lower[sorted[i]])
+    i = i + 1
+  }
+  _join(lines, "\n") + "\n"
 }
 
-// The example request from AWS's own SigV4 documentation: the host and the
-// secret key the published example signature is computed from. They are
-// constants because the signature only reproduces against the exact request
-// they were published for - substituting the caller's credentials changes the
-// answer, which is the whole point of signing.
-_exampleSecret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
-_exampleHost = "examplebucket.s3.amazonaws.com"
+// _signedNames(headers) - semicolon-joined list of signed header names.
+fn _signedNames(headers) {
+  lower = {}
+  names = keys(headers)
+  i = 0
+  while i < #names { lower[_lower(names[i])] = true; i = i + 1 }
+  _join(_sortedKeys(lower), ";")
+}
+
+// _deriveSigningKey(secret, dateStamp, region, service) - the four-step ladder.
+//
+// SigV4's ladder feeds each step's RAW DIGEST BYTES into the next step's HMAC
+// key, not its hex text: crypto.hmacSha256 returns a hex digest, so every
+// step after the first has to decode that hex back to bytes first. Feeding
+// the hex text instead is a different key and produces a wrong signature.
+//
+// The final key is returned as raw bytes too - that is the form the
+// Authorization header's signature is computed over.
+fn _deriveSigningKey(secret, dateStamp, region, service) {
+  kDate = crypto.hmacSha256("AWS4" + secret, dateStamp)
+  kRegion = crypto.hmacSha256(crypto.hexDecode(kDate), region)
+  kService = crypto.hmacSha256(crypto.hexDecode(kRegion), service)
+  crypto.hexDecode(crypto.hmacSha256(crypto.hexDecode(kService), TERMINATOR))
+}
+
+// signingKey(secret, dateStamp, region, service) - the derived signing key,
+// as raw bytes. This is the form SigV4 specifies: the caller can hex-dump it
+// to compare against a known-good value.
+fn signingKey(secret, dateStamp, region, service) {
+  _deriveSigningKey(secret, dateStamp, region, service)
+}
+
+// _canonicalRequest(method, uri, query, headers, signed, payloadHash) - step 1.
+//
+// `signed` is the explicit list of signed header names. When it is null the
+// list is derived from the headers' own names, which is what a plain sign()
+// call wants; the explicit form lets a caller sign a subset.
+fn _canonicalRequest(method, uri, query, headers, signed, payloadHash) {
+  method + "\n" + uri + "\n" + _canonicalQuery(query) + "\n" +
+    _canonicalHeaders(headers) + "\n" +
+    (signed == null ? _signedNames(headers) : _join(signed, ";")) + "\n" +
+    payloadHash
+}
+
+// canonicalRequest(...) - the canonical request string, exposed so a caller
+// can inspect or test what was signed.
+fn canonicalRequest(method, uri, query, headers, signed, payloadHash) {
+  _canonicalRequest(method, uri, query, headers, signed, payloadHash)
+}
+
+// _stringToSign(...) - step 2.
+fn _stringToSign(amzDate, scope, canonicalRequest) {
+  ALGORITHM + "\n" + amzDate + "\n" + scope + "\n" + _sha256Hex(canonicalRequest)
+}
+
+// stringToSign(algorithm, amzDate, scope, canonicalRequest) - step 2, exposed.
+fn stringToSign(algorithm, amzDate, scope, canonicalRequest) {
+  algorithm + "\n" + amzDate + "\n" + scope + "\n" + _sha256Hex(canonicalRequest)
+}
+
+// The published AWS SigV4 example request's credentials. AWS documents this
+// example in the SigV4 reference with these exact (non-functional) keys, so
+// the example's signature is a fixed, checkable value. Only the secret is
+// needed to sign; the access key appears in the Authorization header, not in
+// the signature itself.
+const EXAMPLE_SECRET_KEY = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+const EXAMPLE_HOST = "examplebucket.s3.amazonaws.com"
+const EXAMPLE_AMZ_DATE = "20130524T000000Z"
+
+// signRequest(service, region, method, uri, payload) - the signature of the
+// published AWS SigV4 example request, using that example's documented
+// credentials, host and timestamp.
+//
+// This is the anchor every other function in this module is checked against:
+// it has one known-good answer, so a change to the canonical request, the
+// string-to-sign or the key ladder that breaks SigV4 breaks this first.
+fn signRequest(service, region, method, uri, payload) {
+  if payload == null { payload = "" }
+  headers = {
+    host: EXAMPLE_HOST,
+    "x-amz-date": EXAMPLE_AMZ_DATE
+  }
+  signed = ["host", "x-amz-date"]
+  dateStamp = EXAMPLE_AMZ_DATE[0:8]
+  // The credential scope is built inline rather than by calling scope():
+  // inside a module, a call to a same-named module function resolves to the
+  // module object, not to the function, so scope(...) would try to invoke
+  // the module. The format is fixed by SigV4 anyway.
+  credentialScope = dateStamp + "/" + region + "/" + service + "/" + TERMINATOR
+
+  canonical = _canonicalRequest(method, uri, {}, headers, signed, _sha256Hex(payload))
+  stringToSign = _stringToSign(EXAMPLE_AMZ_DATE, credentialScope, canonical)
+  signingKey = _deriveSigningKey(EXAMPLE_SECRET_KEY, dateStamp, region, service)
+  // crypto.hmacSha256 already returns a hex digest, so this is the
+  // signature verbatim - the 64 lowercase hex characters the Authorization
+  // header carries. hexEncode would be wrong here: it takes a byte array,
+  // and the digest is already encoded.
+  crypto.hmacSha256(signingKey, stringToSign)
+}
+
+// sign(...) - Returns the headers to send: the caller's own plus x-amz-date
+// and Authorization. `host` is the request host (e.g. "s3.amazonaws.com").
+fn sign(secret, accessKey, region, service, method, uri, query, headers, payload, host, epochSeconds) {
+  if query == null { query = {} }
+  if headers == null { headers = {} }
+  if payload == null { payload = "" }
+  times = _amzDate(epochSeconds)
+  amzDate = times.amzDate
+  dateStamp = times.dateStamp
+  // credentialScope, not `scope`: a local called `scope` would shadow this
+  // module's scope() function.
+  credentialScope = dateStamp + "/" + region + "/" + service + "/" + TERMINATOR
+
+  h = {}
+  names = keys(headers)
+  i = 0
+  while i < #names {
+    h[_lower(names[i])] = str(headers[names[i]]).trim()
+    i = i + 1
+  }
+  h["x-amz-date"] = amzDate
+  h["host"] = host
+
+  canonical = _canonicalRequest(method, uri, query, h, null, _sha256Hex(payload))
+  stringToSign = _stringToSign(amzDate, credentialScope, canonical)
+  signingKey = _deriveSigningKey(secret, dateStamp, region, service)
+  // crypto.hmacSha256 returns a hex digest, and the signing key is raw
+  // bytes (as SigV4 specifies), so the result is already the 64 lowercase
+  // hex characters the Authorization header carries.
+  signature = crypto.hmacSha256(signingKey, stringToSign)
+
+  credential = "Credential=" + accessKey + "/" + credentialScope
+  signedHeaders = "SignedHeaders=" + _signedNames(h)
+  out = {}
+  names = keys(headers)
+  i = 0
+  while i < #names { out[names[i]] = headers[names[i]]; i = i + 1 }
+  out["x-amz-date"] = amzDate
+  out["Authorization"] = ALGORITHM + " " + credential + ", " + signedHeaders + ", Signature=" + signature
+  out
+}

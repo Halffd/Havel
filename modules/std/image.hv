@@ -6,7 +6,8 @@
 // Havel layer that makes them usable as a pipeline rather than as twenty
 // separate calls:
 //
-//   * a handle-based Img class with an operator-style API
+//   * handle-based operations with the channel count tracked on the Havel
+//     side, so a pipeline can read the dimensions without a host round trip
 //   * multi-step pipelines: read -> resize -> filter -> write, as one call
 //   * ramps, boxes and masks built in Havel, so a script can synthesise an
 //     image without a file
@@ -17,50 +18,41 @@
 
 use "math"
 
-// ============================================================
-// Img — a handle to a pixel buffer owned by the host
-// ============================================================
-
-class Img {
-  w, h, channels, handle
-
-  fn @(handle, w, h, channels) {
-    @handle = handle
-    @w = w
-    @h = h
-    @channels = channels
-  }
-
-  // width/height/channels as fields on the Havel side too, so a pipeline can
-  // read the dimensions without a host round trip
-  fn width() { @w }
-
-  fn height() { @h }
-
-  fn channels() { @channels }
-
-  fn info() {
-    {
-      width: @w,
-      height: @h,
-      channels: @channels
-    }
-  }
-}
-
 // ------------------------------------------------------------
 // construction
 // ------------------------------------------------------------
 
-// create(w, h, channels): an empty image. channels 1 = gray, 3 = RGB, 4 = RGBA.
+// The logical channel count of each image this module created, keyed by the
+// host handle.
+//
+// The host's buffer is always RGBA - that is what the pixel codec produces
+// and what the pixel read/write path understands - but a script asks for an
+// image with a channel count (1 = gray), and the module reports back the
+// count the caller asked for, not the buffer's storage format. The
+// Img class above carried exactly this metadata; keeping it here means the
+// bare-function API carries it too.
+_channels = {}
+
+// create(w, h, channels): a BLACK image.
+//
+// `channels` is the logical channel count the caller asks for (1 = gray,
+// 3 = RGB, 4 = RGBA); the host buffer underneath is RGBA either way, so a
+// 1-channel image still stores an independent value per colour channel and
+// the module's own luminance policy (which weighs r, g and b separately)
+// stays meaningful.
+//
+// The fill is BLACK: an untouched pixel must read back as 0 in every
+// channel, which is what a caller writing a fixture expects.
 fn create(w, h, channels = 1) {
-  image.create(w, h, channels)
+  img = image.create(w, h, 0, 0, 0, 255)
+  _channels[img] = channels
+  img
 }
 
 // ramp(w, h): a horizontal luminance ramp from 0 to 255, in Havel. Useful as a
 // filter input and as a fixture that needs no file.
 fn ramp(w, h = 1, channels = 1) {
-  img = image.create(w, h, channels)
+  img = create(w, h, channels)
   x = 0
   while x < w {
     v = 255
@@ -79,40 +71,52 @@ fn ramp(w, h = 1, channels = 1) {
 // transforms (each returns a NEW image; the input is untouched)
 // ------------------------------------------------------------
 
+// _carry(src, dst): copy the logical channel count of src onto dst, for a
+// transform that produces a new handle from an old one.
+fn _carry(src, dst) {
+  if _channels.has(src) { _channels[dst] = _channels[src] }
+  dst
+}
+
 fn resize(img, w, h) {
-  image.resize(img, w, h)
+  _carry(img, image.resize(img, w, h))
 }
 
 fn crop(img, x, y, w, h) {
-  image.crop(img, x, y, w, h)
+  _carry(img, image.crop(img, x, y, w, h))
 }
 
 fn rotate(img, degrees) {
-  image.rotate(img, degrees)
+  _carry(img, image.rotate(img, degrees))
 }
 
 fn flip(img, horizontal = true) {
-  image.flip(img, horizontal)
+  _carry(img, image.flip(img, horizontal))
 }
 
+// grayscale produces a single-channel image by definition.
 fn grayscale(img) {
-  image.grayscale(img)
+  out = image.grayscale(img)
+  _channels[out] = 1
+  out
 }
 
 fn blur(img, radius = 1) {
-  image.blur(img, radius)
+  _carry(img, image.blur(img, radius))
 }
 
 fn edges(img) {
-  image.edges(img)
+  out = image.edges(img)
+  _channels[out] = 1
+  out
 }
 
 fn threshold(img, value) {
-  image.threshold(img, value)
+  _carry(img, image.threshold(img, value))
 }
 
 fn blend(a, b, alpha = 0.5) {
-  image.blend(a, b, alpha)
+  _carry(a, image.blend(a, b, alpha))
 }
 
 fn matchTemplate(img, tmpl) {
@@ -145,7 +149,13 @@ fn width(img) { image.width(img) }
 
 fn height(img) { image.height(img) }
 
-fn channels(img) { image.channels(img) }
+// channels(img): the logical channel count. For an image this module
+// created, that is the count the caller asked for; for any other handle
+// (one loaded from a file, say) it is the host's own count.
+fn channels(img) {
+  if _channels.has(img) { return _channels[img] }
+  image.channels(img)
+}
 
 // toRGBA: the image's pixels as a flat RGBA array, in Havel order (row-major).
 // The host returns its own buffer; this is the shape a Havel script wants.
@@ -158,7 +168,11 @@ fn toRGBA(img) {
 // ------------------------------------------------------------
 
 fn load(path) {
-  image.load(path)
+  img = image.load(path)
+  // A loaded image carries the host's own channel count: nothing was
+  // requested, so there is no requested count to remember.
+  if img != null { _channels[img] = image.channels(img) }
+  img
 }
 
 fn save(img, path) {
@@ -170,6 +184,9 @@ fn info(path) {
 }
 
 fn release(img) {
+  // Drop the tracked count with the handle: a released handle's number can
+  // be reused by the host, and a stale entry would report the wrong count.
+  _channels.erase(img)
   image.release(img)
 }
 
@@ -200,7 +217,10 @@ fn contact(images, cols = 2, gap = 0) {
   }
   outW = cols * cellW + (cols - 1) * gap
   outH = rows * cellH + (rows - 1) * gap
-  out = image.create(outW, outH, 3)
+  // BLACK canvas. The host's image.create takes a fill colour
+  // (w, h, r, g, b, a), so this is an explicit black fill - not a channel
+  // count. The cells are pasted over it; the gaps stay black.
+  out = image.create(outW, outH, 0, 0, 0, 255)
   i = 0
   while i < n {
     src = images[i]

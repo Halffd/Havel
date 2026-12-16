@@ -476,12 +476,11 @@ std::vector<std::string> VM::getHostObjectKeys(ObjectRef object_ref) {
   auto *object = heap_.object(object_ref.id);
   if (!object)
     return {};
-  std::vector<std::string> keys;
-  keys.reserve(object->size());
-  for (const auto &[key, value] : *object) {
-    keys.push_back(key);
-  }
-  return keys;
+  // getKeys() honours the object's ordering contract: a sorted object
+  // reports its keys in sorted order, an unsorted one (`!{}`) in insertion
+  // order. Iterating the raw unordered_map here reported hash order for
+  // BOTH, so `!{}` objects silently lost their insertion order.
+  return object->getKeys();
 }
 
 std::vector<std::pair<std::string, Value>> VM::getHostObjectEntries(ObjectRef object_ref) {

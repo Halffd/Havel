@@ -80,8 +80,13 @@ class Mat {
 fn dot(a, b) {
   // a: h x k, b: k x w, out: h x w
   h = #a
-  k = #a[0]
-  w = #b[0]
+  // An empty operand has no rows, so there is no row 0 to measure. The
+  // dimensions are then zero, not an error: dotting with an empty inner
+  // dimension gives zero-width rows.
+  k = 0
+  if h > 0 { k = #a[0] }
+  w = 0
+  if #b > 0 { w = #b[0] }
   rows = []
   i = 0
   while i < h {
@@ -105,7 +110,9 @@ fn dot(a, b) {
 // transpose(a): transpose a nested matrix.
 fn transpose(a) {
   h = #a
-  w = #a[0]
+  // An empty matrix has no row 0 to measure; its transpose is empty too.
+  w = 0
+  if h > 0 { w = #a[0] }
   out = []
   j = 0
   while j < w {

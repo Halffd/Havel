@@ -467,25 +467,99 @@ fn hash(data, outLen) { blake2b(data, outLen) }
 
 // =================== HMAC-SHA256 ===================
 
+// HMAC_SHA256_KEYBYTES - libsodium's crypto_auth_hmacsha256 takes a key of
+// exactly this length and IGNORES the key length argument: it always reads
+// 32 bytes from the key pointer. Passing a shorter buffer therefore reads
+// 32 bytes of whatever follows it in memory and produces a digest that
+// depends on the allocator, not on the key.
+//
+// It is also not RFC 2104's HMAC for a key of any other length: libsodium
+// fixes the key at 32 bytes, while RFC 2104 uses a 64-byte key block (the
+// SHA-256 block size), hashing a key longer than that down and zero-padding
+// a shorter one.
+//
+// So the fixed-length case - a 32-byte key - uses libsodium directly, and
+// every other key length uses _hmacRfc2104 below, which is RFC 2104 written
+// out in Havel over this module's own sha256.
+HMAC_SHA256_KEYBYTES = 32
+HMAC_SHA256_BLOCKBYTES = 64
+
+// _keyBytes(key) - the key as a byte array: an array passes through, a
+// string becomes its UTF-8 bytes.
+fn _keyBytes(key) {
+  if type(key) == "array" { return key }
+  bytes = []
+  i = 0
+  while i < #key {
+    bytes.push(key.codePointAt(i))
+    i = i + 1
+  }
+  bytes
+}
+
+// _hmacRfc2104(keyBytes, dataBytes) - HMAC-SHA256 as RFC 2104 defines it.
+//
+//   K' = key padded with zeros to the 64-byte block (or hashed down to it)
+//   HMAC(K', m) = H((K' ^ opad) || H((K' ^ ipad) || m))
+//
+// The two padded key blocks are computed here; the hashing is this module's
+// sha256, which is libsodium's.
+fn _hmacRfc2104(keyBytes, dataBytes) {
+  if #keyBytes > HMAC_SHA256_BLOCKBYTES {
+    keyBytes = hexDecode(sha256(keyBytes))
+  }
+  block = keyBytes
+  i = #block
+  while i < HMAC_SHA256_BLOCKBYTES {
+    block.push(0)
+    i = i + 1
+  }
+
+  ipad = []
+  opad = []
+  i = 0
+  while i < HMAC_SHA256_BLOCKBYTES {
+    ipad.push(block[i] ^ 0x36)
+    opad.push(block[i] ^ 0x5c)
+    i = i + 1
+  }
+
+  inner = sha256(ipad + dataBytes)
+  if inner == null { return null }
+  outer = sha256(opad + hexDecode(inner))
+  outer
+}
+
 fn hmacSha256(key, data) {
   if !_ensureFfi() { return null }
-  kp = _toBuf(key)
-  dp = _toBuf(data)
-  if kp[0] == 0 || dp[0] == 0 {
-    if kp[0] != 0 { ffi.free(kp[0]) }
-    if dp[0] != 0 { ffi.free(dp[0]) }
-    return null
+
+  keyBytes = _keyBytes(key)
+  dataBytes = _keyBytes(data)
+
+  // The 32-byte key is the one case libsodium's fixed-length HMAC computes
+  // correctly, and it is the common case for a crypto library caller.
+  if #keyBytes == HMAC_SHA256_KEYBYTES {
+    kp = _toBuf(keyBytes)
+    dp = _toBuf(dataBytes)
+    if kp[0] == 0 || dp[0] == 0 {
+      if kp[0] != 0 { ffi.free(kp[0]) }
+      if dp[0] != 0 { ffi.free(dp[0]) }
+      return null
+    }
+    out = _alloc(64)
+    if out == 0 { ffi.free(kp[0]); ffi.free(dp[0]); return null }
+    rc = ffi.call(_sym.crypto_auth_hmacsha256, "int32", _t_ppupu,
+              out, dp[0], dp[1], kp[0], kp[1])
+    if rc != 0 { ffi.free(out); ffi.free(dp[0]); ffi.free(kp[0]); return null }
+    result = _hexFrom(out, 32)
+    ffi.free(out)
+    ffi.free(dp[0])
+    ffi.free(kp[0])
+    return result
   }
-  out = _alloc(64)
-  if out == 0 { ffi.free(kp[0]); ffi.free(dp[0]); return null }
-  rc = ffi.call(_sym.crypto_auth_hmacsha256, "int32", _t_ppupu,
-            out, dp[0], dp[1], kp[0], kp[1])
-  if rc != 0 { ffi.free(out); ffi.free(dp[0]); ffi.free(kp[0]); return null }
-  result = _hexFrom(out, 32)
-  ffi.free(out)
-  ffi.free(dp[0])
-  ffi.free(kp[0])
-  result
+
+  // Any other key length: RFC 2104, computed here.
+  _hmacRfc2104(keyBytes, dataBytes)
 }
 
 // =================== Symmetric Encryption ===================

@@ -37,16 +37,15 @@ inline void trackMediaConnection(const std::shared_ptr<MediaConnectionOwner> &ow
         }
         mediaOwners().clear();
       }
-      // Every connection is unref'd BEFORE dbus_shutdown invalidates the
-      // process-wide DBus generation. MediaService and MediaControl are both
-      // constructed repeatedly, so one flag per service is not enough.
+      // Release our references, but never call dbus_shutdown(): QtDBus has
+      // independent references and unrefs them after this cleanup. Shutdown
+      // bumps libdbus's generation and turns that later unref into an abort.
       for (const auto &current : live) {
         if (current->owned.exchange(false)) {
           dbus_connection_set_exit_on_disconnect(current->connection, FALSE);
           dbus_connection_unref(current->connection);
         }
       }
-      dbus_shutdown();
     });
   });
   std::lock_guard lock(mediaOwnerMutex());

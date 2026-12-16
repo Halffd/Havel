@@ -3391,7 +3391,16 @@ add_havel_module_plugin(system_monitor  ${CMAKE_SOURCE_DIR}/src/modules/system_m
 # plugin builds everywhere; its Qt slice compiles only when the Qt
 # backend exists. Same gate as the main targets use.
 add_havel_module_plugin(ui           ${CMAKE_SOURCE_DIR}/src/modules/ui/UIModule.cpp
-  EXTRA_DEFS $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:HAVE_QT_EXTENSION>)
+  EXTRA_DEFS $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:HAVE_QT_EXTENSION>
+              $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:QT_NO_KEYWORDS>)
+# host/ui/NativeBackend.hpp declares emit()/signals-free members as ordinary
+# identifiers and includes x11.h, whose `Bool` macro collides with Qt's
+# QJsonValue::Bool enum. Qt_NO_KEYWORDS keeps X11's Bool visible here.
+# havel_gui (src/extensions/gui/*, incl. AltTab.hpp `public slots:`) is a
+# separate target and keeps Qt keywords enabled, so it is untouched.
+target_compile_definitions(havel_core PRIVATE
+  $<$<AND:$<BOOL:${QT_BACKEND_AVAILABLE}>,$<BOOL:${ENABLE_QT_UI_BACKEND}>>:QT_NO_KEYWORDS>
+)
 add_havel_module_plugin(wayland ${CMAKE_SOURCE_DIR}/src/havel-lang/stdlib/WaylandModule.cpp)
 target_include_directories(havel_mod_wayland PRIVATE
     ${CMAKE_BINARY_DIR}/generated/wayland

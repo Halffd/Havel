@@ -117,9 +117,9 @@ std::string writeTemplatePpm(bool transparentPixel = false) {
                 body.push_back(2);
                 body.push_back(3);
             } else {
-                body.push_back(static_cast<char>(patternChannel(screenX, screenY, 0)));
-                body.push_back(static_cast<char>(patternChannel(screenX, screenY, 1)));
                 body.push_back(static_cast<char>(patternChannel(screenX, screenY, 2)));
+                body.push_back(static_cast<char>(patternChannel(screenX, screenY, 1)));
+                body.push_back(static_cast<char>(patternChannel(screenX, screenY, 0)));
             }
         }
     }
@@ -251,7 +251,7 @@ TEST_F(PixelProviderTest, ImageSearchIgnoresTransparentTemplatePixels) {
     ASSERT_FALSE(templatePath.empty());
     havel::ImageSearchOptions options;
     options.hasTransparency = true;
-    options.transparency = havel::Color(3, 2, 1);
+    options.transparency = havel::Color(1, 2, 3);
 
     const havel::ImageMatch match =
         havel::PixelAutomation{}.imageSearch(templatePath, {}, options);

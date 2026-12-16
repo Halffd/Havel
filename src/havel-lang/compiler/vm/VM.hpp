@@ -674,6 +674,7 @@ public:
   std::atomic<bool> jit_yield_requested_{false}; // Scheduler sets this to preempt JIT
   std::function<void()>
       yield_callback_; // Called periodically to allow scheduler goroutine processing
+  std::vector<std::function<void()>> shutdown_callbacks_;
 
   // Track main script goroutine ID for SLEEP handling in simple execute()
   uint32_t main_script_goroutine_id_ = UINT32_MAX;
@@ -1737,6 +1738,9 @@ public:
     return jit_yield_requested_.exchange(false, std::memory_order_acq_rel);
   }
   void setYieldCallback(std::function<void()> cb) { yield_callback_ = std::move(cb); }
+  void registerShutdownCallback(std::function<void()> cb) {
+    if (cb) shutdown_callbacks_.push_back(std::move(cb));
+  }
   bool hasYieldCallback() const { return static_cast<bool>(yield_callback_); }
   void setHotTraceCallback(HotTraceCallback cb) { hot_trace_cb_ = std::move(cb); }
   bool hasHotTraceCallback() const { return static_cast<bool>(hot_trace_cb_); }
@@ -2705,6 +2709,15 @@ bool isNamespaceObjectGlobal(uint32_t obj_id) const {
         token = next_pending_token_++;
         pending_host_calls_[token] = PendingHostCall{std::forward<LiftFn>(lift)};
       }
+      if (std::getenv("HAVEL_TRACE_PENDING")) {
+        ::havel::error("[VM] pending-create token={} fiber={} gid={} fn={}",
+                       token,
+                       static_cast<const void *>(current_executing_fiber_),
+                       sched->current() ? sched->current()->id : 0,
+                       frame_count_ > 0 && frame_arena_[frame_count_ - 1].function
+                           ? frame_arena_[frame_count_ - 1].function->name
+                           : std::string("<none>"));
+      }
       auto *eq = event_queue_;
       eq->postToWorker([eq, token, job = std::forward<JobFn>(job)]() {
         // ---- worker thread: C++ in, C++ out, no VM/Value access ----
@@ -2742,7 +2755,7 @@ bool isNamespaceObjectGlobal(uint32_t obj_id) const {
       if (!stack.empty() && stack.back().isPending()) {
         ::havel::error("[VM] Pending host-call result outside goroutine "
                        "context; check runBlockingHostCall preconditions "
-                       "(sched={}, fiber={}, frames={}, fn={}, gid={})",
+                       "(sched={}, fiber={}, frames={}, fn={}, gid={}, token={})",
                        static_cast<const void *>(scheduler_),
                        static_cast<const void *>(current_executing_fiber_),
                        frame_count_,
@@ -2751,7 +2764,8 @@ bool isNamespaceObjectGlobal(uint32_t obj_id) const {
                            : std::string("<none>"),
                        scheduler_ && scheduler_->current()
                            ? scheduler_->current()->id
-                           : 0);
+                           : 0,
+                       stack.back().asPendingToken());
         stack.back() = Value::makeNull();
       }
       return false;

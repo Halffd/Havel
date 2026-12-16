@@ -1123,6 +1123,9 @@ void registerUIModule(const compiler::VMApi &api) {
         if (cb) cb();
       }
     });
+    vm.registerShutdownCallback([&guiThread]() {
+      guiThread.setIdleCallback(nullptr);
+    });
   }
 #endif
 

@@ -90,6 +90,7 @@ private:
     std::condition_variable queueCondition_;
     std::queue<std::function<void()>> taskQueue_;
     
+    std::mutex idleMutex_;
     std::function<void()> idleCallback_;
     std::atomic<bool> idleCallbackSet_{false};
 

@@ -83,6 +83,10 @@ void GuiThreadManager::runGuiThread(int argc, char* argv[]) {
     QObject::connect(&timer, &QTimer::timeout, [this]() {
         processPendingTasks();
         
+        // The VM shutdown callback takes the same lock before clearing this
+        // function. A callback already in flight finishes before VM teardown;
+        // no later timeout can dereference a dead VM.
+        std::lock_guard<std::mutex> lock(idleMutex_);
         if (idleCallbackSet_.load()) {
             idleCallback_();
         }
@@ -171,6 +175,7 @@ void GuiThreadManager::postTaskVoid(std::function<void()> task) {
 }
 
 void GuiThreadManager::setIdleCallback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(idleMutex_);
     idleCallback_ = std::move(cb);
     idleCallbackSet_.store(static_cast<bool>(idleCallback_));
 }

@@ -363,6 +363,15 @@ std::chrono::steady_clock::time_point lastWheelDownTime{};
   // Event loop synchronization
   std::atomic<bool> eventLoopReady_{false};
 
+  // Stall watchdog: the event thread heartbeats each iteration and tags the
+  // phase it is in. A watchdog thread (Start/Stop lifecycle) logs when the
+  // heartbeat stops, so a hotkey stall under load names its wedge instead
+  // of being guessed at. Milliseconds since steady_clock epoch.
+  std::atomic<int64_t> loopHeartbeatMs_{0};
+  std::atomic<int> loopPhase_{0}; // 1=input-drain 2=executeFrame 3=poll 4=recheck
+  std::thread watchdogThread_;
+  void WatchdogLoop();
+
   // HotkeyExecutor for thread-safe callback execution
 HotkeyExecutor *hotkeyExecutor = nullptr;
 ExecutorMode executorMode_ = ExecutorMode::Scheduler;

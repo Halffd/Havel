@@ -361,12 +361,60 @@ bool EventListener::Start(const std::vector<std::string> &devicePaths, bool grab
     }
   }
 
+  // Start the stall watchdog after the event thread is running. It only
+  // logs; it never touches input state, so it is safe even while the event
+  // thread is wedged (which is exactly when we need its report).
+  loopHeartbeatMs_.store(0);
+  watchdogThread_ = std::thread(&EventListener::WatchdogLoop, this);
+
   return true;
+}
+
+void EventListener::WatchdogLoop() {
+  // Reports a wedged event loop within a few seconds. The phases are set by
+  // EventLoop(): 1=input-drain 2=executeFrame 3=poll 4=recheck.
+  constexpr int64_t STALL_MS = 3000;
+  constexpr int64_t REPORT_EVERY_MS = 5000;
+  int64_t lastReportMs = 0;
+  while (running.load() && !shutdown.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    int64_t hb = loopHeartbeatMs_.load(std::memory_order_acquire);
+    if (hb == 0)
+      continue;
+    int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count();
+    int64_t stalled = now - hb;
+    if (stalled < STALL_MS)
+      continue;
+    if (now - lastReportMs < REPORT_EVERY_MS)
+      continue;
+    lastReportMs = now;
+    int phase = loopPhase_.load(std::memory_order_acquire);
+    const char *phaseName = phase == 1   ? "input-drain"
+                            : phase == 2 ? "executeFrame(VM)"
+                            : phase == 3 ? "poll"
+                            : phase == 4 ? "device-recheck"
+                                         : "unknown";
+    ::havel::warn(
+        "[EventListener] STALL: no event-loop iteration for {}ms in phase={} "
+        "({}); hotkeys cannot fire while this lasts. If this repeats under "
+        "load, the named phase is the wedge.",
+        stalled, phase, phaseName);
+  }
 }
 
 void EventListener::Stop() {
   running.store(false);
   shutdown.store(true);
+
+  if (watchdogThread_.joinable()) {
+    if (watchdogThread_.get_id() == std::this_thread::get_id()) {
+      watchdogThread_.detach();
+    } else {
+      watchdogThread_.join();
+    }
+  }
 
   if (shutdownFd >= 0) {
     uint64_t val = 1;
@@ -794,7 +842,12 @@ void EventListener::EventLoop() {
   eventLoopReady_.store(false);
   auto lastDeviceRecheck = std::chrono::steady_clock::now();
   while (running.load() && !shutdown.load()) {
+    loopHeartbeatMs_.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count(),
+                           std::memory_order_release);
     // Poll input events non-blocking
+    loopPhase_.store(1, std::memory_order_release);
     if (backend_) {
       backend_->OnFdsReady({}); // Drain pending inputs
     }
@@ -826,6 +879,7 @@ void EventListener::EventLoop() {
     }
 
     if (executionEngine) {
+      loopPhase_.store(2, std::memory_order_release);
       if (modules_)
         modules_->checkTimers();
       executionEngine->executeFrame();
@@ -847,6 +901,7 @@ void EventListener::EventLoop() {
     }
 
     // Blocking PollRound() for input + scheduler events
+    loopPhase_.store(3, std::memory_order_release);
     PollRound(10);
     if (deferredSendFlush_)
       deferredSendFlush_();
@@ -864,6 +919,7 @@ void EventListener::EventLoop() {
       auto now = std::chrono::steady_clock::now();
       if (now - lastDeviceRecheck >= std::chrono::seconds(5)) {
         lastDeviceRecheck = now;
+        loopPhase_.store(4, std::memory_order_release);
         if (backend_) {
           backend_->RecheckDevices();
         }

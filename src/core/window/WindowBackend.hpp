@@ -99,6 +99,13 @@ public:
   // before re-evaluating window-reading conditions. Inert default: a
   // backend without a cache has nothing to drop.
   virtual void invalidateActiveWindowCache() {}
+  // Nonblocking refresh request (X11: coalesced onto a worker). Default
+  // no-op: backends without an async path keep their synchronous behavior.
+  virtual void requestActiveWindowRefresh() {}
+  // Whether the active-window cache reflects the latest focus event. The
+  // conditional-hotkey gate fails CLOSED for window-dependent conditions
+  // when this is false. Default true (no async tracking).
+  virtual bool activeWindowGateFresh() const { return true; }
   // Window hierarchy and introspection. Optional: backends that cannot
   // provide them keep the inert defaults (0 / empty), which callers surface
   // as 0 / null / empty rather than errors.

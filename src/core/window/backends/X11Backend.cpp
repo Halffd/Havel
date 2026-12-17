@@ -17,6 +17,17 @@ X11Backend::X11Backend() {
 }
 
 X11Backend::~X11Backend() {
+  {
+    std::lock_guard lock(refreshMutex_);
+    refreshStop_ = true;
+  }
+  refreshCv_.notify_all();
+  if (refreshThread_.joinable())
+    refreshThread_.join();
+  if (eventDisplay_) {
+    XCloseDisplay(eventDisplay_);
+    eventDisplay_ = nullptr;
+  }
   shutdown();
 }
 
@@ -72,11 +83,132 @@ std::optional<X11Backend::ActiveWindowContext> X11Backend::GetActiveWindowContex
   return ActiveWindowContext{display, root, activeWindowId};
 }
 
+void X11Backend::setupEventWatchLocked() {
+  if (eventWatchReady_ || refreshHookForTest_)
+    return;
+  const char *name = std::getenv("DISPLAY");
+  if (!name || !*name)
+    return; // headless: request-driven refreshes still work
+  eventDisplay_ = XOpenDisplay(name);
+  if (!eventDisplay_)
+    return;
+  eventRoot_ = DefaultRootWindow(eventDisplay_);
+  Atom activeAtom = XInternAtom(eventDisplay_, "_NET_ACTIVE_WINDOW", x11::XFalse);
+  if (eventRoot_ && activeAtom != x11::XNone) {
+    XSelectInput(eventDisplay_, eventRoot_, PropertyChangeMask);
+    XFlush(eventDisplay_);
+    eventWatchReady_ = true;
+  }
+}
+
+bool X11Backend::drainFocusEventsLocked() {
+  if (!eventWatchReady_ || !eventDisplay_)
+    return false;
+  bool changed = false;
+  Atom activeAtom = XInternAtom(eventDisplay_, "_NET_ACTIVE_WINDOW", x11::XFalse);
+  while (XPending(eventDisplay_) > 0) {
+    XEvent ev;
+    XNextEvent(eventDisplay_, &ev);
+    if (ev.type == x11::XPropertyNotify && ev.xproperty.atom == activeAtom) {
+      ++focusSerial_;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 void X11Backend::invalidateActiveWindowCache() {
-  activeCache_ = ActiveWindowCache{};
+  // Mark stale and kick an ASYNC refresh. The last-known id/title/class
+  // are deliberately NOT cleared: clearing them made every conditional
+  // read flap to "no active window" until the query returned, which is
+  // what used to disarm every conditional hotkey on a transient X11
+  // failure. Freshness for gate decisions is reported separately by
+  // activeWindowGateFresh().
+  activeCache_.lastUpdate = std::chrono::steady_clock::time_point{};
+  requestActiveWindowRefresh();
+}
+
+void X11Backend::requestActiveWindowRefresh() {
+  {
+    std::lock_guard lock(refreshMutex_);
+    if (refreshRequested_ || refreshInFlight_ || refreshStop_)
+      return;
+    refreshRequested_ = true;
+    if (!refreshThread_.joinable())
+      refreshThread_ = std::thread(&X11Backend::refreshWorkerMain, this);
+  }
+  refreshCv_.notify_one();
+}
+
+bool X11Backend::activeWindowGateFresh() const {
+  std::lock_guard lock(refreshMutex_);
+  // Fresh means: the cache was published after the most recent focus event
+  // and no refresh is currently in flight. Age alone is NOT a criterion -
+  // an old cache is still correct while no focus event has occurred.
+  return !refreshInFlight_ && cacheSerial_ == focusSerial_ &&
+         activeCache_.lastUpdate != std::chrono::steady_clock::time_point{};
+}
+
+void X11Backend::setActiveWindowRefreshHookForTest(std::function<void()> fn) {
+  std::lock_guard lock(refreshMutex_);
+  refreshHookForTest_ = std::move(fn);
+}
+
+void X11Backend::setActiveWindowCacheForTest(wID id, const std::string &title,
+                                             const std::string &className) {
+  std::lock_guard lock(refreshMutex_);
+  activeCache_.id = id;
+  activeCache_.title = title;
+  activeCache_.className = className;
+  activeCache_.lastUpdate = std::chrono::steady_clock::now();
+  cacheSerial_ = focusSerial_;
+}
+
+void X11Backend::refreshWorkerMain() {
+  std::unique_lock lock(refreshMutex_);
+  setupEventWatchLocked();
+  while (!refreshStop_) {
+    // The 100ms timeout is only a fallback for a missed X event or a lost
+    // cv notification; correctness comes from the serial comparison.
+    refreshCv_.wait_for(lock, std::chrono::milliseconds(100),
+                        [&] { return refreshStop_ || refreshRequested_; });
+    if (refreshStop_)
+      return;
+    bool focusChanged = drainFocusEventsLocked();
+    if (!refreshRequested_ && !focusChanged && cacheSerial_ == focusSerial_)
+      continue;
+    refreshInFlight_ = true;
+    auto hook = refreshHookForTest_;
+    lock.unlock();
+    // The X11 round trip happens ONLY on this worker (XInitThreads is
+    // called at process start, and UIBridge already queries from worker
+    // threads). A wedged X server can block this thread, never a caller.
+    if (hook) {
+      hook();
+    } else {
+      getActiveWindowSync();
+      getActiveWindowTitleSync();
+      getActiveWindowClassSync();
+    }
+    lock.lock();
+    refreshInFlight_ = false;
+    refreshRequested_ = false;
+    activeCache_.lastUpdate = std::chrono::steady_clock::now();
+    cacheSerial_ = focusSerial_;
+  }
 }
 
 wID X11Backend::getActiveWindow() {
+  if (cacheValid() && activeCache_.id != 0) {
+    return activeCache_.id;
+  }
+  // Nonblocking: kick the worker and serve last-known state. Never do an
+  // X11 round trip on the caller's thread.
+  requestActiveWindowRefresh();
+  return activeCache_.id;
+}
+
+wID X11Backend::getActiveWindowSync() {
   if (cacheValid() && activeCache_.id != 0) {
     return activeCache_.id;
   }
@@ -236,7 +368,17 @@ std::string X11Backend::getActiveWindowTitle() {
   if (cacheValid() && !activeCache_.title.empty()) {
     return activeCache_.title;
   }
-  wID active_win = getActiveWindow();
+  // Nonblocking: kick the worker, serve last-known title (possibly empty
+  // until the first refresh completes). No X11 call on this thread.
+  requestActiveWindowRefresh();
+  return activeCache_.title;
+}
+
+std::string X11Backend::getActiveWindowTitleSync() {
+  if (cacheValid() && !activeCache_.title.empty()) {
+    return activeCache_.title;
+  }
+  wID active_win = getActiveWindowSync();
   if (active_win == 0)
     return "";
   activeCache_.title = getWindowTitle(active_win);
@@ -244,6 +386,14 @@ std::string X11Backend::getActiveWindowTitle() {
 }
 
 std::string X11Backend::getActiveWindowClass() {
+  if (cacheValid() && !activeCache_.className.empty()) {
+    return activeCache_.className;
+  }
+  requestActiveWindowRefresh();
+  return activeCache_.className;
+}
+
+std::string X11Backend::getActiveWindowClassSync() {
   if (cacheValid() && !activeCache_.className.empty()) {
     return activeCache_.className;
   }

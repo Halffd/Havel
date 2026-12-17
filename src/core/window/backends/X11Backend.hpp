@@ -2,7 +2,11 @@
 #include "core/window/WindowBackend.hpp"
 #include "core/display/DisplayManager.hpp"
 #include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <unordered_map>
 
 namespace havel {
@@ -113,7 +117,49 @@ public:
   // observe the CURRENT focus, not the cached pre-alt-tab one.
   void shutdown() override;
   void invalidateActiveWindowCache() override;
+
+  // Nonblocking active-window refresh. requestActiveWindowRefresh()
+  // coalesces requests onto a worker thread so NO caller (notably the
+  // conditional-hotkey gate on the input thread) ever blocks on an X11
+  // round trip; getters serve last-known values while a refresh is in
+  // flight. activeWindowGateFresh() is false from the moment a refresh is
+  // requested until the worker has published it, which lets the gate fail
+  // CLOSED (not stale-open) for window-dependent conditions.
+  void requestActiveWindowRefresh() override;
+  bool activeWindowGateFresh() const override;
+  void simulateFocusEventForTest() {
+    std::lock_guard lock(refreshMutex_);
+    ++focusSerial_;
+  }
+  // Test seams (x11_gate_nonblocking_test): the hook replaces the X11
+  // read on the worker; the cache setter primes last-known state.
+  void setActiveWindowRefreshHookForTest(std::function<void()> fn);
+  void setActiveWindowCacheForTest(wID id, const std::string &title,
+                                   const std::string &className);
 private:
+  void refreshWorkerMain();
+  wID getActiveWindowSync();
+  std::string getActiveWindowTitleSync();
+  std::string getActiveWindowClassSync();
+  mutable std::mutex refreshMutex_;
+  std::condition_variable refreshCv_;
+  std::thread refreshThread_;
+  bool refreshStop_ = false;
+  bool refreshRequested_ = false;
+  bool refreshInFlight_ = false;
+  std::function<void()> refreshHookForTest_;
+  // Focus-event serial: bumped on every _NET_ACTIVE_WINDOW PropertyNotify
+  // observed by the worker (and by simulateFocusEventForTest). The gate is
+  // fresh only when the cache was published after the latest focus event.
+  uint64_t focusSerial_ = 0;
+  uint64_t cacheSerial_ = 0;
+  // Private X connection for the focus-event watch: XSelectInput masks are
+  // per-connection, so the watch cannot clobber X11Adapter's root mask.
+  Display *eventDisplay_ = nullptr;
+  ::Window eventRoot_ = 0;
+  bool eventWatchReady_ = false;
+  void setupEventWatchLocked();
+  bool drainFocusEventsLocked();
   WindowManagerDetector detector;
   std::string wmName;
   bool wmSupported{false};

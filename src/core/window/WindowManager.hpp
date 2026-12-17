@@ -132,6 +132,11 @@ public:
   static std::vector<WindowInfo> getAllWindows();
   static WindowInfo getWindowInfo(wID id);
   static void InvalidateActiveWindowCache();
+  // Gate-facing freshness (conditional hotkeys): RequestActiveWindowRefresh
+  // never blocks; ActiveWindowGateFresh is false until the worker has
+  // published the latest focus state.
+  static void RequestActiveWindowRefresh();
+  static bool ActiveWindowGateFresh();
   static uint64_t getActiveWindow();
   static bool focusWindow(uint64_t id);
   static bool closeWindow(uint64_t id);

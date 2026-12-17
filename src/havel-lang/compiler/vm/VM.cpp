@@ -2250,15 +2250,32 @@ bool VM::hotkeyConditionAllows(Scheduler::Goroutine *g) {
   if (!condVal)
     return true;
 
-  // Focus transitions race the press: the condition's window.title() /
-  // window.class() reads flow through the active-window cache, whose TTL
-  // can serve the PREVIOUS window for up to CACHE_TTL after an alt-tab.
-  // A press landing in that window passed the gate on stale data and ran
-  // the body in the wrong window. Drop the cache before every gate eval
-  // so the condition observes the current focus. Inert on backends
-  // without a cache; null WindowManager under tests/headless.
-  if (context_ && context_->windowManager)
-    context_->windowManager->InvalidateActiveWindowCache();
+  // Focus transitions race the press. The old code dropped the cache and
+  // re-queried X11 SYNCHRONOUSLY on the input thread on every press: under
+  // X11/IO stall that wedged the whole event loop (all hotkeys stalled,
+  // evdev SYN_DROPPED). Freshness now comes from the worker-published
+  // focus serial: window-dependent conditions fail CLOSED until the cache
+  // reflects the latest focus event, and the refresh kick never blocks.
+  // Var-only conditions (plk, mode2, ...) are unaffected.
+  const bool uses_window_state =
+      g->hotkey_condition_deps.find("window") != g->hotkey_condition_deps.end();
+  if (context_ && context_->windowManager) {
+    if (uses_window_state && !WindowManager::ActiveWindowGateFresh()) {
+      WindowManager::RequestActiveWindowRefresh();
+      g->state = Scheduler::GoroutineState::Suspended;
+      g->suspension_reason.store(Scheduler::SuspensionReason::HotkeyWait,
+                                 std::memory_order_release);
+      if (g->fiber) {
+        g->fiber->state = FiberState::SUSPENDED;
+        g->fiber->suspended_reason = SuspensionReason::HOTKEY_WAIT;
+      }
+      if (scheduler_ && scheduler_->current() == g)
+        scheduler_->clearCurrent();
+      return false;
+    }
+    // Nonblocking, coalesced refresh kick (no synchronous X11 call).
+    WindowManager::RequestActiveWindowRefresh();
+  }
   bool prev_result = g->hotkey_condition_last_result;
   g->hotkey_condition_last_result = false;
   bool conditionMet = false;

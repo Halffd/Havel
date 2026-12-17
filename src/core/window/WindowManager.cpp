@@ -547,6 +547,16 @@ void WindowManager::InvalidateActiveWindowCache() {
   get().getBackend().invalidateActiveWindowCache();
 }
 
+void WindowManager::RequestActiveWindowRefresh() {
+  get().ensureBackend();
+  get().getBackend().requestActiveWindowRefresh();
+}
+
+bool WindowManager::ActiveWindowGateFresh() {
+  get().ensureBackend();
+  return get().getBackend().activeWindowGateFresh();
+}
+
 uint64_t WindowManager::getActiveWindow() {
   return static_cast<uint64_t>(GetActiveWindow());
 }

@@ -3423,6 +3423,20 @@ static void test_abandoned_external_result_survives_gc() {
         "object held only by abandoned_external_results_ must survive GC");
 }
 
+static void test_object_tombstone_records_sweep() {
+  // The tombstone ring is what makes "OBJECT_GET unknown object id"
+  // actionable: after an unrooted object is swept, its id must resolve to a
+  // tombstone naming the sweep epoch.
+  HostContext ctx;
+  VM vm(ctx);
+  auto ref = vm.heap_.allocateObject();
+  vm.collectGarbage();
+  CHECK(vm.heap_.object(ref.id) == nullptr, "unrooted object must be swept");
+  auto ts = vm.heap_.objectTombstone(ref.id);
+  CHECK(ts.has_value(), "swept object must leave a tombstone");
+  CHECK(ts && ts->id == ref.id, "tombstone must name the swept id");
+}
+
 static void test_runBlockingHostCall_async_park_when_fiber_executing() {
   // Positive control for the current_executing_fiber_ gate: when a real
   // goroutine is mid-dispatch (current() non-null AND current_executing_fiber_
@@ -4548,6 +4562,9 @@ std::cout << "=== Scheduler Tests ===\n\n";
 
   test_abandoned_external_result_survives_gc();
   std::cout << " PASS GC roots: abandoned_external_results_ survives collection\n";
+
+  test_object_tombstone_records_sweep();
+  std::cout << " PASS GC diagnostics: swept object leaves a tombstone\n";
 
   test_runBlockingHostCall_sync_without_scheduler();
   std::cout << " PASS runBlockingHostCall: sync inline without scheduler\n";

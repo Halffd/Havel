@@ -1293,6 +1293,10 @@ void GCHeap::sweepStep(size_t &work_budget) {
           finalizer_queue_.emplace_back(id, std::move(*obj));
         }
       }
+      tombstones_[tombstone_head_] =
+          ObjectTombstone{id, collections_,
+                          static_cast<uint32_t>(it->second.size()), true};
+      tombstone_head_ = (tombstone_head_ + 1) % kObjectTombstoneCap;
       objects_.erase(it);
       object_ages_.erase(id);
       old_objects_.erase(id);

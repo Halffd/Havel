@@ -5,6 +5,7 @@
 #include "../core/BytecodeIR.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -476,6 +477,28 @@ public:
   // Bumped once per completed collection; caches fold it into their key
   // to self-invalidate across GC cycles.
   uint64_t gcEpoch() const { return collections_; }
+
+  // Tombstones of recently swept objects. "OBJECT_GET unknown object id"
+  // is otherwise unactionable: the id carries no information about what
+  // died or when. The ring records the last 2048 frees so the error can
+  // name the epoch and shape of the dead object (or prove the id was
+  // never allocated here).
+  struct ObjectTombstone {
+    uint32_t id = 0;
+    uint64_t epoch = 0;
+    uint32_t fields = 0;
+    // Explicit occupancy marker: the first collection has epoch 0, so the
+    // epoch cannot double as the "slot is set" sentinel.
+    bool occupied = false;
+  };
+  std::optional<ObjectTombstone> objectTombstone(uint32_t id) const {
+    for (const auto &t : tombstones_) {
+      if (t.occupied && t.id == id)
+        return t;
+    }
+    return std::nullopt;
+  }
+  static constexpr size_t kObjectTombstoneCap = 2048;
   uint64_t cachedObjectCount() const {
     return cached_object_count_.load(std::memory_order_relaxed);
   }
@@ -667,6 +690,8 @@ private:
   std::unordered_map<uint32_t, std::string> strings_;
   std::unordered_map<uint32_t, ArrayEntry> arrays_;
   std::unordered_map<uint32_t, ObjectEntry> objects_;
+  std::array<ObjectTombstone, kObjectTombstoneCap> tombstones_{};
+  size_t tombstone_head_ = 0;
   std::unordered_map<uint32_t, std::unordered_map<std::string, Value>> sets_;
   std::unordered_map<uint32_t, uint64_t> set_versions_;
   std::unordered_map<uint32_t, Range> ranges_;

@@ -1733,13 +1733,28 @@ bool VM::execCollectionOp(const Instruction &instruction) {
     auto *obj = heap_.object(objRef.id);
     if (!obj) {
       auto stats = heap_.stats();
-      ::havel::error("[GC] OBJECT_GET unknown object id {} (heap: {} objects "
-                     "cached, {} old objects, {} closures, {} collections; "
-                     "external roots pinned: {}; gc epoch: {}; current fn: {})",
-                     objRef.id, heap_.cachedObjectCount(), heap_.oldObjectCount(),
-                     heap_.closures().size(), stats.collections, heap_.externalRootCount(),
-                     heap_.gcEpoch(),
-                     currentFrame().function ? currentFrame().function->name : std::string("?"));
+      auto ts = heap_.objectTombstone(objRef.id);
+      if (ts) {
+        ::havel::error("[GC] OBJECT_GET unknown object id {} (heap: {} objects "
+                       "cached, {} old objects, {} closures, {} collections; "
+                       "external roots pinned: {}; gc epoch: {}; current fn: {}; "
+                       "TOMBSTONE: swept at epoch {} with {} fields)",
+                       objRef.id, heap_.cachedObjectCount(), heap_.oldObjectCount(),
+                       heap_.closures().size(), stats.collections, heap_.externalRootCount(),
+                       heap_.gcEpoch(),
+                       currentFrame().function ? currentFrame().function->name : std::string("?"),
+                       ts->epoch, ts->fields);
+      } else {
+        ::havel::error("[GC] OBJECT_GET unknown object id {} (heap: {} objects "
+                       "cached, {} old objects, {} closures, {} collections; "
+                       "external roots pinned: {}; gc epoch: {}; current fn: {}; "
+                       "no tombstone in the last {} frees)",
+                       objRef.id, heap_.cachedObjectCount(), heap_.oldObjectCount(),
+                       heap_.closures().size(), stats.collections, heap_.externalRootCount(),
+                       heap_.gcEpoch(),
+                       currentFrame().function ? currentFrame().function->name : std::string("?"),
+                       GCHeap::kObjectTombstoneCap);
+      }
       COMPILER_THROW("OBJECT_GET unknown object id");
     }
 

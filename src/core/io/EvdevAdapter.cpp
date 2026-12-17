@@ -278,6 +278,9 @@ private:
         int fd = -1;
         std::unique_ptr<EvdevGrab> grab;  // RAII grab state
         uint32_t capabilities = 0;
+        // True when the kernel positively answered EVIOCGBIT(0). False means
+        // capabilities are UNKNOWN (transient failure), not "no keyboard".
+        bool caps_known = false;
         int32_t pending_wheel_hi_res = 0;
         int32_t pending_hwheel_hi_res = 0;
 
@@ -309,7 +312,11 @@ private:
     void UpdateModifierState(uint32_t code, bool down);
     uint32_t RemapKey(uint32_t code, bool down);
 
-    void QueryDeviceCapabilities(Device &dev);
+    // Returns true only when the kernel positively answered the capability
+    // query. A false return means "unknown" (device still initializing,
+    // transient ENODEV/EIO under IO stall) - callers must NOT treat it as
+    // "not an input device" and must NOT blacklist the device by name.
+    bool QueryDeviceCapabilities(Device &dev);
     void ReleasePressedKeys(Device &dev);
     void DrainDeviceEvents(Device &dev);
 
@@ -502,7 +509,18 @@ void EvdevAdapter::DrainHotplugEvents() {
 bool EvdevAdapter::AttachDevice(const std::string &path) {
     std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
     for (const auto &dev : devices_) {
-        if (dev.path == path) return false; // already tracked
+        if (dev.path != path) continue;
+        // Already tracked. A dead fd (unplug without a node delete, or a
+        // hangup the poll loop has not drained yet) must not block
+        // re-attachment: probe liveness and re-attach when the old entry
+        // is dead instead of returning "already tracked" forever.
+        if (dev.fd >= 0) {
+            input_id probe{};
+            if (ioctl(dev.fd, EVIOCGID, &probe) == 0 || errno != ENODEV)
+                return false; // alive (or inconclusive) - genuinely tracked
+        }
+        DetachDevice(path); // recursive lock
+        break;
     }
 
     // Cheap pre-filter by name (requiring enumeration): skipped devices in
@@ -541,8 +559,24 @@ bool EvdevAdapter::AttachDevice(const std::string &path) {
     // grabbing them while an input grab is active steals those keys from
     // the desktop for no benefit.
     if (!(dev.capabilities & (CAP_KEYBOARD | CAP_MOUSE))) {
+        if (!dev.caps_known) {
+            // Transient failure (device still initializing, ENODEV/EIO under
+            // IO stall): close and let the next inotify event or the 5s
+            // RecheckDevices sweep retry. Blacklisting here permanently
+            // killed hotkeys for any keyboard that had ONE bad read - the
+            // reported "unplug/replug stops hotkeys" and "never recovers
+            // after load stall" failure.
+            debug("EvdevAdapter: capabilities unknown for {} ({}); will retry",
+                  dev.name, path);
+            CloseDevice(path);
+            return false;
+        }
         debug("EvdevAdapter: Rejecting non-input device {} ({})", dev.name, path);
-        ignoredNames_.insert(dev.name);
+        // Only blacklist on a POSITIVE non-input determination, and never on
+        // an empty/unknown name (that would poison every future device whose
+        // name ioctl also fails).
+        if (!dev.name.empty() && dev.name != "Unknown")
+            ignoredNames_.insert(dev.name);
         CloseDevice(path);
         return false;
     }
@@ -659,7 +693,7 @@ bool EvdevAdapter::OpenDevice(const std::string &path) {
     dev.path = path;
     dev.name = name;
     dev.fd = fd;
-    QueryDeviceCapabilities(dev);
+    dev.caps_known = QueryDeviceCapabilities(dev);
     DrainDeviceEvents(dev);
 
     {
@@ -1559,9 +1593,9 @@ uint32_t EvdevAdapter::RemapKey(uint32_t code, bool down) {
     return code;
 }
 
-void EvdevAdapter::QueryDeviceCapabilities(Device &dev) {
+bool EvdevAdapter::QueryDeviceCapabilities(Device &dev) {
     unsigned long evBits[(EV_MAX + 31) / 32] = {};
-    if (ioctl(dev.fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0) return;
+    if (ioctl(dev.fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0) return false;
 
     if (evBits[EV_KEY / 32] & (1 << (EV_KEY % 32))) {
         unsigned long keyBits[(KEY_MAX + 31) / 32] = {};
@@ -1584,6 +1618,7 @@ void EvdevAdapter::QueryDeviceCapabilities(Device &dev) {
     if (evBits[EV_ABS / 32] & (1 << (EV_ABS % 32))) {
         dev.capabilities |= CAP_JOYSTICK;
     }
+    return true;
 }
 
 void EvdevAdapter::ReleasePressedKeys(Device &dev) {

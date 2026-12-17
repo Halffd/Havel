@@ -237,6 +237,32 @@ public:
         (void)path; (void)kernelTruth; (void)opaque;
     }
 
+    // Hotplug retry/reattach seams (evdev only; no-op elsewhere). The
+    // capability hook replaces the EVIOCGBIT query so tests can script a
+    // failed query followed by a successful one; the ignore query exposes
+    // the name blacklist; MarkDeviceDeadForTest simulates an unplug whose
+    // /dev/input node was never deleted (fd closed, entry still tracked).
+    struct CapabilityAnswer {
+        uint32_t capabilities = 0;
+        bool known = false;
+    };
+    virtual void SetCapabilityQueryHookForTest(
+        std::function<CapabilityAnswer(const std::string &path)> hook) {
+        (void)hook;
+    }
+    virtual bool IsDeviceIgnoredForTest(const std::string &name) const {
+        (void)name;
+        return false;
+    }
+    virtual void MarkDeviceDeadForTest(const std::string &path) { (void)path; }
+
+    // Attach/detach a device node (evdev hotplug path; no-op elsewhere).
+    virtual bool AttachDevice(const std::string &path) {
+        (void)path;
+        return false;
+    }
+    virtual void DetachDevice(const std::string &path) { (void)path; }
+
     // Combo hotkey time window
     virtual void SetComboTimeWindow(int ms) { (void)ms; }
     virtual int GetComboTimeWindow() const { return 0; }

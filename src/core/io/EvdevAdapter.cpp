@@ -117,8 +117,8 @@ public:
     // RecheckDevices() remains as the polling fallback.
     void InitHotplugMonitor();
     void DrainHotplugEvents();
-    bool AttachDevice(const std::string &path);
-    void DetachDevice(const std::string &path);
+    bool AttachDevice(const std::string &path) override;
+    void DetachDevice(const std::string &path) override;
 
     std::pair<int, int> GetMousePosition() const override;
     bool GetKeyState(uint32_t code) const override;
@@ -365,6 +365,7 @@ private:
 
     // Grab enabled state
     bool grabEnabled_ = false;
+    std::function<CapabilityAnswer(const std::string &path)> capabilityQueryHook_;
 
     // Devices rejected as non-input (no keyboard/mouse capabilities),
     // keyed by device NAME (not path) so the same model stays rejected
@@ -693,7 +694,13 @@ bool EvdevAdapter::OpenDevice(const std::string &path) {
     dev.path = path;
     dev.name = name;
     dev.fd = fd;
-    dev.caps_known = QueryDeviceCapabilities(dev);
+    if (capabilityQueryHook_) {
+        auto answer = capabilityQueryHook_(path);
+        dev.capabilities = answer.capabilities;
+        dev.caps_known = answer.known;
+    } else {
+        dev.caps_known = QueryDeviceCapabilities(dev);
+    }
     DrainDeviceEvents(dev);
 
     {

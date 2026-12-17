@@ -3819,6 +3819,51 @@ if(ENABLE_TESTS AND GTest_FOUND)
     )
     add_test(NAME evdev_syndropped_resync_test COMMAND evdev_syndropped_resync_test)
 
+    # evdev hotplug retry/reattach - unplug/replug must not permanently
+    # kill hotkeys. Drives AttachDevice with injected capability answers
+    # (no hardware, no /dev/uinput, no root).
+    add_executable(evdev_hotplug_retry_test
+        tests/evdev_hotplug_retry_ut.cpp
+    )
+    target_include_directories(evdev_hotplug_retry_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(evdev_hotplug_retry_test PRIVATE cxx_std_23)
+    target_link_libraries(evdev_hotplug_retry_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME evdev_hotplug_retry_test COMMAND evdev_hotplug_retry_test)
+
+    # X11 active-window async refresh - the gate must never block the
+    # input thread on X11 latency. No X server needed (injected worker).
+    add_executable(x11_gate_nonblocking_test
+        tests/x11_gate_nonblocking_ut.cpp
+    )
+    target_include_directories(x11_gate_nonblocking_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/havel-lang
+        ${CMAKE_SOURCE_DIR}/src/include
+        ${CMAKE_SOURCE_DIR}/include
+    )
+    target_compile_features(x11_gate_nonblocking_test PRIVATE cxx_std_23)
+    target_link_libraries(x11_gate_nonblocking_test PRIVATE
+        GTest::gtest GTest::gtest_main
+        ${HAVEL_LINK_GROUP_BEGIN} havel_runtime havel_compiler havel_core ${HAVEL_LINK_GROUP_END}
+        ${HAVEL_LINK_GROUP_BEGIN}
+        ${COMMON_LIBS}
+        $<$<BOOL:${ENABLE_LLVM}>:${LLVM_LIBS}>
+        ${HAVEL_LINK_GROUP_END}
+    )
+    add_test(NAME x11_gate_nonblocking_test COMMAND x11_gate_nonblocking_test)
+
     # havel::ModifierMasks and IO::ParseModifiersAndFlags - ONE modifier bit
     # layout for every backend.
     #

@@ -162,6 +162,7 @@ void X11Backend::setActiveWindowCacheForTest(wID id, const std::string &title,
   activeCache_.className = className;
   activeCache_.lastUpdate = std::chrono::steady_clock::now();
   cacheSerial_ = focusSerial_;
+  initialFetchDone_ = true;
 }
 
 void X11Backend::refreshWorkerMain() {
@@ -195,10 +196,18 @@ void X11Backend::refreshWorkerMain() {
     refreshRequested_ = false;
     activeCache_.lastUpdate = std::chrono::steady_clock::now();
     cacheSerial_ = focusSerial_;
+    initialFetchDone_ = true;
   }
 }
 
 wID X11Backend::getActiveWindow() {
+  if (!initialFetchDone_) {
+    // First-ever read: there is no last-known state to serve, so the
+    // initial fetch is synchronous (one bounded startup query, identical
+    // to the old behavior). Every later read is nonblocking.
+    initialFetchDone_ = true;
+    return getActiveWindowSync();
+  }
   if (cacheValid() && activeCache_.id != 0) {
     return activeCache_.id;
   }
@@ -365,6 +374,10 @@ std::string X11Backend::getActiveWindowProcess() {
 }
 
 std::string X11Backend::getActiveWindowTitle() {
+  if (!initialFetchDone_) {
+    initialFetchDone_ = true;
+    return getActiveWindowTitleSync();
+  }
   if (cacheValid() && !activeCache_.title.empty()) {
     return activeCache_.title;
   }
@@ -386,6 +399,10 @@ std::string X11Backend::getActiveWindowTitleSync() {
 }
 
 std::string X11Backend::getActiveWindowClass() {
+  if (!initialFetchDone_) {
+    initialFetchDone_ = true;
+    return getActiveWindowClassSync();
+  }
   if (cacheValid() && !activeCache_.className.empty()) {
     return activeCache_.className;
   }

@@ -145,6 +145,10 @@ private:
   std::condition_variable refreshCv_;
   std::thread refreshThread_;
   bool refreshStop_ = false;
+  // First-ever read is synchronous (no last-known state exists yet);
+  // flips true after the first fetch/worker publication, then all reads
+  // are nonblocking.
+  bool initialFetchDone_ = false;
   bool refreshRequested_ = false;
   bool refreshInFlight_ = false;
   std::function<void()> refreshHookForTest_;

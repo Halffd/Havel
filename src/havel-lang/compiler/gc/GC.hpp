@@ -542,6 +542,13 @@ public:
   void addTimeoutFreedHook(TimerFreedHook hook) { timeout_freed_hooks_.push_back(std::move(hook)); }
   bool unpinExternalRoot(uint64_t root_id);
   std::optional<Value> externalRoot(uint64_t root_id) const;
+  // Shutdown diagnostics: visit every still-pinned root so the "N external
+  // roots still pinned" warning can name WHAT leaked instead of just counting.
+  void forEachExternalRoot(const std::function<void(uint64_t, const Value &)> &fn) const {
+    for (size_t i = 0; i < external_roots_active_.size(); ++i)
+      if (external_roots_active_[i])
+        fn(static_cast<uint64_t>(i + 1), external_roots_[i]);
+  }
   size_t externalRootCount() const {
     return std::count(external_roots_active_.begin(),
                       external_roots_active_.end(), true);

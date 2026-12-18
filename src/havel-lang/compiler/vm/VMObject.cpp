@@ -1114,6 +1114,9 @@ uint64_t VM::pinExternalRoot(const Value &value) {
 }
 
 bool VM::unpinExternalRoot(uint64_t root_id) {
+  static const bool trace = std::getenv("HAVEL_TRACE_PINS") != nullptr;
+  if (trace)
+    ::havel::info("[pins] unpin id={}", root_id);
   return heap_.unpinExternalRoot(root_id);
 }
 

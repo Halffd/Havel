@@ -6010,6 +6010,15 @@ Value VM::deepWrapModuleFunctions(
     auto closureGlobals = rc->module_globals ? rc->module_globals : moduleGlobals;
     auto wrapperName = "$module_closure_" + canonicalKey + "_" + fieldPath;
     host_module_wrapper_meta_[wrapperName] = {canonicalKey, fieldPath};
+    // Re-wrapping the same module field replaces the host function below,
+    // so the previous wrapper's pin is no longer referenced by anything.
+    // Overwriting the map entry without releasing it orphaned one external
+    // root per re-wrap (the "1 external roots still pinned at VM shutdown"
+    // warning on every full-script run).
+    if (auto old = host_function_gc_roots_.find(wrapperName);
+        old != host_function_gc_roots_.end() && old->second != closureRootId) {
+      unpinExternalRoot(old->second);
+    }
     host_function_gc_roots_[wrapperName] = closureRootId;
     std::string capturedKey = canonicalKey;
     std::string capturedField = fieldPath;

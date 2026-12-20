@@ -46,11 +46,11 @@ STEP = 0.1
 // of relying on two hand-maintained copies agreeing.
 // ---------------------------------------------------------------------------
 
-P_ZOOM_IN = json.stringify({ method: "ZoomIn", params: [1.1] }) + "\n"
-P_ZOOM_OUT = json.stringify({ method: "ZoomOut", params: [1.1] }) + "\n"
-P_RESET = json.stringify({ method: "SetZoomLevel", params: [1] }) + "\n"
-P_PRESET_HIGH = json.stringify({ method: "SetZoomLevel", params: [1.9] }) + "\n"
-P_PRESET_LOW = json.stringify({ method: "SetZoomLevel", params: [1.6] }) + "\n"
+P_ZOOM_IN = json.stringify({ method: "ZoomIn", params: [1.1], noReply: true }) + "\n"
+P_ZOOM_OUT = json.stringify({ method: "ZoomOut", params: [1.1], noReply: true }) + "\n"
+P_RESET = json.stringify({ method: "SetZoomLevel", params: [1], noReply: true }) + "\n"
+P_PRESET_HIGH = json.stringify({ method: "SetZoomLevel", params: [1.9], noReply: true }) + "\n"
+P_PRESET_LOW = json.stringify({ method: "SetZoomLevel", params: [1.6], noReply: true }) + "\n"
 
 _level = 1.0
 _lens = 3
@@ -180,7 +180,7 @@ fn ipcSend(method, params) {
 fn ipcSendMethod(method, params) {
     if _sockfd == null && !_connect() { return false }
     if params == null { params = [] }
-    obj = { method: method }
+    obj = { method: method, noReply: true }
     obj.params = params
     payload = json.stringify(obj) + "\n"
     written = ffi.call(_symWrite, "int64", ["int32", "string", "int64"], _sockfd, payload, payload.len())

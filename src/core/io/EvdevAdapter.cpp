@@ -145,7 +145,11 @@ public:
                                   void *opaque) override;
 
     // Hotplug test seams (evdev_hotplug_retry_test): drive attach/retry
-    // without hardware.
+    // without hardware. The capability hook replaces the EVIOCGBIT query
+    // so a test can script "query failed" then "query succeeded"; the
+    // ignore query exposes the name blacklist; MarkDeviceDeadForTest
+    // simulates an unplug whose /dev/input node was never deleted (the
+    // fd is closed and invalidated but the entry stays tracked).
     void SetCapabilityQueryHookForTest(
         std::function<CapabilityAnswer(const std::string &path)> hook) override {
         capabilityQueryHook_ = std::move(hook);

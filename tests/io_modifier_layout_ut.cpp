@@ -32,8 +32,10 @@
 
 #include "core/io/IO.hpp"
 #include "core/io/IOBackend.hpp"
+#include "core/io/EventListener.hpp"
 
 using havel::IO;
+using havel::EventListener;
 using havel::ParsedHotkey;
 
 // ModifierMasks is a NAMESPACE of constants, not a class - so there is no
@@ -125,4 +127,84 @@ TEST(ParseModifiersAndFlags, ShiftHotkeyRequestsShiftNotCtrl) {
 TEST(ParseModifiersAndFlags, NoModifierMeansNoBits) {
   const ParsedHotkey parsed = IO::ParseModifiersAndFlags("a", false);
   EXPECT_EQ(parsed.modifiers, 0);
+}
+
+// ---------------------------------------------------------------------------
+// A plain-key hotkey must NOT match when a modifier is held.
+//
+// The defect: the hotkey dispatch loops guarded the modifier check with
+// `if (hotkey.modifiers != 0)`, so a binding with no modifiers SKIPPED the
+// check entirely and matched whatever was held. Pressing Alt+Print therefore
+// ran both the `Print` binding and the `!Print` binding - one physical press,
+// two actions.
+//
+// These pin the decision that replaced the guard: exact match is called for
+// required == 0 too, and yields false whenever a modifier is down.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Modifier state with exactly the named modifiers held.
+EventListener::ModifierState Holding(bool ctrl, bool shift, bool alt, bool meta) {
+  EventListener::ModifierState s;
+  s.leftCtrl = s.rightCtrl = ctrl;
+  s.leftShift = s.rightShift = shift;
+  s.leftAlt = s.rightAlt = alt;
+  s.leftMeta = s.rightMeta = meta;
+  return s;
+}
+
+} // namespace
+
+// The reported symptom: Alt held, `Print` (no modifiers) registered.
+TEST(ModifierMatch, PlainKeyDoesNotMatchWhenAltHeld) {
+  const auto altHeld = Holding(false, false, true, false);
+  EXPECT_FALSE(EventListener::ModifiersMatch(altHeld, 0, false))
+      << "plain hotkey matched while Alt was held - it fires alongside its "
+         "own Alt variant";
+  // ...and the Alt variant still matches, so the press is not swallowed.
+  EXPECT_TRUE(EventListener::ModifiersMatch(altHeld, Masks::ALT, false));
+}
+
+// Same for every single modifier, not just Alt.
+TEST(ModifierMatch, PlainKeyDoesNotMatchWhenAnyModifierHeld) {
+  for (const int mask : {Masks::CONTROL, Masks::SHIFT, Masks::ALT, Masks::META}) {
+    EventListener::ModifierState s;
+    if (mask == Masks::CONTROL) s.leftCtrl = true;
+    if (mask == Masks::SHIFT) s.leftShift = true;
+    if (mask == Masks::ALT) s.leftAlt = true;
+    if (mask == Masks::META) s.leftMeta = true;
+    EXPECT_FALSE(EventListener::ModifiersMatch(s, 0, false))
+        << "plain hotkey matched with modifier bit " << mask << " held";
+  }
+}
+
+// A plain key still fires with NO modifier held - the fix must not swallow it.
+TEST(ModifierMatch, PlainKeyMatchesWithNothingHeld) {
+  const auto noneHeld = Holding(false, false, false, false);
+  EXPECT_TRUE(EventListener::ModifiersMatch(noneHeld, 0, false));
+}
+
+// Exact match still requires the exact set: Ctrl+Shift held does not satisfy
+// a Ctrl-only hotkey.
+TEST(ModifierMatch, ExactMatchRejectsExtraModifiers) {
+  const auto ctrlShift = Holding(true, true, false, false);
+  EXPECT_FALSE(EventListener::ModifiersMatch(ctrlShift, Masks::CONTROL, false));
+  EXPECT_TRUE(EventListener::ModifiersMatch(ctrlShift, Masks::CONTROL | Masks::SHIFT, false));
+}
+
+// The escape hatch for "fire regardless of modifiers" is the wildcard flag,
+// and it must keep working for a plain key.
+TEST(ModifierMatch, WildcardStillMatchesPlainKeyWithModifiersHeld) {
+  const auto ctrlHeld = Holding(true, false, false, false);
+  EXPECT_TRUE(EventListener::ModifiersMatch(ctrlHeld, 0, true));
+  EXPECT_TRUE(EventListener::ModifiersMatch(ctrlHeld, Masks::CONTROL, true));
+}
+
+// Both modifier variants stay distinct: Ctrl held satisfies Ctrl only, and
+// does not satisfy Shift.
+TEST(ModifierMatch, DistinctModifiersStayDistinct) {
+  const auto ctrlHeld = Holding(true, false, false, false);
+  EXPECT_TRUE(EventListener::ModifiersMatch(ctrlHeld, Masks::CONTROL, false));
+  EXPECT_FALSE(EventListener::ModifiersMatch(ctrlHeld, Masks::SHIFT, false));
 }

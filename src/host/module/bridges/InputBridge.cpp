@@ -155,7 +155,7 @@ Value InputBridge::handleHotkeyRegister(const std::vector<Value> &args, const Ho
     // config). trackExternalRoot hands it to the VM shutdown drain;
     // setContextRootId lets hotkey.remove() release it mid-session too
     // (unpin is idempotent, so the drain overlap is safe).
-    uint64_t contextRootId = vm->pinExternalRoot(hotkeyContext);
+    uint64_t contextRootId = vm->pinExternalRoot(hotkeyContext, "hotkeyCtx");
     vm->trackExternalRoot(contextRootId);
     ::havel::stdlib::HotkeyModule::setContextRootId(hotkeyId, contextRootId);
   }
@@ -298,7 +298,7 @@ Value InputBridge::handleHotkeyRegisterConditional(const std::vector<Value> &arg
   if (hotkeyContext.isObjectId()) {
     // Same lifetime contract as the plain-register path above:
     // shutdown drain + mid-session release via hotkey.remove().
-    uint64_t contextRootId = vm->pinExternalRoot(hotkeyContext);
+    uint64_t contextRootId = vm->pinExternalRoot(hotkeyContext, "hotkeyCtx");
     vm->trackExternalRoot(contextRootId);
     ::havel::stdlib::HotkeyModule::setContextRootId(hotkeyId, contextRootId);
   }

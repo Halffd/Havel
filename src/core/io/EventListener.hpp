@@ -92,6 +92,24 @@ public:
     bool IsMetaPressed() const { return leftMeta || rightMeta; }
   };
 
+  // Pure modifier-match decision shared by the member matcher and by the unit
+  // tests (tests/io_modifier_layout_ut.cpp). Exact match on all four
+  // modifiers unless wildcard is set, in which case only the REQUIRED ones
+  // must be held.
+  //
+  // The required == 0 case is the point of exposing it: an exact match with
+  // nothing required is FALSE whenever any modifier is down, which is what
+  // stops a plain-key hotkey (e.g. `Print`) from firing together with its own
+  // modifier variant (`!Print`) when the modifier is held. Silencing the
+  // check for required == 0, as the hotkey dispatch loops used to do,
+  // produced exactly that double fire.
+  //
+  // Public on purpose: it is a pure function of (state, bits, wildcard) with
+  // no access to EventListener internals, so exposing it costs nothing and
+  // lets the regression test exercise the real matcher instead of a copy.
+  static bool ModifiersMatch(const ModifierState &state, int requiredModifiers,
+                             bool wildcard);
+
   const ModifierState &GetModifierState() const;
 
   std::string GetModifiersString() const;

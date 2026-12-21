@@ -1433,9 +1433,11 @@ void EventListener::ProcessMouseEvent(const input_event &ev, int32_t hiResVal) {
         if (hotkey.eventType == HotkeyEventType::Up && down)
           continue;
 
-        // Modifier matching: ignore modifiers unless explicitly set
-        bool modifierMatch =
-            (hotkey.modifiers == 0) ? true : CheckModifierMatch(hotkey.modifiers, hotkey.wildcard);
+        // Exact match: a binding without modifiers must not fire when one is
+        // held, or Alt+click runs both the plain and the Alt binding.
+        // CheckModifierMatch is exact, so 0 required vs a held modifier is a
+        // graceful false.
+        bool modifierMatch = CheckModifierMatch(hotkey.modifiers, hotkey.wildcard);
 
         if (!modifierMatch)
           continue;
@@ -1783,10 +1785,14 @@ void EventListener::EvaluateMouseMovementHotkeys(int virtualKey) {
       if (static_cast<int>(hotkey.key) != virtualKey)
         continue;
 
-      if (hotkey.modifiers != 0) {
-        if (!CheckModifierMatch(hotkey.modifiers, hotkey.wildcard))
-          continue;
-      }
+      // A plain-key hotkey must NOT match when any modifier is held, or it
+      // fires alongside its own modifier variant: pressing Alt+Print ran both
+      // the `Print` binding and the `!Print` binding. CheckModifierMatch is an
+      // EXACT match on all four modifiers, so calling it with 0 required
+      // yields false whenever any of them is down. The old `!= 0` guard
+      // skipped the check for plain keys entirely.
+      if (!CheckModifierMatch(hotkey.modifiers, hotkey.wildcard))
+        continue;
 
       if (!hotkey.contexts.empty()) {
         bool contextMatch = std::any_of(hotkey.contexts.begin(), hotkey.contexts.end(),
@@ -1922,29 +1928,41 @@ void EventListener::UpdateModifierState(int evdevCode, bool down) {
   }
 }
 
-bool EventListener::CheckModifierMatch(int requiredModifiers, bool wildcard) const {
-  // This is called with stateMutex already locked
+bool EventListener::ModifiersMatch(const ModifierState &state, int requiredModifiers,
+                                   bool wildcard) {
+  // Exact match on all four modifiers unless wildcard is set, in which case
+  // only the REQUIRED ones must be held.
+  //
+  // The required == 0 case is the whole point of this being callable on its
+  // own: an exact match with nothing required is FALSE whenever any modifier
+  // is down, which is what stops a plain-key hotkey (e.g. `Print`) from
+  // firing together with its own modifier variant (`!Print`) when the
+  // modifier is held. Silencing the check for required == 0 (as the
+  // registration sites used to do) produced exactly that double fire.
+  // ModifierMasks is a NAMESPACE of constants, not a class, so it is named in
+  // full on each use (a using-declaration for it is ill-formed).
+  namespace MM = havel::ModifierMasks;
+  const bool ctrlRequired = (requiredModifiers & MM::CONTROL) != 0;
+  const bool shiftRequired = (requiredModifiers & MM::SHIFT) != 0;
+  const bool altRequired = (requiredModifiers & MM::ALT) != 0;
+  const bool metaRequired = (requiredModifiers & MM::META) != 0;
 
-  // ModifierMasks layout - see IOBackend.hpp.
-  bool ctrlRequired = (requiredModifiers & ModifierMasks::CONTROL) != 0;
-  bool shiftRequired = (requiredModifiers & ModifierMasks::SHIFT) != 0;
-  bool altRequired = (requiredModifiers & ModifierMasks::ALT) != 0;
-  bool metaRequired = (requiredModifiers & ModifierMasks::META) != 0;
-
-  bool ctrlPressed = modifierState.IsCtrlPressed();
-  bool shiftPressed = modifierState.IsShiftPressed();
-  bool altPressed = modifierState.IsAltPressed();
-  bool metaPressed = modifierState.IsMetaPressed();
+  const bool ctrlPressed = state.IsCtrlPressed();
+  const bool shiftPressed = state.IsShiftPressed();
+  const bool altPressed = state.IsAltPressed();
+  const bool metaPressed = state.IsMetaPressed();
 
   if (wildcard) {
-    // Wildcard: only check that REQUIRED modifiers are pressed
     return (!ctrlRequired || ctrlPressed) && (!shiftRequired || shiftPressed) &&
            (!altRequired || altPressed) && (!metaRequired || metaPressed);
-  } else {
-    // Normal: exact modifier match
-    return (ctrlRequired == ctrlPressed) && (shiftRequired == shiftPressed) &&
-           (altRequired == altPressed) && (metaRequired == metaPressed);
   }
+  return (ctrlRequired == ctrlPressed) && (shiftRequired == shiftPressed) &&
+         (altRequired == altPressed) && (metaRequired == metaPressed);
+}
+
+bool EventListener::CheckModifierMatch(int requiredModifiers, bool wildcard) const {
+  // This is called with stateMutex already locked
+  return ModifiersMatch(modifierState, requiredModifiers, wildcard);
 }
 
 bool EventListener::CheckModifierMatchExcludingModifier(int requiredModifiers, bool wildcard,

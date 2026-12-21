@@ -255,6 +255,9 @@ public:
         return false;
     }
     virtual void MarkDeviceDeadForTest(const std::string &path) { (void)path; }
+    virtual void SetGrabDesiredForTest(bool desired) { (void)desired; }
+    virtual size_t GetGrabAttemptCountForTest() const { return 0; }
+    virtual void RetryFailedGrabsForTest() {}
 
     // Attach/detach a device node (evdev hotplug path; no-op elsewhere).
     virtual bool AttachDevice(const std::string &path) {

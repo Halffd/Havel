@@ -93,4 +93,24 @@ TEST(EvdevHotplug, DeadEntryReattaches) {
     EXPECT_EQ(a.backend->GetDeviceCount(), 1u);
 }
 
+TEST(EvdevHotplug, FailedStartupGrabIsRetried) {
+    Adapter a;
+    a.backend->SetCapabilityQueryHookForTest(
+        [](const std::string &) {
+            return InputBackend::CapabilityAnswer{kCapsKeyboard, true};
+        });
+    ASSERT_TRUE(a.backend->AttachDevice("/dev/null"));
+
+    a.backend->SetGrabDesiredForTest(true);
+    EXPECT_EQ(a.backend->GetGrabAttemptCountForTest(), 0u);
+
+    a.backend->RetryFailedGrabsForTest();
+    EXPECT_EQ(a.backend->GetGrabAttemptCountForTest(), 1u);
+
+    // The reconciliation must keep retrying, not latch "grab attempted"
+    // and silently stop after the first transient EBUSY.
+    a.backend->RetryFailedGrabsForTest();
+    EXPECT_EQ(a.backend->GetGrabAttemptCountForTest(), 2u);
+}
+
 } // namespace

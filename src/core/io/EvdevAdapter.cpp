@@ -112,6 +112,7 @@ public:
     std::vector<int> GetInputFds() const override;
     void OnFdsReady(const std::vector<std::pair<int, short>> &ready) override;
     void RecheckDevices() override;
+    void RetryFailedGrabsLocked();
 
     // Hotplug handling: inotify watch on /dev/input drives attach/detach.
     // RecheckDevices() remains as the polling fallback.
@@ -142,6 +143,39 @@ public:
     void ResyncDeviceStateForTest(const std::string &path,
                                   bool (*kernelTruth)(uint32_t, void *),
                                   void *opaque) override;
+
+    // Hotplug test seams (evdev_hotplug_retry_test): drive attach/retry
+    // without hardware.
+    void SetCapabilityQueryHookForTest(
+        std::function<CapabilityAnswer(const std::string &path)> hook) override {
+        capabilityQueryHook_ = std::move(hook);
+    }
+    bool IsDeviceIgnoredForTest(const std::string &name) const override {
+        std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+        return ignoredNames_.count(name) != 0;
+    }
+    void MarkDeviceDeadForTest(const std::string &path) override {
+        std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+        for (auto &dev : devices_) {
+            if (dev.path == path) {
+                if (dev.fd >= 0) close(dev.fd);
+                dev.fd = -1;
+                return;
+            }
+        }
+    }
+    void SetGrabDesiredForTest(bool desired) override {
+        std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+        grabEnabled_ = desired;
+    }
+    size_t GetGrabAttemptCountForTest() const override {
+        std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+        return grabAttemptCountForTest_;
+    }
+    void RetryFailedGrabsForTest() override {
+        std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+        RetryFailedGrabsLocked();
+    }
 
     bool SupportsGrab() const override { return true; }
     bool SupportsSynthesis() const override { return uinput_ != nullptr; }
@@ -365,6 +399,7 @@ private:
 
     // Grab enabled state
     bool grabEnabled_ = false;
+    size_t grabAttemptCountForTest_ = 0;
     std::function<CapabilityAnswer(const std::string &path)> capabilityQueryHook_;
 
     // Devices rejected as non-input (no keyboard/mouse capabilities),
@@ -728,6 +763,8 @@ void EvdevAdapter::CloseDevice(const std::string &path) {
 
 bool EvdevAdapter::GrabDevice(const std::string &path) {
     std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
+    grabEnabled_ = true;
+    ++grabAttemptCountForTest_;
     auto it = std::find_if(devices_.begin(), devices_.end(),
         [&](const Device &d) { return d.path == path; });
     if (it == devices_.end() || it->fd < 0) return false;
@@ -756,8 +793,6 @@ bool EvdevAdapter::GrabDevice(const std::string &path) {
         signalSafeGrabbedFds_[signalSafeGrabbedCount_.load(std::memory_order_relaxed)] = it->fd;
         signalSafeGrabbedCount_.store(signalSafeGrabbedCount_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
     }
-
-    grabEnabled_ = true;
 
     ReleasePressedKeys(*it);
     DrainDeviceEvents(*it);
@@ -942,6 +977,20 @@ void EvdevAdapter::RecheckDevices() {
         if (tracked) continue;
         if (!info.name.empty() && ignoredNames_.count(info.name)) continue;
         AttachDevice(info.path);
+    }
+
+    RetryFailedGrabsLocked();
+}
+
+void EvdevAdapter::RetryFailedGrabsLocked() {
+    if (!grabEnabled_)
+        return;
+    for (auto &dev : devices_) {
+        if (dev.fd < 0)
+            continue;
+        if (dev.grab && dev.grab->isGrabbed())
+            continue;
+        GrabDevice(dev.path);
     }
 }
 

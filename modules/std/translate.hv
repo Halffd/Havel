@@ -1,0 +1,61 @@
+// translate.hv — HTTP translation implemented in Havel.
+// Uses the native HTTP and JSON modules; no Python runtime or local model shim.
+
+use json
+use "net/http" as http
+
+fn _urlEncode(text) {
+  out = ""
+  for ch in text {
+    if (ch >= "0" && ch <= "9") || (ch >= "A" && ch <= "Z") ||
+        (ch >= "a" && ch <= "z") || ch == "-" || ch == "_" || ch == "." || ch == "~" {
+      out += ch
+    } else {
+      code = ord(ch)
+      bytes = []
+      if code < 0x80 {
+        bytes.push(code)
+      } else if code < 0x800 {
+        bytes.push(0xC0 + int(code / 64))
+        bytes.push(0x80 + code % 64)
+      } else if code < 0x10000 {
+        bytes.push(0xE0 + int(code / 4096))
+        bytes.push(0x80 + int(code / 64) % 64)
+        bytes.push(0x80 + code % 64)
+      } else {
+        bytes.push(0xF0 + int(code / 262144))
+        bytes.push(0x80 + int(code / 4096) % 64)
+        bytes.push(0x80 + int(code / 64) % 64)
+        bytes.push(0x80 + code % 64)
+      }
+      digits = "0123456789ABCDEF"
+      for b in bytes {
+        out += "%" + digits[int(b / 16)] + digits[b % 16]
+      }
+    }
+  }
+  out
+}
+
+// to(text, target, source?, timeoutSeconds?) translates text over HTTPS.
+// The response is parsed and assembled in Havel; the host only performs HTTP.
+fn to(text, target, source = "auto", timeoutSeconds = 5.0) {
+  if text == null || text == "" { return "" }
+  if target == null || target == "" { throw "target language is required" }
+  if source == null || source == "" { source = "auto" }
+  url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" +
+    _urlEncode(source) + "&tl=" + _urlEncode(target) + "&dt=t&q=" + _urlEncode(text)
+  response = http.get(url, {}, int(timeoutSeconds * 1000))
+  if response == null || response.status != 200 || response.body == null {
+    throw "translation request failed"
+  }
+  parsed = json.parse(response.body)
+  if parsed == null || #parsed == 0 || #parsed[0] == 0 {
+    throw "invalid translation response"
+  }
+  parts = []
+  for segment in parsed[0] {
+    if #segment > 0 && segment[0] != null { parts.push(segment[0]) }
+  }
+  parts.join("")
+}

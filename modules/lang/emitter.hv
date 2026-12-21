@@ -4,7 +4,7 @@
 
 use { Scope, scopeDeclare, scopeResolve, scopeLocalCount, scopeFindFuncRoot } from "scope"
 use { traceEmitter, isOn } from "debug"
-use { LambdaExpression, BlockStatement, ExpressionStatement } from "ast"
+use { LambdaExpression, BlockStatement } from "ast"
 use "bytecodeBuilder"
 use { emitterError } from "error"
 
@@ -52,7 +52,7 @@ fn parseOct(s) {
 
 
 fn Emitter() {
- {scope: null, func_map: {}, globals: {}, global_names: {}, gcount: 0, breakStack: [], continueStack: [], nextFuncId: 1, classNames: {}, structNames: {}, currentClassName: "", currentParentClassName: "", inTailPosition: false, emittedTailCall: false, keepStmtValue: false, tryDepth: 0, whenConditionFuncIndex: -1}
+ {scope: null, func_map: {}, globals: {}, global_names: {}, gcount: 0, breakStack: [], continueStack: [], nextFuncId: 1, classNames: {}, structNames: {}, currentClassName: "", currentParentClassName: "", inTailPosition: false, emittedTailCall: false, tryDepth: 0, whenConditionFuncIndex: -1}
 
 }
 fn emitError(msg, line, col) {
@@ -134,10 +134,12 @@ fn emitLoadVar(emitter, name) {
     }
   }
   bc.emit("LOAD_GLOBAL", bc.str_id(globalIdx(emitter, name)))
-}
 
+}
 fn emitStoreVar(emitter, name) {
+  print("emitStoreVar: name=" + name)
   resolved = scopeResolve(emitter.scope, name)
+  print("  resolved=" + str(resolved))
   if resolved != null {
     if resolved.kind == "local" {
       bc.emit("STORE_VAR", resolved.index)
@@ -148,37 +150,40 @@ fn emitStoreVar(emitter, name) {
       return
     }
   }
-  // Variable not found in scope -- bare assignment creates local inside function, global at top level
+  print("  not resolved in scope")
+  // Variable not found in scope — bare assignment creates local inside function, global at top level
   funcRoot = scopeFindFuncRoot(emitter.scope)
+  print("  funcRoot.parent=" + str(funcRoot.parent))
+  print("  emitter.global_names[" + name + "]=" + str(emitter.global_names[name]))
   if funcRoot.parent != null {
     if emitter.global_names[name] == true {
+      print("  marking as STORE_GLOBAL because global_names[" + name + "]=true")
       bc.emit("STORE_GLOBAL", bc.str_id(globalIdx(emitter, name)))
       return
     }
-    // Inside a function -- declare as local in the current scope
+    // Inside a function — declare as local in the current scope
+    print("  declaring as local STORE_VAR in function scope")
     idx = scopeDeclare(emitter.scope, name)
     bc.emit("STORE_VAR", idx)
     return
   }
+  print("  emitting STORE_GLOBAL for top-level")
   bc.emit("STORE_GLOBAL", bc.str_id(globalIdx(emitter, name)))
 
-}
-
+ }
 fn emitStoreDecl(emitter, name, isConst) {
   funcRoot = scopeFindFuncRoot(emitter.scope)
-  // Only treat as global if the declaration sits at the true module level:
-  // current scope IS the main function root. `val` in a nested block/loop
-  // shadowing a global must declare a block-local instead.
-  if emitter.scope == funcRoot && funcRoot.parent != null && funcRoot.funcId == emitter.mainFuncId {
+  if funcRoot.parent != null {
     if emitter.global_names[name] == true {
       bc.emit(isConst ? "STORE_IMMUT_GLOBAL" : "STORE_GLOBAL", bc.str_id(globalIdx(emitter, name)))
       return
     }
+    idx = scopeDeclare(emitter.scope, name)
+    bc.emit(isConst ? "STORE_IMMUT_VAR" : "STORE_VAR", idx)
+    return
   }
-  // Otherwise declare as local in current scope
-  idx = scopeDeclare(emitter.scope, name)
-  bc.emit(isConst ? "STORE_IMMUT_VAR" : "STORE_VAR", idx)
-  return
+  emitter.global_names[name] = true
+  bc.emit(isConst ? "STORE_IMMUT_GLOBAL" : "STORE_GLOBAL", bc.str_id(globalIdx(emitter, name)))
 }
 fn emitKwargsObject(emitter, kwargs) {
   bc.emit("OBJECT_NEW")
@@ -369,7 +374,7 @@ if opr == "not in" {
   if opr == "is not" {
     if node.right.kind == "Identifier" {
       emitExpr(emitter, node.left)
-      protIdx = bc.add_chunk_string(node.right.name)
+      protIdx = bc.add_string(node.right.name)
       bc.emit("PROT_CHECK", bc.str_id(protIdx))
       bc.emit("NOT")
     }
@@ -384,7 +389,7 @@ if opr == "not in" {
   if opr == "is" {
     if node.right.kind == "Identifier" {
       emitExpr(emitter, node.left)
-      protIdx = bc.add_chunk_string(node.right.name)
+      protIdx = bc.add_string(node.right.name)
       bc.emit("PROT_CHECK", bc.str_id(protIdx))
     }
     else {
@@ -632,27 +637,6 @@ return
 		argc = #node.args
 		savedArgc = argc
 		hasKwargs = node.kwargs != null and #node.kwargs > 0
-		// waitgroup.new() → single WAITGROUP_NEW. The parser special-cases
-		// `waitgroup` into a WaitGroupExpression; the trailing `.new()`
-		// MemberExpression then produced WAITGROUP_NEW + CALL_METHOD "new",
-		// and the bogus method call (waitgroup has no `new` prototype
-		// method) replaced the fresh WaitGroupId with null — every
-		// wg.add/done/wait call after that silently no-op'd.
-		isWgNew = callee.kind == "MemberExpression" && callee.property == "new"
-		if isWgNew && callee.obj != null && callee.obj.kind == "WaitGroupExpression" {
-			bc.emit("WAITGROUP_NEW")
-			return
-		}
-		// channel.new() → single CHANNEL_NEW. Same story: `channel` parses
-		// to a ChannelExpression; the trailing CALL_METHOD "new" had no
-		// prototype method and nulled the fresh ChannelId.
-		isChNew = callee.kind == "MemberExpression" && callee.property == "new"
-		if isChNew && callee.obj != null && callee.obj.kind == "ChannelExpression" {
-			sid = globalIdx(emitter, "channel.new")
-			bc.emit("LOAD_GLOBAL", bc.str_id(sid))
-			bc.emit("CALL", 0)
-			return
-		}
 		// When compiling sub-expressions (callee, args), disable tail position
 		savedTail = emitter.inTailPosition
 		// Super call: @->method(args) → load parent class, OBJECT_GET_RAW method, CALL with self + args
@@ -680,23 +664,6 @@ return
 			else {
 				bc.emit("CALL", savedArgc + 1)
 			}
-			emitter.inTailPosition = savedTail
-			return
-		}
-		if callee.kind == "AtExpression" {
-			emitter.inTailPosition = false
-			bc.emit("LOAD_VAR", 0) // LOAD self
-			for arg in node.args {
-				emitExpr(emitter, arg)
-			}
-			if hasKwargs {
-				emitKwargsObject(emitter, node.kwargs)
-				savedArgc = savedArgc + 1
-			}
-			fname = callee.field
-			if type(fname) == "object" && fname.kind == "Identifier" { fname = fname.name }
-			propIdx = bc.add_chunk_string(fname)
-			bc.emit("CALL_METHOD", bc.str_id(propIdx), savedArgc)
 			emitter.inTailPosition = savedTail
 			return
 		}
@@ -778,7 +745,6 @@ return
 			emitter.inTailPosition = savedTail
 			if emitter.inTailPosition && emitter.tryDepth == 0 {
 				bc.emit("TAIL_CALL", savedArgc)
-				emitter.emittedTailCall = true
 			}
 			else {
 				bc.emit("CALL", savedArgc)
@@ -797,7 +763,6 @@ return
 		emitter.inTailPosition = savedTail
 		if emitter.inTailPosition && emitter.tryDepth == 0 {
 			bc.emit("TAIL_CALL", savedArgc)
-			emitter.emittedTailCall = true
 		}
 		else {
 			bc.emit("CALL", savedArgc)
@@ -807,30 +772,26 @@ return
     if k == "AssignmentExpression" {
         target = node.target
     if target.kind == "Identifier" {
+        print("ASSIGN_DEBUG: target=" + target.name + " globalScope=" + str(target.globalScope) + " type=" + type(target.globalScope) + " isNull=" + str(target.globalScope == null))
+        if target.globalScope == true {
+            print("ASSIGN_GLOBAL: target=" + target.name)
+            emitExpr(emitter, node.value)
+            bc.emit("DUP")
+            bc.emit("STORE_GLOBAL", bc.str_id(globalIdx(emitter, target.name)))
+            return
+        }
+        print("ASSIGN_LOCAL: target=" + target.name)
         emitExpr(emitter, node.value)
-        // Leave the assigned value on the stack like the C++ compiler:
-        // chained assignment a = b = value compiles as nested
-        // AssignmentExpressions and each inner store must observe the
-        // RHS. Statement position consumes it with POP in emitStmt.
         bc.emit("DUP")
         emitStoreVar(emitter, target.name)
         return
     }
         if target.kind == "MemberExpression" {
-            tempIdx = scopeLocalCount(emitter.scope)
-            emitter.scope.count = emitter.scope.count + 1
             emitExpr(emitter, target.obj)
             emitExpr(emitter, node.value)
-            bc.emit("STORE_VAR", tempIdx)
-            bc.emit("LOAD_VAR", tempIdx)
             keyIdx = bc.add_string(target.property)
             bc.emit("LOAD_CONST", keyIdx)
             bc.emit("OBJECT_SET")
-            // OBJECT_SET pops [obj, value, key] and pushes the object back.
-            // Discard the object and re-push the value so statement position
-            // sees exactly one slot (POP in emitStmt), like the C++ compiler.
-            bc.emit("POP")
-            bc.emit("LOAD_VAR", tempIdx)
             return
         }
 if target.kind == "IndexExpression" {
@@ -917,14 +878,8 @@ if target.kind == "IndexExpression" {
 		return
 	}
     if target.kind == "AtAtExpression" {
-      // @@field = value -> store to Class.field (mirrors C++ bootstrap):
-      // LOAD_GLOBAL <ClassName>, stash obj/val/key, OBJECT_SET, result = RHS
       fname = target.field
       if fname.kind == "Identifier" { fname = fname.name }
-      if emitter.currentClassName == null || emitter.currentClassName == "" {
-        emitError("@@ used outside of a class: " + str(fname), node.line, node.col)
-        return
-      }
       tempVal = scopeLocalCount(emitter.scope)
       emitter.scope.count = emitter.scope.count + 1
       tempObj = scopeLocalCount(emitter.scope)
@@ -932,10 +887,10 @@ if target.kind == "IndexExpression" {
       tempKey = scopeLocalCount(emitter.scope)
       emitter.scope.count = emitter.scope.count + 1
       emitExpr(emitter, node.value)
-      bc.emit("STORE_VAR", tempVal)
-      classSid = globalIdx(emitter, emitter.currentClassName)
-      bc.emit("LOAD_GLOBAL", bc.str_id(classSid))
+      sid = globalIdx(emitter, "this")
+      bc.emit("LOAD_GLOBAL", bc.str_id(sid))
       bc.emit("STORE_VAR", tempObj)
+      bc.emit("STORE_VAR", tempVal)
       keyIdx = bc.add_string(fname)
       bc.emit("LOAD_CONST", keyIdx)
       bc.emit("STORE_VAR", tempKey)
@@ -1009,11 +964,6 @@ if target.kind == "IndexExpression" {
 				endJump = bc.emit("JUMP", 0)
 				// Fallback: desugared load + op + store
 				bc.patch_jump(fallbackJump, bc.instr_count())
-				// JUMP_IF_NULL popped one copy; pop the leftover result
-				// before the fallback re-loads the variable, otherwise one
-				// slot leaks per iteration in loops (async-task stack
-				// balloons, fiber save/restore becomes quadratic).
-				bc.emit("POP")
 				emitLoadVar(emitter, target.name)
 				emitExpr(emitter, node.value)
 				bc.emit(oc)
@@ -1039,21 +989,10 @@ if target.kind == "IndexExpression" {
 				emitStoreVar(emitter, target.name)
 			}
 		}
-		else if target.kind == "MemberExpression" {
-		// obj.prop += val → evaluate the receiver ONCE into a temp local.
-		// Re-emitting target.obj in the in-place, fallback and reload paths
-		// evaluated side-effecting receivers (getObj().a += 2 called
-		// getObj() twice) and double-counted hits.
-		tempObj = scopeLocalCount(emitter.scope)
-		emitter.scope.count = emitter.scope.count + 1
-		tempResult = scopeLocalCount(emitter.scope)
-		emitter.scope.count = emitter.scope.count + 1
-		emitExpr(emitter, target.obj)
-		bc.emit("STORE_VAR", tempObj)
+	else if target.kind == "MemberExpression" {
+		// obj.prop += val → try in-place op_iadd, fallback to load+op+store
 		if inplaceMethod != null {
-			// Try in-place op_iadd first; fall back to load+op+store when
-			// the receiver type has no in-place method (returns null).
-			bc.emit("LOAD_VAR", tempObj)
+			emitExpr(emitter, target.obj)
 			bc.emit("DUP")
 			keyIdx = bc.add_string(target.property)
 			bc.emit("LOAD_CONST", keyIdx)
@@ -1061,58 +1000,46 @@ if target.kind == "IndexExpression" {
 			emitExpr(emitter, node.value)
 			methodIdx = bc.add_chunk_string(inplaceMethod)
 			bc.emit("CALL_METHOD", bc.str_id(methodIdx), 1)
-			// Preserve the op result (mutated value or null) for both the
-			// reload-store and the expression value.
+			// Check if in-place returned null
 			bc.emit("DUP")
-			bc.emit("STORE_VAR", tempResult)
 			fallbackJump = bc.emit("JUMP_IF_NULL", 0)
-			// In-place succeeded — object mutated in place: write the op
-			// result back under the same key and reload it as the value.
-			bc.emit("LOAD_VAR", tempResult)
+			// In-place succeeded — POP result, reload original obj+prop value
+			bc.emit("POP")
+			emitExpr(emitter, target.obj)
 			keyIdx2 = bc.add_string(target.property)
 			bc.emit("LOAD_CONST", keyIdx2)
-			bc.emit("OBJECT_SET")
-			bc.emit("POP")
+			bc.emit("OBJECT_GET")
 			endJump = bc.emit("JUMP", 0)
-			// Fallback: desugared form. JUMP_IF_NULL popped one copy; pop
-			// the leftover null, then load+op+store (leaves one value).
+			// Fallback: desugared form
 			bc.patch_jump(fallbackJump, bc.instr_count())
-			bc.emit("POP")
-			bc.emit("LOAD_VAR", tempObj)
+			emitExpr(emitter, target.obj)
 			bc.emit("DUP")
 			keyIdx3 = bc.add_string(target.property)
 			bc.emit("LOAD_CONST", keyIdx3)
 			bc.emit("OBJECT_GET")
 			emitExpr(emitter, node.value)
 			bc.emit(oc)
-			bc.emit("DUP")
-			bc.emit("STORE_VAR", tempResult)
+			// Stack: [obj, result] — need [obj, result, key] for OBJECT_SET
 			keyIdx4 = bc.add_string(target.property)
 			bc.emit("LOAD_CONST", keyIdx4)
 			bc.emit("OBJECT_SET")
-			bc.emit("POP")
 			bc.patch_jump(endJump, bc.instr_count())
-			bc.emit("LOAD_VAR", tempResult)
 		}
 		else {
-			// No in-place — desugared form, leaves exactly one value.
-			bc.emit("LOAD_VAR", tempObj)
+			// No in-place — desugared form
+			emitExpr(emitter, target.obj)
 			bc.emit("DUP")
 			keyIdx = bc.add_string(target.property)
 			bc.emit("LOAD_CONST", keyIdx)
 			bc.emit("OBJECT_GET")
 			emitExpr(emitter, node.value)
 			bc.emit(oc)
-			bc.emit("DUP")
-			bc.emit("STORE_VAR", tempResult)
 			keyIdx2 = bc.add_string(target.property)
 			bc.emit("LOAD_CONST", keyIdx2)
 			bc.emit("OBJECT_SET")
-			bc.emit("POP")
-			bc.emit("LOAD_VAR", tempResult)
 		}
 	}
-		else if target.kind == "IndexExpression" {
+	else if target.kind == "IndexExpression" {
 		// arr[i] += val → save arr, load arr[i], load val, op, save result, arr[i] = result
 		tempObj = scopeLocalCount(emitter.scope)
 		emitter.scope.count = emitter.scope.count + 1
@@ -1135,91 +1062,79 @@ if target.kind == "IndexExpression" {
 		bc.emit("LOAD_VAR", tempIndex)
 		bc.emit("LOAD_VAR", tempResult)
 		bc.emit("ARRAY_SET")
-		// The DUP'd tempResult copy for the store still sits on the stack;
-		// drop it so exactly the reloaded value remains (one slot leaked per
-		// iteration in loops otherwise - async-task operand stack balloon).
-		bc.emit("POP")
 		bc.emit("LOAD_VAR", tempResult)
 	}
-		else if target.kind == "AtExpression" {
-				// @field += val → load self.field, load val, op, store self.field
-				fname = target.field
-				if fname.kind == "Identifier" { fname = fname.name }
-				tempResult = scopeLocalCount(emitter.scope)
-				emitter.scope.count = emitter.scope.count + 1
-				bc.emit("LOAD_VAR", 0)
-				fidx = bc.add_string(fname)
-				bc.emit("LOAD_CONST", fidx)
-				bc.emit("OBJECT_GET")
-				emitExpr(emitter, node.value)
-				opcodes = {
-					"+=": "ADD", "-=": "SUB", "*=": "MUL", "/=": "DIV",
-					"%=": "MOD", "**=": "POW", "\\=": "INT_DIV", "%%=": "REMAINDER",
-					"&=": "BIT_AND", "|=": "BIT_OR", "^=": "BIT_XOR",
-					"<<=": "BIT_LSH", ">>=": "BIT_RSH",
-				}
-				oc = opcodes[node.oper]
-				if oc != null { bc.emit(oc) }
-				else { emitError("unknown compound @ op: " + node.oper, node.line, node.col) }
-				bc.emit("DUP")
-				bc.emit("STORE_VAR", tempResult)
-				bc.emit("LOAD_VAR", 0)
-				bc.emit("LOAD_VAR", tempResult)
-				fidx2 = bc.add_string(fname)
-				bc.emit("LOAD_CONST", fidx2)
-				bc.emit("OBJECT_SET")
-				bc.emit("POP")
-				// The mutated value is already on the stack (DUP'd before STORE); the
-				// final LOAD_VAR tempResult used to add a duplicate that leaked one slot
-				// per loop iteration (async-task operand stack balloon).
-		}
-		else if target.kind == "AtAtExpression" {
-				// @@field += val → load Class.field, load val, op, store Class.field
-				fname = target.field
-				if fname.kind == "Identifier" { fname = fname.name }
-				tempResult = scopeLocalCount(emitter.scope)
-				emitter.scope.count = emitter.scope.count + 1
-				classSid = globalIdx(emitter, emitter.currentClassName)
-				bc.emit("LOAD_GLOBAL", bc.str_id(classSid))
-				fidx = bc.add_string(fname)
-				bc.emit("LOAD_CONST", fidx)
-				bc.emit("OBJECT_GET")
-				emitExpr(emitter, node.value)
-				opcodes = {
-					"+=": "ADD", "-=": "SUB", "*=": "MUL", "/=": "DIV",
-					"%=": "MOD", "**=": "POW", "\\=": "INT_DIV", "%%=": "REMAINDER",
-					"&=": "BIT_AND", "|=": "BIT_OR", "^=": "BIT_XOR",
-					"<<=": "BIT_LSH", ">>=": "BIT_RSH",
-				}
-				oc = opcodes[node.oper]
-				if oc != null { bc.emit(oc) }
-				else { emitError("unknown compound @@ op: " + node.oper, node.line, node.col) }
-				bc.emit("DUP")
-				bc.emit("STORE_VAR", tempResult)
-				classSid2 = globalIdx(emitter, emitter.currentClassName)
-				bc.emit("LOAD_GLOBAL", bc.str_id(classSid2))
-				bc.emit("LOAD_VAR", tempResult)
-				fidx2 = bc.add_string(fname)
-				bc.emit("LOAD_CONST", fidx2)
-				bc.emit("OBJECT_SET")
-				bc.emit("POP")
-				// The mutated value is already on the stack (DUP'd before STORE); the
-				// final LOAD_VAR tempResult used to add a duplicate that leaked one slot
-				// per loop iteration (async-task operand stack balloon).
-		}
-		else {
-			emitError("unsupported compound target: " + target.kind, node.line, node.col)
-		}
+else if target.kind == "AtExpression" {
+  // @field += val → load self.field, load val, op, store self.field
+  fname = target.field
+  if fname.kind == "Identifier" { fname = fname.name }
+  tempResult = scopeLocalCount(emitter.scope)
+  emitter.scope.count = emitter.scope.count + 1
+  bc.emit("LOAD_VAR", 0)
+  fidx = bc.add_string(fname)
+  bc.emit("LOAD_CONST", fidx)
+  bc.emit("OBJECT_GET")
+  emitExpr(emitter, node.value)
+  opcodes = {
+    "+=": "ADD", "-=": "SUB", "*=": "MUL", "/=": "DIV",
+    "%=": "MOD", "**=": "POW", "\\=": "INT_DIV", "%%=": "REMAINDER",
+    "&=": "BIT_AND", "|=": "BIT_OR", "^=": "BIT_XOR",
+    "<<=": "BIT_LSH", ">>=": "BIT_RSH",
+  }
+  oc = opcodes[node.oper]
+  if oc != null { bc.emit(oc) }
+  else { emitError("unknown compound @ op: " + node.oper, node.line, node.col) }
+  bc.emit("DUP")
+  bc.emit("STORE_VAR", tempResult)
+  bc.emit("LOAD_VAR", 0)
+  bc.emit("LOAD_VAR", tempResult)
+  fidx2 = bc.add_string(fname)
+  bc.emit("LOAD_CONST", fidx2)
+  bc.emit("OBJECT_SET")
+  bc.emit("POP")
+  bc.emit("LOAD_VAR", tempResult)
+}
+else if target.kind == "AtAtExpression" {
+  // @@field += val → load Class.field, load val, op, store Class.field
+  fname = target.field
+  if fname.kind == "Identifier" { fname = fname.name }
+  tempResult = scopeLocalCount(emitter.scope)
+  emitter.scope.count = emitter.scope.count + 1
+  classSid = globalIdx(emitter, emitter.currentClassName)
+  bc.emit("LOAD_GLOBAL", bc.str_id(classSid))
+  fidx = bc.add_string(fname)
+  bc.emit("LOAD_CONST", fidx)
+  bc.emit("OBJECT_GET")
+  emitExpr(emitter, node.value)
+  opcodes = {
+    "+=": "ADD", "-=": "SUB", "*=": "MUL", "/=": "DIV",
+    "%=": "MOD", "**=": "POW", "\\=": "INT_DIV", "%%=": "REMAINDER",
+    "&=": "BIT_AND", "|=": "BIT_OR", "^=": "BIT_XOR",
+    "<<=": "BIT_LSH", ">>=": "BIT_RSH",
+  }
+  oc = opcodes[node.oper]
+  if oc != null { bc.emit(oc) }
+  else { emitError("unknown compound @@ op: " + node.oper, node.line, node.col) }
+  bc.emit("DUP")
+  bc.emit("STORE_VAR", tempResult)
+  classSid2 = globalIdx(emitter, emitter.currentClassName)
+  bc.emit("LOAD_GLOBAL", bc.str_id(classSid2))
+  bc.emit("LOAD_VAR", tempResult)
+  fidx2 = bc.add_string(fname)
+  bc.emit("LOAD_CONST", fidx2)
+  bc.emit("OBJECT_SET")
+  bc.emit("POP")
+  bc.emit("LOAD_VAR", tempResult)
+}
+else {
+emitError("unsupported compound target: " + target.kind, node.line, node.col)
+}
 return
 
 }
 if k == "TernaryExpression" {
-   // Conditions are never in tail position (a bare call would become TAIL_CALL)
-   savedTailCond = emitter.inTailPosition
-   emitter.inTailPosition = false
-   emitExpr(emitter, node.condition)
-   emitter.inTailPosition = savedTailCond
-   elseJump = bc.emit("JUMP_IF_FALSE", 0)
+  emitExpr(emitter, node.condition)
+  elseJump = bc.emit("JUMP_IF_FALSE", 0)
   emitExpr(emitter, node.true_expr)
   endJump = bc.emit("JUMP", 0)
   bc.patch_jump(elseJump, bc.instr_count())
@@ -1384,11 +1299,8 @@ arrayIdx = scopeDeclare(loopScope, "__for_result__")
 bc.emit("ARRAY_NEW")
 bc.emit("STORE_VAR", arrayIdx)
 iterableIdx = scopeDeclare(loopScope, "__for_iterable__")
-	savedTailIter = emitter.inTailPosition
-	emitter.inTailPosition = false
-	emitExpr(emitter, node.iterable)
-	emitter.inTailPosition = savedTailIter
-	bc.emit("STRING_PROMOTE")
+emitExpr(emitter, node.iterable)
+bc.emit("STRING_PROMOTE")
 bc.emit("STORE_VAR", iterableIdx)
 iterVarIdx = scopeDeclare(loopScope, "__for_iter__")
 bc.emit("LOAD_VAR", iterableIdx)
@@ -1411,14 +1323,11 @@ bc.emit("LOAD_CONST", bc.add_const(secondSid))
 bc.emit("OBJECT_GET")
 bc.emit("STORE_VAR", bindIdx)
 bc.emit("LOAD_VAR", arrayIdx)
-	savedTailMap = emitter.inTailPosition
-	emitter.inTailPosition = false
-	emitExpr(emitter, node.expr)
-	emitter.inTailPosition = savedTailMap
-	bc.emit("ARRAY_PUSH")
-	bc.emit("JUMP", loopTop)
-	bc.patch_jump(endJump, bc.instr_count())
-	bc.emit("LOAD_VAR", arrayIdx)
+emitExpr(emitter, node.expr)
+bc.emit("ARRAY_PUSH")
+bc.emit("JUMP", loopTop)
+bc.patch_jump(endJump, bc.instr_count())
+bc.emit("LOAD_VAR", arrayIdx)
 oldScope.count = loopScope.count
 emitter.scope = oldScope
 return
@@ -1447,31 +1356,22 @@ return
 
 }
     if k == "InterpolatedString" {
-      emptyIdx = bc.add_string("")
-      bc.emit("LOAD_CONST", emptyIdx)
-      for seg in node.parts {
-        if seg.kind == "StringLiteral" {
-          strIdx = bc.add_string(seg.value)
-          bc.emit("LOAD_CONST", strIdx)
-          bc.emit("STRING_CONCAT")
+  emptyIdx = bc.add_string("")
+  bc.emit("LOAD_CONST", emptyIdx)
+  for seg in node.parts {
+    if seg.kind == "StringLiteral" {
+      strIdx = bc.add_string(seg.value)
+      bc.emit("LOAD_CONST", strIdx)
+                bc.emit("STRING_CONCAT")
+            }
+            else {
+                emitExpr(emitter, seg)
+                bc.emit("TO_STRING")
+                bc.emit("STRING_CONCAT")
+            }
         }
-        else {
-          // Interpolation segments are never tail positions: the
-          // string still has to be assembled after they evaluate.
-          // Without this clear, a return-expr interpolation like
-          // return o["a${str(k)}"] inherits inTailPosition from the
-          // enclosing return; the str(k) segment emits TAIL_CALL and
-          // the function aborts with the raw segment value instead
-          // of running the subscript (same fix as the C++ emitter).
-          savedTail = emitter.inTailPosition
-          emitter.inTailPosition = false
-          emitExpr(emitter, seg)
-          emitter.inTailPosition = savedTail
-          bc.emit("TO_STRING")
-          bc.emit("STRING_CONCAT")
-        }
-      }
-      return
+        return
+
     }
     if k == "SpreadExpression" {
         emitExpr(emitter, node.value)
@@ -1493,12 +1393,6 @@ return
     right = node.right
     if right.kind == "CallExpression" {
       // f(x) with pipe value prepended: f(pipeVal, ...explicit_args)
-      // NOTE: the parser already inserted the pipe value as
-      // right.args[0], so the arg loops below skip that first element
-      // (matched by identity) — the pipe value is pushed once, from the
-      // pipe slot. Emitting both double-counted it (print(x) through a
-      // pipe printed x twice; host methods errored with
-      // "expects 2 arguments, got 3").
       if right.callee.kind == "Identifier" {
         calleeName = right.callee.name
         // nil-pass-through builtins
@@ -1508,13 +1402,10 @@ return
           bc.emit("LOAD_VAR", pipeSlot)
           myArgc = 1
           if right.args != null {
-            ai = 0
             for a in right.args {
-              if ai == 0 && a == node.left { ai = ai + 1; continue }
               emitExpr(emitter, a)
-              myArgc = myArgc + 1
-              ai = ai + 1
             }
+            myArgc = 1 + #right.args
           }
           bc.emit("CALL", myArgc)
           // nil pass-through: if result is null, restore pipe value
@@ -1526,53 +1417,16 @@ return
           bc.patch_jump(nullJump, bc.instr_count())
         }
         else {
-          // f(x) with pipe value prepended. If the callee is a script-level
-          // binding, call it as a global function with (pipeVal, ...args).
-          // Otherwise treat it as a method on the pipe value (CALL_METHOD
-          // with the explicit args): query-syntax desugaring produces
-          // `src | filter(fn)` / `src | map(fn)` and arrays/strings carry
-          // those as prototype methods — the previous unconditional
-          // LOAD_GLOBAL resolved filter/map to null and every
-          // from-where-select query silently evaluated to [].
-          if emitter.global_names[calleeName] != null {
-            bc.emit("LOAD_GLOBAL", bc.str_id(globalIdx(emitter, calleeName)))
-            bc.emit("LOAD_VAR", pipeSlot)
-            myArgc = 1
-            if right.args != null {
-              ai = 0
-              for a in right.args {
-                if ai == 0 && a == node.left { ai = ai + 1; continue }
-                emitExpr(emitter, a)
-                myArgc = myArgc + 1
-                ai = ai + 1
-              }
+          bc.emit("LOAD_GLOBAL", bc.str_id(globalIdx(emitter, calleeName)))
+          bc.emit("LOAD_VAR", pipeSlot)
+          myArgc = 1
+          if right.args != null {
+            for a in right.args {
+              emitExpr(emitter, a)
             }
-            bc.emit("CALL", myArgc)
+            myArgc = 1 + #right.args
           }
-          else {
-            // Parser already inserts the pipe value as right.args[0]
-            // (pratt led for Pipe/PipeRight: right.args.insert(0, left)).
-            // For a non-global callee the stage is a method call: push the
-            // pipe value as receiver, then the explicit args (args[1..]),
-            // and CALL_METHOD with the explicit-arg count. Loading the
-            // pipe slot AND counting the prepended arg double-counted the
-            // receiver ("expects 2 arguments, got 3").
-            propIdx = bc.add_chunk_string(calleeName)
-            bc.emit("LOAD_VAR", pipeSlot)
-            myArgc = 0
-            if right.args != null {
-              for a in right.args {
-                // args[0] is the pipe value from the parser; skip it —
-                // it was just pushed as the receiver above.
-                if myArgc == 0 && a == node.left {
-                  continue
-                }
-                emitExpr(emitter, a)
-                myArgc = myArgc + 1
-              }
-            }
-            bc.emit("CALL_METHOD", bc.str_id(propIdx), myArgc)
-          }
+          bc.emit("CALL", myArgc)
         }
       }
       else if right.callee.kind == "LambdaExpression" {
@@ -1594,13 +1448,7 @@ return
       }
     }
     else if right.kind == "Identifier" {
-      // x | name — resolve name at compile time by what it binds to:
-      // a script global (fn/value assigned at top level) is CALLED with the
-      // pipe value; anything else falls back to a zero-arg method call on
-      // the pipe value (string/array methods like upper, map...). Without
-      // the global check, `data | double` with double = fn(x){...} compiled
-      // to CALL_METHOD "double" on the array and died with
-      // "Type mismatch in binary operation"/"Invalid array operation".
+      // x | method → pipeVal.method()
       calleeName = right.name
       nilPassSet = {"print": true, "log": true, "debug": true, "tap": true}
       if nilPassSet[calleeName] != null {
@@ -1613,12 +1461,6 @@ return
         bc.emit("POP")
         bc.emit("LOAD_VAR", pipeSlot)
         bc.patch_jump(nullJump, bc.instr_count())
-      }
-      else if emitter.global_names[calleeName] != null {
-        // Script-level binding: call it with the pipe value as argument
-        bc.emit("LOAD_GLOBAL", bc.str_id(globalIdx(emitter, calleeName)))
-        bc.emit("LOAD_VAR", pipeSlot)
-        bc.emit("CALL", 1)
       }
       else {
         bc.emit("LOAD_VAR", pipeSlot)
@@ -1673,16 +1515,9 @@ if k == "AtExpression" {
         if node.field != null {
             fname = node.field
             if type(fname) == "object" && fname.kind == "Identifier" { fname = fname.name }
-            if emitter.currentClassName == null || emitter.currentClassName == "" {
-                emitError("@@ used outside of a class (did you mean ClassName." + str(fname) + "?)", node.line, node.col)
-                return
-            }
-            // Load class object (global named after the class), then field
-            classSid = globalIdx(emitter, emitter.currentClassName)
-            bc.emit("LOAD_GLOBAL", bc.str_id(classSid))
-            keyIdx = bc.add_string(fname)
-            bc.emit("LOAD_CONST", keyIdx)
-            bc.emit("OBJECT_GET")
+            name = "__static__" + fname
+            sid = globalIdx(emitter, name)
+            bc.emit("LOAD_GLOBAL", bc.str_id(sid))
         }
         else {
             emitError("@@ expression field must be identifier", node.line, node.col)
@@ -1697,9 +1532,9 @@ if k == "AtExpression" {
         return
     }
 
- 	if k == "ShellCommand" {
-		// Shell command: $cmd, $!cmd (string form) or $ <expr> (expression form).
-		// Emit as call to run() or runCapture() host functions.
+	if k == "ShellCommand" {
+		// Shell command: $cmd or $!cmd
+		// Emit as call to run() or runCapture() host functions
 		if node.capture {
 			sid = globalIdx(emitter, "runCapture")
 		}
@@ -1707,15 +1542,8 @@ if k == "AtExpression" {
 			sid = globalIdx(emitter, "run")
 		}
 		bc.emit("LOAD_GLOBAL", bc.str_id(sid))
-		if node.commandExpr != null {
-			// Expression form: $ [b, nt, url] / $ (cmd) / $ ident.
-			// Mirrors C++ compileShellCommandStatement: compile commandExpr, CALL 1.
-			emitExpr(emitter, node.commandExpr)
-		}
-		else {
-			cmdIdx = bc.add_string(node.command)
-			bc.emit("LOAD_CONST", cmdIdx)
-		}
+		cmdIdx = bc.add_string(node.command)
+		bc.emit("LOAD_CONST", cmdIdx)
 		bc.emit("CALL", 1)
 		// Handle pipe chain: $! cmd1 | cmd2 | ...
 		next = node.next
@@ -1822,11 +1650,7 @@ if k == "WaitExpression" {
     return
   }
   if k == "IfExpression" {
-    // Conditions are never in tail position (a bare call would become TAIL_CALL)
-    savedTailCond = emitter.inTailPosition
-    emitter.inTailPosition = false
     emitExpr(emitter, node.condition)
-    emitter.inTailPosition = savedTailCond
     elseJump = bc.emit("JUMP_IF_FALSE", 0)
     if node.then != null {
       emitBlockWithReturn(emitter, node.then)
@@ -1856,15 +1680,7 @@ if k == "WaitExpression" {
   if k == "GoExpression" {
     sid = globalIdx(emitter, "thread_spawn")
     bc.emit("LOAD_GLOBAL", bc.str_id(sid))
-    // Legacy C++ wraps `go fn()` calls in a <go> closure so thread_spawn
-    // receives a function value instead of the call's result (which is
-    // null for a bare statement -> "go requires a closure argument").
-    if node.call != null && type(node.call) == "object" && node.call.kind == "CallExpression" {
-      wrapperStmt = ExpressionStatement(node.call, node.line, node.col)
-      wrapperBlock = BlockStatement([wrapperStmt], node.line, node.col)
-      emitClosureBody(emitter, wrapperBlock, "<go>")
-    }
-    else if node.call != null {
+    if node.call != null {
       emitExpr(emitter, node.call)
     }
     else {
@@ -2067,8 +1883,6 @@ if iterNameRaw.kind == "Identifier" {
 iterName = iterNameRaw.name
 }
 iterNode = node.iterator
-	savedTailIter = emitter.inTailPosition
-	emitter.inTailPosition = false
 if iterNode.kind == "RangeExpression" {
 emitExpr(emitter, iterNode.start)
 emitExpr(emitter, iterNode.end)
@@ -2083,7 +1897,6 @@ if iterNode.kind != "RangeExpression" {
 emitExpr(emitter, iterNode)
 }
 bc.emit("STRING_PROMOTE")
-	emitter.inTailPosition = savedTailIter
 	// Push loop scope AFTER evaluating iterable
 	oldScope = emitter.scope
     loopScope = Scope(oldScope, null, null)
@@ -2125,72 +1938,14 @@ bc.emit("OBJECT_GET")
         keyIdx = scopeDeclare(loopScope, keyVar)
         bc.emit("STORE_VAR", keyIdx)
       }
-      if hasKeyVar {
-        // Two-var form: result.second is always the value
-        bc.emit("LOAD_VAR", resultIdx)
-        secondSid = bc.str_id(bc.add_chunk_string("second"))
-        bc.emit("LOAD_CONST", bc.add_const(secondSid))
-        bc.emit("OBJECT_GET")
-        bc.emit("STORE_VAR", localIdx)
-      }
-      if !hasKeyVar {
-        // Single-var form: mirror the native compiler's compileForStatement
-        // detection chain. Arrays/strings/ranges bind result.second
-        // (value/char/element); objects/sets bind result.first (key).
-        bc.emit("LOAD_VAR", iterableIdx)
-        pushSid = bc.str_id(bc.add_chunk_string("push"))
-        bc.emit("LOAD_CONST", bc.add_const(pushSid))
-        bc.emit("OBJECT_GET")
-        isArrayJump = bc.emit("JUMP_IF_NULL", 0)
-        bc.emit("LOAD_VAR", resultIdx)
-        secondSid = bc.str_id(bc.add_chunk_string("second"))
-        bc.emit("LOAD_CONST", bc.add_const(secondSid))
-        bc.emit("OBJECT_GET")
-        bc.emit("STORE_VAR", localIdx)
-        arrayEndJump = bc.emit("JUMP", 0)
-
-        bc.patch_jump(isArrayJump, bc.instr_count())
-        bc.emit("LOAD_VAR", iterableIdx)
-        upperSid = bc.str_id(bc.add_chunk_string("upper"))
-        bc.emit("LOAD_CONST", bc.add_const(upperSid))
-        bc.emit("OBJECT_GET")
-        isStringJump = bc.emit("JUMP_IF_NULL", 0)
-        bc.emit("LOAD_VAR", resultIdx)
-        secondSid2 = bc.str_id(bc.add_chunk_string("second"))
-        bc.emit("LOAD_CONST", bc.add_const(secondSid2))
-        bc.emit("OBJECT_GET")
-        bc.emit("STORE_VAR", localIdx)
-        stringEndJump = bc.emit("JUMP", 0)
-
-        bc.patch_jump(isStringJump, bc.instr_count())
-        bc.emit("LOAD_VAR", iterableIdx)
-        stepSid = bc.str_id(bc.add_chunk_string("step"))
-        bc.emit("LOAD_CONST", bc.add_const(stepSid))
-        bc.emit("OBJECT_GET")
-        isRangeJump = bc.emit("JUMP_IF_NULL", 0)
-        bc.emit("LOAD_VAR", resultIdx)
-        secondSid3 = bc.str_id(bc.add_chunk_string("second"))
-        bc.emit("LOAD_CONST", bc.add_const(secondSid3))
-        bc.emit("OBJECT_GET")
-        bc.emit("STORE_VAR", localIdx)
-        rangeEndJump = bc.emit("JUMP", 0)
-
-        bc.patch_jump(isRangeJump, bc.instr_count())
-        bc.emit("LOAD_VAR", resultIdx)
-        firstSid = bc.str_id(bc.add_chunk_string("first"))
-        bc.emit("LOAD_CONST", bc.add_const(firstSid))
-        bc.emit("OBJECT_GET")
-        bc.emit("STORE_VAR", localIdx)
-
-        bc.patch_jump(arrayEndJump, bc.instr_count())
-        bc.patch_jump(stringEndJump, bc.instr_count())
-        bc.patch_jump(rangeEndJump, bc.instr_count())
-      }
-	// Body (not in tail position)
-	savedTailBody = emitter.inTailPosition
-	emitter.inTailPosition = false
+      // Get result.second (the value)
+      bc.emit("LOAD_VAR", resultIdx)
+      secondSid = bc.str_id(bc.add_chunk_string("second"))
+      bc.emit("LOAD_CONST", bc.add_const(secondSid))
+      bc.emit("OBJECT_GET")
+      bc.emit("STORE_VAR", localIdx)
+	// Body
 	emitBlock(emitter, node.body)
-	emitter.inTailPosition = savedTailBody
 	// Loop back
 	bc.emit("JUMP", loopTop)
 	// Exit
@@ -2221,41 +1976,15 @@ bc.emit("OBJECT_GET")
 		if node.expr.kind == "Identifier" {
 			bc.emit("CALL_IF_FUNCTION")
 		}
-isYield = node.expr.kind == "YieldExpression"
-        // Assignments leave the RHS value on the stack (matches C++);
-        // statement position pops it once.
-        if !isYield {
-            bc.emit("POP")
-        }
-        return
+		isYield = node.expr.kind == "YieldExpression"
+		if !emitter.inTailPosition && !isYield {
+			bc.emit("POP")
+		}
+		return
 
 	}
-	// Bare block statement (e.g. dsl { ... }). Mirrors C++ compileBlockStatement:
-	// inline the nested statements in the CURRENT scope, no new Scope pushed.
-	if k == "BlockStatement" {
-		wasTail = emitter.inTailPosition
-		last = node.body.len - 1
-		i = 0
-		for stmt in node.body {
-			if i < last {
-				emitter.inTailPosition = false
-			}
-			else {
-				emitter.inTailPosition = wasTail
-			}
-			emitStmt(emitter, stmt)
-			i = i + 1
-		}
-		emitter.inTailPosition = wasTail
-		return
-	}
 	if k == "IfStatement" {
-		// Conditions are never in tail position (a bare call condition in an
-		// else-if of a tail-position if must not become TAIL_CALL)
-		savedTailCond = emitter.inTailPosition
-		emitter.inTailPosition = false
 		emitExpr(emitter, node.condition)
-		emitter.inTailPosition = savedTailCond
 		elseJump = bc.emit("JUMP_IF_FALSE", 0)
 		elseBranch = node["else"]
 		wasTail = emitter.inTailPosition
@@ -2293,18 +2022,6 @@ isYield = node.expr.kind == "YieldExpression"
 				emitter.emittedTailCall = false
 			}
 		}
-		// An if leaves exactly one value on the stack (both branches, and the
-		// PUSH_NULL false path above, leave one). In statement position —
-		// loop bodies, non-last statements, inline dsl blocks — nobody
-		// consumes it, so a `while true { if .. }` leaks one slot per
-		// iteration and the async-task operand stack grows unbounded (the
-		// launch freeze: per-tick fiber save/restore becomes quadratic).
-		// Value-keeping positions (emitBlockWithReturn's last statement)
-		// set keepStmtValue, exactly like C++ propagates tail position.
-		if !emitter.keepStmtValue && !wasTail {
-			bc.emit("POP")
-		}
-		emitter.inTailPosition = wasTail
 		return
 
 	}
@@ -2313,20 +2030,13 @@ isYield = node.expr.kind == "YieldExpression"
         loopTop = bc.instr_count()
         emitter.breakStack.push([])
         emitter.continueStack.push(loopTop)
-	// Loop conditions are never in tail position
-	savedTailCond = emitter.inTailPosition
-	emitter.inTailPosition = false
 	emitExpr(emitter, node.condition)
-	emitter.inTailPosition = savedTailCond
 	exitJump = bc.emit("JUMP_IF_FALSE", 0)
 	// Push scope for body
 	oldWhileScope = emitter.scope
 	whileScope = Scope(oldWhileScope, null, null)
 	emitter.scope = whileScope
-	savedTailBody = emitter.inTailPosition
-	emitter.inTailPosition = false
 	emitBlock(emitter, node.body)
-	emitter.inTailPosition = savedTailBody
 	oldWhileScope.count = whileScope.count
 	emitter.scope = oldWhileScope
 	bc.emit("JUMP", loopTop)
@@ -2350,17 +2060,10 @@ if k == "DoWhileStatement" {
 	oldScope = emitter.scope
 	doScope = Scope(oldScope, null, null)
 	emitter.scope = doScope
-	savedTailBody = emitter.inTailPosition
-	emitter.inTailPosition = false
 	emitBlock(emitter, node.body)
-	emitter.inTailPosition = savedTailBody
 	oldScope.count = doScope.count
 	emitter.scope = oldScope
-	// Loop conditions are never in tail position
-	savedTailCond = emitter.inTailPosition
-	emitter.inTailPosition = false
 	emitExpr(emitter, node.condition)
-	emitter.inTailPosition = savedTailCond
 	bc.emit("JUMP_IF_TRUE", loopTop)
 	// Patch break jumps
 	breakTarget = bc.instr_count()
@@ -2377,11 +2080,7 @@ if k == "DoWhileStatement" {
 	if k == "LoopStatement" {
 	// Check for count-based loop: loop N { ... }
 	if node.has("count") {
-		// Count expression is not in tail position
-		savedTailCount = emitter.inTailPosition
-		emitter.inTailPosition = false
 		emitExpr(emitter, node.count)
-		emitter.inTailPosition = savedTailCount
 		countSlot = scopeDeclare(emitter.scope, "__loop_count__")
 		bc.emit("STORE_VAR", countSlot)
 		counterSlot = scopeDeclare(emitter.scope, "__loop_counter__")
@@ -2397,10 +2096,7 @@ if k == "DoWhileStatement" {
 		bc.emit("LOAD_VAR", countSlot)
 		bc.emit("LT")
 		endJump = bc.emit("JUMP_IF_FALSE", 0)
-		savedTailBody = emitter.inTailPosition
-		emitter.inTailPosition = false
 		emitBlock(emitter, node.body)
-		emitter.inTailPosition = savedTailBody
 		oldLoopScope.count = loopScope.count
 		emitter.scope = oldLoopScope
 		bc.emit("LOAD_VAR", counterSlot)
@@ -2428,16 +2124,9 @@ if k == "DoWhileStatement" {
 		oldLoopScope = emitter.scope
 		loopScope = Scope(oldLoopScope)
 		emitter.scope = loopScope
-		// Loop conditions are never in tail position
-		savedTailCond = emitter.inTailPosition
-		emitter.inTailPosition = false
 		emitExpr(emitter, node.condition)
-		emitter.inTailPosition = savedTailCond
 		endJump = bc.emit("JUMP_IF_FALSE", 0)
-		savedTailBody = emitter.inTailPosition
-		emitter.inTailPosition = false
 		emitBlock(emitter, node.body)
-		emitter.inTailPosition = savedTailBody
 		oldLoopScope.count = loopScope.count
 		emitter.scope = oldLoopScope
 		bc.emit("JUMP", loopTop)
@@ -2460,10 +2149,7 @@ if k == "DoWhileStatement" {
 	oldLoopScope = emitter.scope
 	loopScope = Scope(oldLoopScope)
 	emitter.scope = loopScope
-	savedTailBody = emitter.inTailPosition
-	emitter.inTailPosition = false
 	emitBlock(emitter, node.body)
-	emitter.inTailPosition = savedTailBody
 	oldLoopScope.count = loopScope.count
 	emitter.scope = oldLoopScope
 	bc.emit("JUMP", loopTop)
@@ -2480,12 +2166,8 @@ if k == "DoWhileStatement" {
 }
 if k == "RepeatStatement" {
 	// repeat count { body } → for i in 0..(count-1) { body }
-	// Count expression is not in tail position
-	savedTailCount = emitter.inTailPosition
-	emitter.inTailPosition = false
 	bc.emit("LOAD_CONST", bc.add_const(0))
 	emitExpr(emitter, node.count)
-	emitter.inTailPosition = savedTailCount
 	bc.emit("LOAD_CONST", bc.add_const(1))
 	bc.emit("SUB")
 	bc.emit("RANGE_NEW")
@@ -2515,11 +2197,7 @@ if k == "RepeatStatement" {
 	bc.emit("LOAD_CONST", bc.add_const(secondSid))
 	bc.emit("OBJECT_GET")
 	bc.emit("STORE_VAR", _dummyIdx)
-	// Loop body is never in tail position
-	savedTailBody = emitter.inTailPosition
-	emitter.inTailPosition = false
 	emitBlock(emitter, node.body)
-	emitter.inTailPosition = savedTailBody
 	bc.emit("JUMP", loopTop)
 	bc.patch_jump(exitJump, bc.instr_count())
 	bc.emit("PUSH_NULL")
@@ -2626,11 +2304,10 @@ if k == "RepeatStatement" {
 				}
 			}
 			return
-}
+		}
 		// For module-level declarations, don't declare a local - emitStoreDecl handles globals
-		// Module-level means we're in the main function scope (not a nested function)
 		funcRoot = scopeFindFuncRoot(emitter.scope)
-		if funcRoot != null && funcRoot.funcId == emitter.mainFuncId {
+		if funcRoot.parent == null {
 			if node.value != null {
 				emitExpr(emitter, node.value)
 			}
@@ -2655,7 +2332,7 @@ if k == "RepeatStatement" {
 			}
 		}
 		return
-	}
+    }
 	if k == "ValDeclaration" {
 		// Array destructuring: val [a, b, c] = val
 		if node.pattern != null && node.pattern.kind == "ArrayPattern" {
@@ -2706,11 +2383,10 @@ if k == "RepeatStatement" {
 				}
 			}
 			return
-}
+		}
 		// For module-level declarations, don't declare a local - emitStoreDecl handles globals
-		// Module-level means we're in the main function scope (not a nested function)
 		funcRoot = scopeFindFuncRoot(emitter.scope)
-		if funcRoot != null && funcRoot.funcId == emitter.mainFuncId {
+		if funcRoot.parent == null {
 			if node.value != null {
 				emitExpr(emitter, node.value)
 			}
@@ -2730,7 +2406,7 @@ if k == "RepeatStatement" {
 			emitStoreDecl(emitter, node.name, true)
 		}
 		return
-	}
+    }
   if k == "FnDeclaration" {
     // Declare the function name in scope
     localIdx = scopeDeclare(emitter.scope, node.name)
@@ -3002,11 +2678,7 @@ bc.emit("CALL", 2)
       emitter.scope = condScope
       bc.func_push()
       condChunkIdx = bc.func_new("condhotkey_condition", 0, 16)
-      // Conditions are never in tail position
-      savedTailCond = emitter.inTailPosition
-      emitter.inTailPosition = false
       emitExpr(emitter, node.condition)
-      emitter.inTailPosition = savedTailCond
       bc.emit("RETURN")
       bc.set_local_count(scopeLocalCount(condScope))
       bc.func_pop()
@@ -3095,11 +2767,7 @@ if k == "ModesBlock" {
    bc.emit("LOAD_CONST", mNameIdx)
    bc.emit("LOAD_CONST", bc.add_const(modeDef.priority != null ? modeDef.priority : 0))
    if modeDef.condition != null {
-    // Conditions are never in tail position
-    savedTailCond = emitter.inTailPosition
-    emitter.inTailPosition = false
     emitExpr(emitter, modeDef.condition)
-    emitter.inTailPosition = savedTailCond
    }
    else {
     bc.emit("PUSH_NULL")
@@ -3109,7 +2777,6 @@ if k == "ModesBlock" {
     enterScope = Scope(null)
     savedScope = emitter.scope
     emitter.scope = enterScope
-    bc.func_push()
     enterIdx = bc.func_new("mode_enter_" + modeDef.name, 0, 16)
     if modeDef.enter.kind == "BlockStatement" {
      for s in modeDef.enter.body {
@@ -3122,9 +2789,8 @@ if k == "ModesBlock" {
     bc.emit("PUSH_NULL")
     bc.emit("RETURN")
     bc.set_local_count(scopeLocalCount(enterScope))
-    bc.func_pop()
     emitter.scope = savedScope
-    bc.emit("LOAD_CONST", bc.add_const(bc.make_function_obj(enterIdx)))
+    bc.emit("LOAD_CONST", bc.add_const(enterIdx))
    }
    else {
     bc.emit("PUSH_NULL")
@@ -3134,7 +2800,6 @@ if k == "ModesBlock" {
     exitScope = Scope(null)
     savedScope = emitter.scope
     emitter.scope = exitScope
-    bc.func_push()
     exitIdx = bc.func_new("mode_exit_" + modeDef.name, 0, 16)
     if modeDef.exit.kind == "BlockStatement" {
      for s in modeDef.exit.body {
@@ -3147,9 +2812,8 @@ if k == "ModesBlock" {
     bc.emit("PUSH_NULL")
     bc.emit("RETURN")
     bc.set_local_count(scopeLocalCount(exitScope))
-    bc.func_pop()
     emitter.scope = savedScope
-    bc.emit("LOAD_CONST", bc.add_const(bc.make_function_obj(exitIdx)))
+    bc.emit("LOAD_CONST", bc.add_const(exitIdx))
    }
    else {
     bc.emit("PUSH_NULL")
@@ -3167,7 +2831,6 @@ if k == "ModesBlock" {
     efScope = Scope(null)
     savedScope = emitter.scope
     emitter.scope = efScope
-    bc.func_push()
     efIdx = bc.func_new("mode_onEnterFrom_" + modeDef.name, 1, 16)
     scopeDeclare(efScope, "fromMode")
     if modeDef.onEnterFromBlock.kind == "BlockStatement" {
@@ -3181,9 +2844,8 @@ if k == "ModesBlock" {
     bc.emit("PUSH_NULL")
     bc.emit("RETURN")
     bc.set_local_count(scopeLocalCount(efScope))
-    bc.func_pop()
     emitter.scope = savedScope
-    bc.emit("LOAD_CONST", bc.add_const(bc.make_function_obj(efIdx)))
+    bc.emit("LOAD_CONST", bc.add_const(efIdx))
    }
    else {
     bc.emit("PUSH_NULL")
@@ -3201,7 +2863,6 @@ if k == "ModesBlock" {
     etScope = Scope(null)
     savedScope = emitter.scope
     emitter.scope = etScope
-    bc.func_push()
     etIdx = bc.func_new("mode_onExitTo_" + modeDef.name, 1, 16)
     scopeDeclare(etScope, "toMode")
     if modeDef.onExitToBlock.kind == "BlockStatement" {
@@ -3215,32 +2876,22 @@ if k == "ModesBlock" {
     bc.emit("PUSH_NULL")
     bc.emit("RETURN")
     bc.set_local_count(scopeLocalCount(etScope))
-    bc.func_pop()
     emitter.scope = savedScope
-    bc.emit("LOAD_CONST", bc.add_const(bc.make_function_obj(etIdx)))
+    bc.emit("LOAD_CONST", bc.add_const(etIdx))
    }
    else {
     bc.emit("PUSH_NULL")
    }
    bc.emit("CALL", 9)
    bc.emit("POP")
-   if modeDef.hotkeys != null && modeDef.hotkeys.body != null {
-    for s in modeDef.hotkeys.body {
-     emitStmt(emitter, s)
-    }
-   }
   }
  }
-}
+ return
+ }
   if k == "GoStatement" {
     sid = globalIdx(emitter, "thread_spawn")
     bc.emit("LOAD_GLOBAL", bc.str_id(sid))
-    if node.call != null && type(node.call) == "object" && node.call.kind == "CallExpression" {
-      wrapperStmt = ExpressionStatement(node.call, node.line, node.col)
-      wrapperBlock = BlockStatement([wrapperStmt], node.line, node.col)
-      emitClosureBody(emitter, wrapperBlock, "<go>")
-    }
-    else if node.call != null {
+    if node.call != null {
       emitExpr(emitter, node.call)
     }
     else {
@@ -3254,23 +2905,6 @@ if k == "ModesBlock" {
     if node.body != null {
       emitStmt(emitter, node.body)
     }
-    return
-  }
-  if k == "EmitStatement" {
-    // `emit <name> [payload]` - sugar over the event.publish host function,
-    // same lowering as the C++ ByteCompiler.
-    sid = globalIdx(emitter, "event.publish")
-    bc.emit("LOAD_GLOBAL", bc.str_id(sid))
-    nameIdx = bc.add_string(node.eventName)
-    bc.emit("LOAD_CONST", nameIdx)
-    if node.payload != null {
-      emitExpr(emitter, node.payload)
-    }
-    else {
-      bc.emit("PUSH_NULL")
-    }
-    bc.emit("CALL", 2)
-    bc.emit("POP")
     return
   }
   if k == "OnTapStatement" {
@@ -3465,11 +3099,7 @@ if k == "SwitchStatement" {
 // ============================================================
 
 fn emitIfExpr(emitter, node) {
-    // Conditions are never in tail position (a bare call would become TAIL_CALL)
-    savedTailCond = emitter.inTailPosition
-    emitter.inTailPosition = false
     emitExpr(emitter, node.condition)
-    emitter.inTailPosition = savedTailCond
     elseJump = bc.emit("JUMP_IF_FALSE", 0)
     elseBranch = node["else"]
     if elseBranch != null {
@@ -3555,159 +3185,88 @@ return
 emitStmt(emitter, node)
 
 }
-fn emitBlockWithReturn(emitter, node, newScope = true) {
-  if node == null {
+fn emitBlockWithReturn(emitter, node) {
+if node == null {
     bc.emit("PUSH_NULL")
     return
   }
-  if node.kind == "BlockStatement" {
-    if !newScope {
-      // For function bodies, use the existing scope (don't create a nested block scope)
-      stmts = node.body
-      n = #stmts
-      if n == 0 {
-        bc.emit("PUSH_NULL")
-        return
-      }
-      isBuggyNullExpr = false
-      if n == 1 {
-        if stmts[0].kind == "ExpressionStatement" {
-          if stmts[0].expr == null {
-            isBuggyNullExpr = true
-          }
-        }
-      }
-      if isBuggyNullExpr {
-        bc.emit("PUSH_NULL")
-        return
-      }
-      si = 0
-      while si < n - 1 {
-        emitStmt(emitter, stmts[si])
-        si = si + 1
-      }
-      last = stmts[n - 1]
-      savedTail = emitter.inTailPosition
-      if last.kind == "ReturnStatement" {
-        emitter.inTailPosition = true
-      }
-      if last.kind == "ExpressionStatement" {
-        if last.expr != null {
-          emitExpr(emitter, last.expr)
-        } else {
-          bc.emit("PUSH_NULL")
-        }
-        emitter.inTailPosition = savedTail
-        return
-      }
-      if last.kind == "ReturnStatement" {
-        emitStmt(emitter, last)
-        emitter.inTailPosition = savedTail
-        return
-      }
-      if last.kind == "IfStatement" {
-        // The block's value is the if's value: tell the if emitter to keep
-        // it on the stack instead of popping at the merge (statement
-        // position pops it).
-        savedKeep = emitter.keepStmtValue
-        emitter.keepStmtValue = true
-        emitStmt(emitter, last)
-        emitter.keepStmtValue = savedKeep
-        emitter.inTailPosition = savedTail
-        return
-      }
-      emitStmt(emitter, last)
-      bc.emit("PUSH_NULL")
-      emitter.inTailPosition = savedTail
-      return
-    }
-    oldScope = emitter.scope
-    blockScope = Scope(oldScope, oldScope.funcId, oldScope.bcFuncIdx)
-    emitter.scope = blockScope
-    stmts = node.body
-    n = #stmts
-    if n == 0 {
-      oldScope.count = blockScope.count
-      emitter.scope = oldScope
-      bc.emit("PUSH_NULL")
-      return
-    }
-    isBuggyNullExpr = false
-    if n == 1 {
-      if stmts[0].kind == "ExpressionStatement" {
-        if stmts[0].expr == null {
-          isBuggyNullExpr = true
-        }
-      }
-    }
-    if isBuggyNullExpr {
-      oldScope.count = blockScope.count
-      emitter.scope = oldScope
-      bc.emit("PUSH_NULL")
-      return
-    }
-    si = 0
-    while si < n - 1 {
-      emitStmt(emitter, stmts[si])
-      si = si + 1
-    }
-    last = stmts[n - 1]
-    // Propagate tail position to last statement in block (only if already in tail position from outer context)
-    savedTail = emitter.inTailPosition
+if node.kind == "BlockStatement" {
+  oldScope = emitter.scope
+    blockScope = Scope(oldScope, oldScope.funcIdx, oldScope.bcFuncIdx)
+  emitter.scope = blockScope
+stmts = node.body
+n = #stmts
+if n == 0 {
+oldScope.count = blockScope.count
+emitter.scope = oldScope
+bc.emit("PUSH_NULL")
+return
+}
+isBuggyNullExpr = false
+if n == 1 {
+if stmts[0].kind == "ExpressionStatement" {
+if stmts[0].expr == null {
+isBuggyNullExpr = true
+}
+}
+}
+if isBuggyNullExpr {
+oldScope.count = blockScope.count
+emitter.scope = oldScope
+bc.emit("PUSH_NULL")
+return
+}
+		si = 0
+		while si < n - 1 {
+			emitStmt(emitter, stmts[si])
+			si = si + 1
+		}
+	last = stmts[n - 1]
+	// Propagate tail position to last statement in block (only if already in tail position from outer context)
+	savedTail = emitter.inTailPosition
     if last.kind == "ReturnStatement" {
       emitter.inTailPosition = true
     }
     // For ExpressionStatement/IfStatement, only keep tail position if already set from outer context
     // (e.g., function body set it; nested blocks inherit it)
-    if last.kind == "ExpressionStatement" {
-      if last.expr != null {
-        emitExpr(emitter, last.expr)
-      } else {
-        bc.emit("PUSH_NULL")
-      }
-      emitter.inTailPosition = savedTail
-      oldScope.count = blockScope.count
-      emitter.scope = oldScope
-      return
-    }
-    if last.kind == "ReturnStatement" {
-      emitStmt(emitter, last)
-      emitter.inTailPosition = savedTail
-      oldScope.count = blockScope.count
-      emitter.scope = oldScope
-      return
-    }
-    if last.kind == "IfStatement" {
-      // Block value = if value; keep it (statement position pops it).
-      savedKeep = emitter.keepStmtValue
-      emitter.keepStmtValue = true
-      emitStmt(emitter, last)
-      emitter.keepStmtValue = savedKeep
-      emitter.inTailPosition = savedTail
-      oldScope.count = blockScope.count
-      emitter.scope = oldScope
-      return
-    }
-    emitStmt(emitter, last)
-    bc.emit("PUSH_NULL")
-    emitter.inTailPosition = savedTail
-    oldScope.count = blockScope.count
-    emitter.scope = oldScope
-    return
-  }
+		if last.kind == "ExpressionStatement" {
+			if last.expr != null {
+				emitExpr(emitter, last.expr)
+			} else {
+				bc.emit("PUSH_NULL")
+			}
+			emitter.inTailPosition = savedTail
+			oldScope.count = blockScope.count
+			emitter.scope = oldScope
+			return
+		}
+		if last.kind == "ReturnStatement" {
+			emitStmt(emitter, last)
+			emitter.inTailPosition = savedTail
+			oldScope.count = blockScope.count
+			emitter.scope = oldScope
+			return
+		}
+		if last.kind == "IfStatement" {
+			emitStmt(emitter, last)
+			emitter.inTailPosition = savedTail
+			oldScope.count = blockScope.count
+			emitter.scope = oldScope
+			return
+		}
+		emitStmt(emitter, last)
+bc.emit("PUSH_NULL")
+oldScope.count = blockScope.count
+emitter.scope = oldScope
+return
+}
   if node.kind == "IfStatement" {
-      emitIfExpr(emitter, node)
-      emitter.inTailPosition = savedTail
-      return
-    }
+emitIfExpr(emitter, node)
+return
+}
 if node.kind == "ExpressionStatement" {
     if node.expr != null {
       emitExpr(emitter, node.expr)
-      // Discard expression result when used as a statement.
-      // Assignments leave the RHS value on the stack (matches C++).
-      if node.expr.kind != "YieldExpression" {
-        bc.emit("POP")
-      }
     }
     else {
       bc.emit("PUSH_NULL")
@@ -3745,8 +3304,6 @@ fn compileFuncDecl(emitter, name, params, bodyNode, funcIdx, sourceLine, isInsta
   if isInstanceMethod == null { isInstanceMethod = false }
   if isGenerator == null { isGenerator = false }
   oldScope = emitter.scope
-  oldInTailPosition = emitter.inTailPosition
-  emitter.inTailPosition = false
   fid = emitter.nextFuncId
   emitter.nextFuncId = fid + 1
   newScope = Scope(oldScope, fid, null) // bcFuncIdx set after func_new
@@ -3818,7 +3375,7 @@ fn compileFuncDecl(emitter, name, params, bodyNode, funcIdx, sourceLine, isInsta
             }
             if !_handled && type(dv) == "object" && dv.kind == "ArrayLiteral" {
                 if dv.elements == null || #dv.elements == 0 {
-                    bc.set_default_array(di)
+                    bc.set_default_value(di, true)
                 }
             }
   }
@@ -3830,25 +3387,15 @@ fn compileFuncDecl(emitter, name, params, bodyNode, funcIdx, sourceLine, isInsta
     bc.emit("LOAD_VAR", 0)
     bc.emit("STORE_GLOBAL", bc.str_id(thisSid))
   }
-// Query-syntax desugaring (pratt from/where/select) passes the stage body
-// as a bare ExpressionStatement. emitBlockWithReturn treats that shape as a
-// statement (POP result), so the lambda returned null and every query
-// evaluated to []. Normalize: a bare ExpressionStatement body becomes a
-// one-statement block, which the BlockStatement path compiles with
-// tail-value semantics (last expression is the return value).
-if bodyNode != null && bodyNode.kind == "ExpressionStatement" {
-  bodyNode = BlockStatement([bodyNode], bodyNode.line, bodyNode.col)
-}
-emitBlockWithReturn(emitter, bodyNode)
+  emitBlockWithReturn(emitter, bodyNode)
     bc.emit("RETURN")
     rootCheck = scopeFindFuncRoot(newScope)
     actualLocals = scopeLocalCount(newScope)
 bc.set_local_count(actualLocals)
-upcount = newScope.upcount
-  bc.func_pop()
-  emitter.scope = oldScope
-  emitter.inTailPosition = oldInTailPosition
-  [upcount, actualIdx]
+ upcount = newScope.upcount
+ bc.func_pop()
+ emitter.scope = oldScope
+ [upcount, actualIdx]
 
  }
 fn compileLambda(emitter, name, parameters, bodyNode, sourceLine, isGenerator) {
@@ -3858,7 +3405,7 @@ fn compileLambda(emitter, name, parameters, bodyNode, sourceLine, isGenerator) {
   oldScope = emitter.scope
   fid = emitter.nextFuncId
   emitter.nextFuncId = fid + 1
-  newScope = Scope(oldScope, fid, null)
+  newScope = Scope(oldScope, fid, null) // bcFuncIdx set after func_new
   emitter.scope = newScope
   // Bind function name in the function's own scope for recursion
   if name != null {
@@ -3939,15 +3486,8 @@ di = 0
       // Havel might need special handling (e.g. pre-allocating the closure).
   }
   
-// Query-syntax desugaring (pratt from/where/select) passes the stage
-// body as a bare ExpressionStatement; emitBlockWithReturn would POP the
-// stage result (lambda returns null, query evaluates to []). Normalize to
-// a one-statement block for tail-value semantics.
-if bodyNode != null && bodyNode.kind == "ExpressionStatement" {
-  bodyNode = BlockStatement([bodyNode], bodyNode.line, bodyNode.col)
-}
-emitBlockWithReturn(emitter, bodyNode)
-    bc.emit("RETURN")
+  emitBlockWithReturn(emitter, bodyNode)
+  bc.emit("RETURN")
   actualLocals = scopeLocalCount(newScope)
   bc.set_local_count(actualLocals)
   upcount = newScope.upcount
@@ -3968,84 +3508,76 @@ fn emitUseStatement(emitter, node) {
     if node.module != null {
       if node.isFileImport != true {
       if !node.isNamedImport {
-      if !node.isWildcard {
-        pathIdx = bc.add_const(node.module)
-        bc.emit("LOAD_CONST", pathIdx)
-        bc.emit("IMPORT")
-        // Store-global name operands index the CHUNK STRING TABLE
-        // (globalIdx/add_chunk_string), not the const table: add_const
-        // returns a const index and wrapping it as a string id makes
-        // STORE_GLOBAL write to a garbage name (named imports then
-        // fail with Undefined variable at first use).
-        sid = globalIdx(emitter, node.alias)
-        bc.emit("STORE_GLOBAL", bc.str_id(sid))
-        return
-      }
+        if !node.isWildcard {
+          pathIdx = bc.add_string(node.module)
+          bc.emit("LOAD_CONST", pathIdx)
+          bc.emit("IMPORT")
+          sid = bc.add_chunk_string(node.alias)
+          bc.emit("STORE_GLOBAL", bc.str_id(sid))
+          return
+        }
       }
       }
     }
-  }
-
-  // Form 2: use * from "module" or use module.* — wildcard (check BEFORE Form 1)
-  if node.isWildcard == true {
-    path = node.filePath
-    if path == null { path = node.module }
-    pathIdx = bc.add_const(path)
-    bc.emit("LOAD_CONST", pathIdx)
-    bc.emit("IMPORT")
-    bc.emit("IMPORT_WILDCARD")
-    return
   }
 
   // Form 1: use mod1, mod2 — bare module names, import each as whole object
   if node.moduleNames != null {
     if node.isFileImport != true {
       for modName in node.moduleNames {
-        if modName == "" { continue }
-        pathIdx = bc.add_const(modName)
-        bc.emit("LOAD_CONST", pathIdx)
-        bc.emit("IMPORT")
-        sid = globalIdx(emitter, modName)
-        bc.emit("STORE_GLOBAL", bc.str_id(sid))
+      pathIdx = bc.add_string(modName)
+      bc.emit("LOAD_CONST", pathIdx)
+      bc.emit("IMPORT")
+      sid = bc.add_chunk_string(modName)
+      bc.emit("STORE_GLOBAL", bc.str_id(sid))
       }
       return
     }
+  }
+
+  // Form 2: use * from "module" or use module.* — wildcard
+  if node.isWildcard == true {
+    path = node.filePath
+    if path == null { path = node.module }
+    pathIdx = bc.add_string(path)
+    bc.emit("LOAD_CONST", pathIdx)
+    bc.emit("IMPORT")
+    bc.emit("IMPORT_WILDCARD")
+    return
   }
 
   // Form 3: use { a, b as c } from "module" — named imports
   if node.isNamedImport == true {
     path = node.filePath
     if path == null { path = node.module }
-    pathIdx = bc.add_const(path)
+    pathIdx = bc.add_string(path)
     bc.emit("LOAD_CONST", pathIdx)
     bc.emit("IMPORT")
     iNames = node.importNames
     iAliases = node.importAliases
-    if iNames != null {
-      ii = 0
-      while ii < #iNames {
-        name = iNames[ii]
-        if name == "*" && node.isWildcard == true {
-          bc.emit("IMPORT_WILDCARD")
-          return
-        }
-        if name == "" { ii = ii + 1; continue }
-        alias = name
-        if iAliases != null {
-          if ii < #iAliases {
-            alias = iAliases[ii]
+if iNames != null {
+ii = 0
+        while ii < #iNames {
+          name = iNames[ii]
+          if name == "*" && node.isWildcard == true {
+            bc.emit("IMPORT_WILDCARD")
+            return
           }
+          alias = name
+          if iAliases != null {
+            if ii < #iAliases {
+              alias = iAliases[ii]
+            }
+          }
+          bc.emit("DUP")
+          keyIdx = bc.add_string(name)
+          bc.emit("LOAD_CONST", keyIdx)
+          bc.emit("OBJECT_GET")
+          sid = bc.add_chunk_string(alias)
+          bc.emit("STORE_GLOBAL", bc.str_id(sid))
+          ii = ii + 1
         }
-        if alias == "" { ii = ii + 1; continue }
-        bc.emit("DUP")
-        keyIdx = bc.add_const(name)
-        bc.emit("LOAD_CONST", keyIdx)
-        bc.emit("OBJECT_GET")
-        sid = globalIdx(emitter, alias)
-        bc.emit("STORE_GLOBAL", bc.str_id(sid))
-        ii = ii + 1
-      }
-    }
+}
     bc.emit("POP")
     return
   }
@@ -4053,19 +3585,19 @@ fn emitUseStatement(emitter, node) {
   // Form 4: use "file.hv" as alias or use "file.hv" — file import
   if node.isFileImport == true {
     if node.filePath != null {
-    pathIdx = bc.add_const(node.filePath)
+    pathIdx = bc.add_string(node.filePath)
     bc.emit("LOAD_CONST", pathIdx)
     bc.emit("IMPORT")
-      if node.alias != null && node.alias != "" {
-        sid = globalIdx(emitter, node.alias)
+      if node.alias != null {
+        sid = bc.add_chunk_string(node.alias)
         bc.emit("STORE_GLOBAL", bc.str_id(sid))
       }
       else {
         fname = node.filePath
         dot = #fname - 1
-        while dot >= 0 {
-          if fname[dot] == "." { break }
-          dot = dot - 1
+      while dot >= 0 {
+        if fname[dot] == "." { break }
+        dot = dot - 1
       }
       slash = -1
       i = #fname - 1
@@ -4086,7 +3618,7 @@ fn emitUseStatement(emitter, node) {
 }
 
 // Fallback: use module — bare module import as global
-  if node.module != null && node.module != "" {
+  if node.module != null {
     pathIdx = bc.add_string(node.module)
     bc.emit("LOAD_CONST", pathIdx)
     bc.emit("IMPORT")
@@ -4102,39 +3634,39 @@ fn emitImportStatement(emitter, node) {
 
   // import { a, b as c } from "module"
   if node.importNames != null {
-    pathIdx = bc.add_const(module)
-    bc.emit("LOAD_CONST", pathIdx)
-    bc.emit("IMPORT")
-    ii2 = 0
-    while ii2 < #node.importNames {
-      name = node.importNames[ii2]
-      alias = name
-      if node.importAliases != null {
-        if ii2 < #node.importAliases {
-          alias = node.importAliases[ii2]
-        }
-      }
-      if name == "*" {
-        bc.emit("IMPORT_WILDCARD")
-        return
-      }
-      bc.emit("DUP")
-      keyIdx = bc.add_const(name)
-      bc.emit("LOAD_CONST", keyIdx)
-      bc.emit("OBJECT_GET")
-      sid = globalIdx(emitter, alias)
-      bc.emit("STORE_GLOBAL", bc.str_id(sid))
-      ii2 = ii2 + 1
-    }
+    pathIdx = bc.add_string(module)
+bc.emit("LOAD_CONST", pathIdx)
+bc.emit("IMPORT")
+ii2 = 0
+while ii2 < #node.importNames {
+name = node.importNames[ii2]
+alias = name
+if node.importAliases != null {
+if ii2 < #node.importAliases {
+alias = node.importAliases[ii2]
+}
+}
+if name == "*" {
+bc.emit("IMPORT_WILDCARD")
+return
+}
+bc.emit("DUP")
+keyIdx = bc.add_string(name)
+bc.emit("LOAD_CONST", keyIdx)
+bc.emit("OBJECT_GET")
+sid = bc.add_chunk_string(alias)
+bc.emit("STORE_GLOBAL", bc.str_id(sid))
+ii2 = ii2 + 1
+}
     bc.emit("POP")
     return
   }
 
   // bare: import "module" — store as global with module stem name
-  pathIdx = bc.add_const(module)
+  pathIdx = bc.add_string(module)
   bc.emit("LOAD_CONST", pathIdx)
   bc.emit("IMPORT")
-  sid = bc.add_const(module)
+  sid = bc.add_chunk_string(module)
   bc.emit("STORE_GLOBAL", bc.str_id(sid))
 }
 
@@ -4147,10 +3679,9 @@ fn compileProgram(emitter, program, skip_execute = false, sourceFile = null, ent
   if !noReset {
     bc.reset()
   }
-  if sourceFile != null {
+ if sourceFile != null {
   bc.set_source_file(sourceFile)
-  }
-  oldInTailPosition = emitter.inTailPosition
+ }
     // parse() returns {errors, ast} — unwrap if needed
     if program.ast != null {
         program = program.ast
@@ -4173,11 +3704,11 @@ for stmt in body {
       }
     }
   }
-    else {
-        topStmts.push(stmt)
+  else {
+            topStmts.push(stmt)
 
+        }
     }
-  }
  // Module scope — used as parent for top-level functions
     moduleScope = Scope(null, null, null)
  emitter.scope = moduleScope
@@ -4192,17 +3723,13 @@ collectTopLevelGlobals(emitter, topStmts)
       emitter.classNames[stmt.name] = true
     }
     else if stmt.kind == "StructDeclaration" {
-      emitter.classNames[stmt.name] = true
       emitter.structNames[stmt.name] = true
     }
   }
-  // Allocate mainFuncId before Pass 1 so nested functions can detect module-level
-  emitter.mainFuncId = emitter.nextFuncId
-  emitter.nextFuncId = emitter.mainFuncId + 1
   // Pass 1: compile all function bodies
-  funcUpcounts = []
-  funcChunkIdxs = []
-  fi = 0
+ funcUpcounts = []
+ funcChunkIdxs = []
+ fi = 0
 while fi < #funcDecls {
   decl = funcDecls[fi]
   implFor = decl._implFor
@@ -4226,14 +3753,15 @@ while fi < #funcDecls {
   funcChunkIdxs.push(chunkIdx)
   fi = fi + 1
   }
-// Pass 2: compile __main__
-  mainChunkIdx = bc.func_new(entryName, 0, 64)
-  traceEmitter("func_new " + entryName + " (main) bcIdx=" + str(mainChunkIdx))
-  // Create proper function scope for __main__ with moduleScope as parent
-  // Use the pre-allocated mainFuncId
-  mainFuncId = emitter.mainFuncId
-  mainScope = Scope(moduleScope, mainFuncId, mainChunkIdx)
-  emitter.scope = mainScope
+ // Pass 2: compile __main__
+ mainChunkIdx = bc.func_new(entryName, 0, 64)
+ traceEmitter("func_new " + entryName + " (main) bcIdx=" + str(mainChunkIdx))
+ // Create proper function scope for __main__ with moduleScope as parent
+ // Use a unique funcId to distinguish __main__ from moduleScope
+ mainFuncId = emitter.nextFuncId
+ emitter.nextFuncId = mainFuncId + 1
+ mainScope = Scope(moduleScope, mainFuncId, mainChunkIdx)
+ emitter.scope = mainScope
  // Emit CLOSURE or LOAD_CONST + STORE_GLOBAL for each top-level function
 fi2 = 0
   while fi2 < #funcDecls {
@@ -4242,22 +3770,22 @@ fi2 = 0
   fkey = decl.name
   if implFor != null { fkey = "impl:" + str(implFor) + "." + decl.name }
   fidx = emitter.func_map[fkey]
-if funcUpcounts[fi2] > 0 {
-    bc.emit("CLOSURE", fidx)
-    }
-    else {
-    fnConstIdx = bc.add_const(bc.make_function_obj(fidx))
-    bc.emit("LOAD_CONST", fnConstIdx)
-    }
-  bc.emit("STORE_GLOBAL", bc.str_id(globalIdx(emitter, decl.name)))
-  fi2 = fi2 + 1
+  if funcUpcounts[fi2] > 0 {
+  bc.emit("CLOSURE", fidx)
   }
+  else {
+  fnConstIdx = bc.add_const(bc.make_function_obj(fidx))
+  bc.emit("LOAD_CONST", fnConstIdx)
+  }
+bc.emit("STORE_GLOBAL", bc.str_id(globalIdx(emitter, decl.name)))
+fi2 = fi2 + 1
+}
 // Emit top-level statements (all except last)
 n = #topStmts
 si = 0
 while si < n - 1 {
-    emitStmt(emitter, topStmts[si])
-    si = si + 1
+emitStmt(emitter, topStmts[si])
+si = si + 1
 }
 // Last expression is the return rvalue
   if n > 0 {
@@ -4265,10 +3793,6 @@ while si < n - 1 {
     lastExpr = last.expr
     if last.kind == "ExpressionStatement" {
       emitExpr(emitter, lastExpr)
-      // Discard expression result when used as a statement (like emitStmt does)
-      if lastExpr.kind != "YieldExpression" {
-        bc.emit("POP")
-      }
       bc.emit("RETURN")
     }
     else if last.kind == "IfStatement" {
@@ -4300,7 +3824,6 @@ while si < n - 1 {
     }
     bc.set_local_count(scopeLocalCount(emitter.scope))
     emitter.scope = null
-    emitter.inTailPosition = oldInTailPosition
     if !skip_execute {
       traceEmitter("execute_persistent " + entryName + " BEFORE")
       result = bc.execute_persistent(entryName)
@@ -4333,11 +3856,7 @@ fn emitMatchExpr(emitter, node) {
   if discs != null {
     i = 0
     while i < #discs {
-      // Discriminants are never in tail position
-      savedTailDisc = emitter.inTailPosition
-      emitter.inTailPosition = false
       emitExpr(emitter, discs[i])
-      emitter.inTailPosition = savedTailDisc
       slot = scopeDeclare(emitter.scope, "_match_disc_" + str(i))
       bc.emit("STORE_VAR", slot)
       discSlots.push(slot)
@@ -4376,11 +3895,7 @@ fn emitMatchExpr(emitter, node) {
     failJump = bc.emit("JUMP_IF_FALSE", 0)
     // Check guard if present
     if c.guard != null {
-      // Guards are never in tail position
-      savedTailGuard = emitter.inTailPosition
-      emitter.inTailPosition = false
       emitExpr(emitter, c.guard)
-      emitter.inTailPosition = savedTailGuard
       guardFailJump = bc.emit("JUMP_IF_FALSE", 0)
       // Emit result
       if c.body != null {
@@ -4497,9 +4012,9 @@ fn emitPatternMatch(emitter, pattern, discSlot) {
         fieldIdx = bc.add_string(prop.key)
         bc.emit("LOAD_CONST", fieldIdx)
         bc.emit("OBJECT_GET")
-        if prop.value != null {
-          if prop.value.kind == "Identifier" {
-            bindSlot = scopeDeclare(emitter.scope, prop.value.name)
+		if prop.value != null {
+			if prop.value.kind == "Identifier" {
+				bindSlot = scopeDeclare(emitter.scope, prop.value.name)
             bc.emit("DUP")
             bc.emit("STORE_VAR", bindSlot)
             bc.emit("IS_NULL")
@@ -4507,12 +4022,12 @@ fn emitPatternMatch(emitter, pattern, discSlot) {
             bc.emit("AND")
           }
           else {
-            emitExpr(emitter, prop.value)
+			emitExpr(emitter, prop.value)
             bc.emit("EQ")
             bc.emit("AND")
           }
         }
-        if prop.value == null {
+		if prop.value == null {
           bc.emit("IS_NULL")
           bc.emit("NOT")
           bc.emit("AND")
@@ -5134,7 +4649,7 @@ bc.emit("LOAD_CONST", bc.add_const(bc.make_function_obj(wrapperChunkIdx)))
     bc.emit("OBJECT_SET")
     bc.emit("CALL", 4)
    }
-    else {
+   else {
     bc.emit("CALL", 3)
 }
    }
@@ -5176,11 +4691,7 @@ fn compileCondHotkeyCondition(emitter, condition) {
   emitter.scope = newScope
   bc.func_push()
   condChunkIdx = bc.func_new("condhotkey_condition", 0, 16)
-  // Conditions are never in tail position
-  savedTailCond = emitter.inTailPosition
-  emitter.inTailPosition = false
   emitExpr(emitter, condition)
-  emitter.inTailPosition = savedTailCond
   bc.emit("RETURN")
   bc.set_local_count(scopeLocalCount(newScope))
   bc.func_pop()
@@ -5189,23 +4700,27 @@ fn compileCondHotkeyCondition(emitter, condition) {
 }
 
 fn emitClosureBody(emitter, body, name) {
-   // Compile the block body as a zero-param lambda so upvalue CAPTURE
-   // analysis runs (scope.hv walks free variables, registers captures,
-   // newScope.upcount > 0 -> CLOSURE with cells). The old hand-rolled
-   // scope+func_push path never ran the capture pass: block closures
-   // like `timeout 50 { use x }` inside a fn compiled `x` as a bare
-   // upvalue/global load with NO capture cell — invoked after the
-   // creating frame returned, they read null (test_async debounce).
-   // Callers expect the closure value left on the stack.
-   result = compileLambda(emitter, name, [], body, null, false)
-   upcount = result[0]
-   chunkIdx = result[1]
-   if upcount > 0 {
-      bc.emit("CLOSURE", chunkIdx)
+   oldScope = emitter.scope
+	newScope = Scope(oldScope)
+	emitter.scope = newScope
+	bc.func_push()
+	funcIdx = bc.func_new(name, 0, 16)
+   if body != null {
+     if body.kind == "BlockStatement" {
+       for s in body.body {
+         emitStmt(emitter, s)
+       }
+     }
+     else {
+       emitStmt(emitter, body)
+     }
    }
-   else {
-      bc.emit("LOAD_CONST", bc.add_const(bc.make_function_obj(chunkIdx)))
-   }
+   bc.emit("PUSH_NULL")
+   bc.emit("RETURN")
+	bc.set_local_count(scopeLocalCount(newScope))
+	bc.func_pop()
+	emitter.scope = oldScope
+	bc.emit("LOAD_CONST", bc.add_const(bc.make_function_obj(funcIdx)))
 }
 
 fn emitWhenBlock(emitter, node) {
@@ -5214,13 +4729,9 @@ fn emitWhenBlock(emitter, node) {
   emitter.scope = condScope
   bc.func_push()
   condChunkIdx = bc.func_new("when_condition", 0, 16)
-  // Conditions are never in tail position
-  savedTailCond = emitter.inTailPosition
-  emitter.inTailPosition = false
   if node.condition != null {
     emitExpr(emitter, node.condition)
   }
-  emitter.inTailPosition = savedTailCond
   if node.condition == null {
     bc.emit("LOAD_CONST", bc.add_const(true))
   }
@@ -5337,30 +4848,16 @@ fn emitInputStatement(emitter, node) {
       bc.emit("CALL", 1)
       bc.emit("POP")
     }
-     if ct == "MouseClick" || ct == "mouseClick" {
-       // io.mouseClick(button) — button names map to X11 button numbers
-       sid = globalIdx(emitter, "mouse.click")
-       bc.emit("LOAD_GLOBAL", bc.str_id(sid))
-       btnNum = 1
-       if cmd.text == "right" { btnNum = 3 }
-       if cmd.text == "middle" { btnNum = 2 }
-       bc.emit("LOAD_CONST", bc.add_const(btnNum))
-       bc.emit("CALL", 1)
-       bc.emit("POP")
-     }
-     if ct == "MouseWheel" || ct == "mouseWheel" {
-       // w(dx, dy) inside input lines scrolls; io.scroll(dy, dx)
-       sid = globalIdx(emitter, "mouse.scroll")
-       bc.emit("LOAD_GLOBAL", bc.str_id(sid))
-       yIdx = bc.add_string(cmd.yExprStr)
-       bc.emit("LOAD_CONST", yIdx)
-       xIdx = bc.add_string(cmd.xExprStr)
-       bc.emit("LOAD_CONST", xIdx)
-       bc.emit("CALL", 2)
-       bc.emit("POP")
-     }
+    if ct == "MouseClick" || ct == "mouseClick" {
+      sid = globalIdx(emitter, "io.click")
+      bc.emit("LOAD_GLOBAL", bc.str_id(sid))
+      btnIdx = bc.add_string(cmd.text)
+      bc.emit("LOAD_CONST", btnIdx)
+      bc.emit("CALL", 1)
+      bc.emit("POP")
+    }
     if ct == "MouseMove" || ct == "mouseMove" {
-      sid = globalIdx(emitter, "mouse.move")
+      sid = globalIdx(emitter, "io.mouseMoveTo")
       bc.emit("LOAD_GLOBAL", bc.str_id(sid))
       xIdx = bc.add_string(cmd.xExprStr)
       bc.emit("LOAD_CONST", xIdx)
@@ -5370,7 +4867,7 @@ fn emitInputStatement(emitter, node) {
       bc.emit("POP")
     }
     if ct == "MouseRelative" || ct == "mouseRelative" {
-      sid = globalIdx(emitter, "mouse.moveRel")
+      sid = globalIdx(emitter, "io.mouseMoveRel")
       bc.emit("LOAD_GLOBAL", bc.str_id(sid))
       xIdx = bc.add_string(cmd.xExprStr)
       bc.emit("LOAD_CONST", xIdx)

@@ -103,6 +103,25 @@ converted = py.eval("{'a': [1, 2], 'b': 'x'}")
 check("converted dict field", converted["b"] == "x")
 check("converted nested list", converted["a"][1] == 2)
 
+// Function values retain their Python identity in both directions and invoke
+// directly like any Havel host function.
+double = py.eval("lambda x: x * 2")
+check("py.eval callable becomes a function", type(double) == "function")
+check("direct Python callable invocation", double(6) == 12)
+check("py.call accepts a callable value", py.call(double, 7) == 14)
+mapped = py.call("builtins", "list", py.call("builtins", "map", double, [1, 2, 3]))
+check("Python callable round trip", mapped == [2, 4, 6])
+builtins = py["import"]("builtins")
+lengths = py.call("builtins", "list", py.call("builtins", "map", builtins["len"], [[1], [2, 3]]))
+check("materialized module callable round trip", lengths == [1, 2])
+
+// Blocking Python calls release the GIL on the same caller thread. A Python
+// worker future must be able to acquire it while the outer call is blocked.
+sleeper = py.eval("lambda seconds: __import__('time').sleep(seconds)")
+check("blocking Python callable returns", py.call(sleeper, 0.001) == null)
+nested_worker = py.eval("lambda: (lambda ex: (lambda fut: fut.result(1))(ex.submit(lambda: 42)))(__import__('concurrent.futures', fromlist=['ThreadPoolExecutor']).ThreadPoolExecutor(1))")
+check("nested Python worker acquires the GIL", py.call(nested_worker) == 42)
+
 // Errors surface as script-visible failures, not crashes.
 failed = false
 try {

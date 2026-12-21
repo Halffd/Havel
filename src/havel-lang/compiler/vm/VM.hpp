@@ -2651,7 +2651,7 @@ bool isNamespaceObjectGlobal(uint32_t obj_id) const {
     std::string previous_;
   };
 
-  uint64_t pinExternalRoot(const Value &value);
+  uint64_t pinExternalRoot(const Value &value, const char *site = "?");
   bool unpinExternalRoot(uint64_t root_id);
 
   // =====================================================================

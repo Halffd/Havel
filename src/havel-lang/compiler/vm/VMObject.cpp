@@ -1109,8 +1109,14 @@ void VM::trackExternalRoot(uint64_t root_id) {
     tracked_external_roots_.push_back(root_id);
 }
 
-uint64_t VM::pinExternalRoot(const Value &value) {
-  return heap_.pinExternalRoot(value);
+uint64_t VM::pinExternalRoot(const Value &value, const char *site) {
+  uint64_t id = heap_.pinExternalRoot(value);
+  static const bool trace = std::getenv("HAVEL_TRACE_PINS") != nullptr;
+  if (trace)
+    ::havel::info("[pins] pin id={} site={} value={} ref={}", id, site, toString(value),
+                  value.isClosureId() ? value.asClosureId()
+                                      : (value.isFunctionObjId() ? value.asFunctionObjId() : 0));
+  return id;
 }
 
 bool VM::unpinExternalRoot(uint64_t root_id) {
@@ -1131,7 +1137,7 @@ void VM::pinModuleCacheExports(const std::string &key, const Value &exports) {
   if (existing != module_cache_gc_roots_.end() && existing->second != 0) {
     unpinExternalRoot(existing->second);
   }
-  module_cache_gc_roots_[key] = pinExternalRoot(exports);
+  module_cache_gc_roots_[key] = pinExternalRoot(exports, "moduleCache");
 }
 
 } // namespace havel::compiler

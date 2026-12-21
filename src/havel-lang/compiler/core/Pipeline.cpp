@@ -959,6 +959,16 @@ for (const auto &err : parser.getErrors()) {
     }
   }
 
+  if (::getenv("HAVEL_SEED_DEBUG")) {
+    fprintf(stderr,
+            "[seed] unit=%s hf=%zu vm=%p hfnames=%zu kg=%zu gaps=%d\n",
+            options.compile_unit_name.c_str(),
+            options.host_functions.size(), (void *)options.vm_override,
+            options.vm_override ? options.vm_override->getHostFunctionNames().size() : 0,
+            semOptions.knownGlobals.size(),
+            (int)(semOptions.knownGlobals.count("gaps") +
+                  semOptions.knownGlobals.count("print")));
+  }
   SemanticAnalyzer semanticAnalyzer(semOptions);
   auto semResult = semanticAnalyzer.analyze(*program);
 
@@ -1379,6 +1389,16 @@ std::unique_ptr<BytecodeChunk> compileToBytecodeChunk(
     }
   }
 
+  if (::getenv("HAVEL_SEED_DEBUG")) {
+    fprintf(stderr,
+            "[seed] unit=%s hf=%zu vm=%p hfnames=%zu kg=%zu gaps=%d\n",
+            options.compile_unit_name.c_str(),
+            options.host_functions.size(), (void *)options.vm_override,
+            options.vm_override ? options.vm_override->getHostFunctionNames().size() : 0,
+            semOptions.knownGlobals.size(),
+            (int)(semOptions.knownGlobals.count("gaps") +
+                  semOptions.knownGlobals.count("print")));
+  }
   SemanticAnalyzer semanticAnalyzer(semOptions);
   auto semResult = semanticAnalyzer.analyze(*program);
   if (timing) {

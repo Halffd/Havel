@@ -409,6 +409,23 @@ VM::~VM() {
   if (heap_.externalRootCount() > 0) {
     ::havel::warning("[VM][GC] {} external roots still pinned at VM shutdown",
                      heap_.externalRootCount());
+    heap_.forEachExternalRoot([this](uint64_t id, const Value &v) {
+      // Value's tag is private state (Value.hpp:154) with no accessor, so
+      // the shutdown warning reports the rendered value rather than a
+      // numeric tag - the old code referenced a member Value never had.
+      bool inHostFn = false;
+      for (const auto &[name, rid] : host_function_gc_roots_)
+        if (rid == id) inHostFn = true;
+      ::havel::warning("[VM][GC] leaked external root id={} value={} ref={} "
+                       "inHostFnMap={} inCallbackSet={} inTracked={}",
+                       id, toString(v),
+                       v.isClosureId() ? v.asClosureId()
+                                       : (v.isFunctionObjId() ? v.asFunctionObjId() : 0),
+                       inHostFn, callback_root_ids_.count(id) != 0,
+                       std::find(tracked_external_roots_.begin(),
+                                 tracked_external_roots_.end(), id) !=
+                           tracked_external_roots_.end());
+    });
   }
 
   module_chunks_.clear();
@@ -6000,7 +6017,7 @@ Value VM::deepWrapModuleFunctions(
 
     // Pin the closure as a GC root so the host function wrapper
     // can safely reference it by ID across GC cycles.
-    uint64_t closureRootId = pinExternalRoot(Value::makeClosureId(closureId));
+    uint64_t closureRootId = pinExternalRoot(Value::makeClosureId(closureId), "deepWrap");
 
     uint32_t funcIdx = rc->function_index;
     const auto *closureFunc = chunk->getFunction(funcIdx);
@@ -6301,7 +6318,7 @@ Value VM::deepWrapModuleFunctions(
       (*copyObj)[k] = std::move(v);
     }
     visited->erase(objId);
-    uint64_t copyRootId = pinExternalRoot(Value::makeObjectId(copyRef.id));
+    uint64_t copyRootId = pinExternalRoot(Value::makeObjectId(copyRef.id), "copyObj");
     resumeGcGuard();
     unpinExternalRoot(copyRootId);
     return Value::makeObjectId(copyRef.id);
@@ -6342,7 +6359,7 @@ Value VM::deepWrapModuleFunctions(
       copyArr->push_back(std::move(elem));
     }
     visited->erase(arrId);
-    uint64_t copyRootId = pinExternalRoot(Value::makeArrayId(copyRef.id));
+    uint64_t copyRootId = pinExternalRoot(Value::makeArrayId(copyRef.id), "copyArr");
     resumeGcGuard();
     unpinExternalRoot(copyRootId);
     return Value::makeArrayId(copyRef.id);
@@ -7472,7 +7489,7 @@ Value VM::loadModule(const std::string &path) {
       // Build exports object from globals
       ObjectRef exportsRef = createHostObject();
       auto *obj = heap_.object(exportsRef.id);
-      uint64_t exportsRootId = pinExternalRoot(Value::makeObjectId(exportsRef.id));
+      uint64_t exportsRootId = pinExternalRoot(Value::makeObjectId(exportsRef.id), "exports");
       for (const auto &[name, value] : globals) {
         if (name.empty() || name[0] == '_')
           continue;
@@ -7934,7 +7951,7 @@ load_from_source:
   auto *obj = heap_.object(exportsRef.id);
   int exportCount = 0;
   (void)exportCount;
-  uint64_t exportsRootId = pinExternalRoot(Value::makeObjectId(exportsRef.id));
+  uint64_t exportsRootId = pinExternalRoot(Value::makeObjectId(exportsRef.id), "exports");
   for (const auto &[name, value] : globals) {
     if (name.empty() || name[0] == '_')
       continue;

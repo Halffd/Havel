@@ -31,7 +31,7 @@ CallbackId VM::registerCallback(const Value &closure) {
   }
 
   // Pin the closure as an external root (GC will not collect it)
-  CallbackId id = static_cast<CallbackId>(pinExternalRoot(closure));
+  CallbackId id = static_cast<CallbackId>(pinExternalRoot(closure, "registerCallback"));
 
   if (id == INVALID_CALLBACK_ID) {
     COMPILER_THROW("Failed to register callback - invalid ID");

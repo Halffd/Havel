@@ -30,6 +30,8 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -128,6 +130,9 @@ PyObject *sharedNamespace() {
 
 std::mutex g_handles_mutex;
 std::unordered_map<int64_t, PyObject *> g_handles;  // owning references
+// Python function values cross back into Python by identity. The key includes
+// the VM because host-function indices are only unique within one VM.
+std::map<std::pair<uintptr_t, uint32_t>, int64_t> g_callable_handles;
 int64_t g_next_handle = 1;
 
 int64_t retainHandle(PyObject *o) {
@@ -173,6 +178,7 @@ void shutdownPython() {
   {
     std::lock_guard<std::mutex> lock(g_handles_mutex);
     handles.swap(g_handles);
+    g_callable_handles.clear();
   }
   for (auto &entry : handles) {
     Py_XDECREF(entry.second);
@@ -278,6 +284,24 @@ void throwPythonError(const std::string &context) {
   throw std::runtime_error(context + ": " + typeName + ": " + detail);
 }
 
+// PyObject_CallObject itself requires the GIL. Do not wrap this invocation in
+// Py_BEGIN_ALLOW_THREADS: doing so enters the interpreter with no attached
+// thread state and crashes in _PyEvalFramePushAndInit. Python's blocking wait
+// primitives release the GIL internally, allowing their worker threads to run
+// while this caller remains on its original thread.
+PyObject *callPythonObject(PyObject *func, PyObject *tuple) {
+  return PyObject_CallObject(func, tuple);
+}
+
+Value makeCallableValue(const VMApi &api, const std::string &name, int64_t pyId,
+                        std::function<Value(const std::vector<Value> &)> fn) {
+  api.registerFunction(name, std::move(fn));
+  Value ref = api.makeFunctionRef(name);
+  std::lock_guard<std::mutex> lock(g_handles_mutex);
+  g_callable_handles[{reinterpret_cast<uintptr_t>(&api.vm()), ref.asHostFuncId()}] = pyId;
+  return ref;
+}
+
 // ---------------------------------------------------------------------------
 // Havel -> Python
 // ---------------------------------------------------------------------------
@@ -302,6 +326,17 @@ PyObject *toPython(const VMApi &api, const Value &v) {
         return target;
       }
       PyErr_Clear();
+    }
+  }
+  if (v.isHostFuncId()) {
+    std::lock_guard<std::mutex> lock(g_handles_mutex);
+    auto it = g_callable_handles.find({reinterpret_cast<uintptr_t>(&api.vm()), v.asHostFuncId()});
+    if (it != g_callable_handles.end()) {
+      auto target = g_handles.find(it->second);
+      if (target != g_handles.end()) {
+        Py_INCREF(target->second);
+        return target->second;
+      }
     }
   }
   if (v.isBool()) {
@@ -429,26 +464,30 @@ Value wrapOpaque(const VMApi &api, PyObject *o) {
       PyObject *attr = PyObject_GetAttrString(o, nameC); // new ref
       if (!attr) { PyErr_Clear(); continue; }
       const bool callable = PyCallable_Check(attr);
+      if (!callable) {
+        Py_DECREF(attr);
+        continue;
+      }
+      const int64_t callableId = retainHandle(attr);
       Py_DECREF(attr);
-      if (!callable) continue;
       std::string methodName = nameC;
       std::string regName = "py.attr$" + std::to_string(pyId) + "$" + methodName;
-      api.registerFunction(regName, [api, pyId, methodName](const std::vector<Value> &cargs) {
+      api.setField(obj, methodName, makeCallableValue(api, regName, callableId,
+          [api, pyId, methodName](const std::vector<Value> &cargs) {
         PyGuard guard;
         PyObject *target = lookupHandle(pyId);
         if (!target) throw std::runtime_error("py: handle " + std::to_string(pyId) + " was released");
         PyObject *func = PyObject_GetAttrString(target, methodName.c_str());
         if (!func) { PyErr_Clear(); throw std::runtime_error("py: no attribute '" + methodName + "'"); }
         PyObject *tuple = argsToTuple(api, cargs, 0, "py: converting arguments");
-        PyObject *result = PyObject_CallObject(func, tuple);
+        PyObject *result = callPythonObject(func, tuple);
         Py_DECREF(tuple);
         Py_DECREF(func);
         if (!result) throwPythonError("py: calling '" + methodName + "'");
         Value converted = fromPython(api, result);
         Py_DECREF(result);
         return converted;
-      });
-      api.setField(obj, methodName, api.makeFunctionRef(regName.c_str()));
+      }));
       ++materialized;
     }
   }
@@ -527,6 +566,23 @@ Value fromPython(const VMApi &api, PyObject *o) {
       api.setField(obj, field, fromPython(api, item));
     }
     return obj;
+  }
+
+  if (PyCallable_Check(o)) {
+    const int64_t pyId = retainHandle(o);
+    std::string regName = "py.callable$" + std::to_string(pyId);
+    return makeCallableValue(api, regName, pyId, [api, pyId](const std::vector<Value> &cargs) {
+      PyGuard guard;
+      PyObject *target = lookupHandle(pyId);
+      if (!target) throw std::runtime_error("py: callable handle was released");
+      PyObject *tuple = argsToTuple(api, cargs, 0, "py: converting callable arguments");
+      PyObject *result = callPythonObject(target, tuple);
+      Py_DECREF(tuple);
+      if (!result) throwPythonError("py: calling function value");
+      Value converted = fromPython(api, result);
+      Py_DECREF(result);
+      return converted;
+    });
   }
 
   return wrapOpaque(api, o);
@@ -622,30 +678,47 @@ Value pyEval(const VMApi &api, const std::vector<Value> &args) {
 }
 
 Value pyCall(const VMApi &api, const std::vector<Value> &args) {
-  if (args.size() < 2) {
-    throw std::runtime_error("py.call(module, function, args...) requires a module and a name");
+  if (args.empty()) {
+    throw std::runtime_error("py.call(callable, args...) or py.call(module, name, args...) requires an argument");
   }
   PyGuard guard;
 
-  std::string moduleName = api.toString(args[0]);
-  PyObject *module = PyImport_ImportModule(moduleName.c_str());
-  if (!module) throwPythonError("py.call: importing '" + moduleName + "'");
-
-  std::string funcName = api.toString(args[1]);
-  PyObject *func = PyObject_GetAttrString(module, funcName.c_str());
-  if (!func) {
-    Py_DECREF(module);
-    PyErr_Clear();
-    throw std::runtime_error("py.call: '" + moduleName + "' has no attribute '" + funcName + "'");
+  size_t first = 1;
+  PyObject *func = nullptr;
+  PyObject *module = nullptr;
+  std::string context = "py.call: calling function value";
+  if (args[0].isHostFuncId() ||
+      (args[0].isObjectId() && api.hasField(args[0], "__py_id"))) {
+    func = toPython(api, args[0]);
+    if (!func || !PyCallable_Check(func)) {
+      Py_XDECREF(func);
+      throw std::runtime_error("py.call: value is not a Python callable");
+    }
+  } else {
+    if (args.size() < 2) {
+      throw std::runtime_error("py.call(module, function, args...) requires a module and a name");
+    }
+    first = 2;
+    std::string moduleName = api.toString(args[0]);
+    module = PyImport_ImportModule(moduleName.c_str());
+    if (!module) throwPythonError("py.call: importing '" + moduleName + "'");
+    std::string funcName = api.toString(args[1]);
+    func = PyObject_GetAttrString(module, funcName.c_str());
+    if (!func) {
+      Py_DECREF(module);
+      PyErr_Clear();
+      throw std::runtime_error("py.call: '" + moduleName + "' has no attribute '" + funcName + "'");
+    }
+    context = "py.call: calling " + moduleName + "." + funcName;
   }
 
-  PyObject *tuple = argsToTuple(api, args, 2, "py.call: converting arguments");
-  PyObject *result = PyObject_CallObject(func, tuple);
+  PyObject *tuple = argsToTuple(api, args, first, "py.call: converting arguments");
+  PyObject *result = callPythonObject(func, tuple);
   Py_DECREF(tuple);
   Py_DECREF(func);
-  Py_DECREF(module);
+  Py_XDECREF(module);
 
-  if (!result) throwPythonError("py.call: calling " + moduleName + "." + funcName);
+  if (!result) throwPythonError(context);
   Value converted = fromPython(api, result);
   Py_DECREF(result);
   return converted;
@@ -695,25 +768,26 @@ Value pyImport(const VMApi &api, const std::vector<Value> &args) {
     if (!attr) { PyErr_Clear(); continue; }
     const bool callable = PyCallable_Check(attr);
     if (callable) {
+      const int64_t callableId = retainHandle(attr);
       Py_DECREF(attr);
       std::string fnName = nameC;
       std::string regName = "py.mod$" + std::to_string(moduleHandle) + "$" + fnName;
-      api.registerFunction(regName, [api, moduleHandle, fnName](const std::vector<Value> &cargs) {
+      api.setField(obj, fnName, makeCallableValue(api, regName, callableId,
+          [api, moduleHandle, fnName](const std::vector<Value> &cargs) {
         PyGuard guard;
         PyObject *mod = lookupHandle(moduleHandle);
         if (!mod) throw std::runtime_error("py: module handle was released");
         PyObject *func = PyObject_GetAttrString(mod, fnName.c_str());
         if (!func) { PyErr_Clear(); throw std::runtime_error("py: module '" + fnName + "' attribute was removed"); }
         PyObject *tuple = argsToTuple(api, cargs, 0, "py: converting arguments");
-        PyObject *result = PyObject_CallObject(func, tuple);
+        PyObject *result = callPythonObject(func, tuple);
         Py_DECREF(tuple);
         Py_DECREF(func);
         if (!result) throwPythonError("py: calling '" + fnName + "'");
         Value converted = fromPython(api, result);
         Py_DECREF(result);
         return converted;
-      });
-      api.setField(obj, fnName, api.makeFunctionRef(regName.c_str()));
+      }));
       ++materialized;
     } else {
       // Non-callable attribute: classes, submodules, constants. Objects
@@ -777,7 +851,7 @@ Value pyMethod(const VMApi &api, const std::vector<Value> &args) {
   }
 
   PyObject *tuple = argsToTuple(api, args, 2, "py.method: converting arguments");
-  PyObject *result = PyObject_CallObject(func, tuple);
+  PyObject *result = callPythonObject(func, tuple);
   Py_DECREF(tuple);
   Py_DECREF(func);
 
@@ -790,7 +864,13 @@ Value pyMethod(const VMApi &api, const std::vector<Value> &args) {
 Value pyRelease(const VMApi &api, const std::vector<Value> &args) {
   if (args.size() != 1) throw std::runtime_error("py.release(handle) requires one argument");
   PyGuard guard;
-  releaseHandle(requireHandleId(api, args[0]));
+  const int64_t pyId = requireHandleId(api, args[0]);
+  releaseHandle(pyId);
+  std::lock_guard<std::mutex> lock(g_handles_mutex);
+  for (auto it = g_callable_handles.begin(); it != g_callable_handles.end();) {
+    if (it->second == pyId) it = g_callable_handles.erase(it);
+    else ++it;
+  }
   return Value::makeNull();
 }
 

@@ -2152,8 +2152,10 @@ static void test_attachFiber() {
     auto* g = sched.get(gid);
     CHECK(g->fiber != nullptr, "should have initial fiber");
 
+    Fiber* old_fiber = g->fiber;
     auto* new_fiber = new Fiber(9999, 0, 0, "replacement");
     sched.attachFiber(gid, new_fiber);
+    delete old_fiber;
 
     CHECK(g->fiber == new_fiber, "attachFiber should replace fiber pointer");
     CHECK_EQ(g->fiber->id, 9999u, "fiber ID should be 9999");
@@ -2163,6 +2165,7 @@ static void test_attachFiber() {
 
     g->state = Scheduler::GoroutineState::Done;
     sched.clearCurrent();
+    sched.cleanupDoneGoroutines();
 }
 
 static void test_yieldCurrentAndCheckTimers() {

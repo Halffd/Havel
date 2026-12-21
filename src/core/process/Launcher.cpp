@@ -315,11 +315,27 @@ static PipePumpResult pumpChildPipes(pid_t pid, int stdinFd, int stdoutFd,
 
 namespace havel {
 
-ProcessResult Launcher::run(const std::string &executable,
-                            const std::vector<std::string> &args,
+ProcessResult Launcher::run(const std::string &executableIn,
+                            const std::vector<std::string> &argsIn,
                             const LaunchParams &params) {
-  if (executable.empty()) {
+  if (executableIn.empty()) {
     return {-1, -1, false, "Empty executable path"};
+  }
+
+  // Direct exec (argv vector) has no shell to perform tilde/`~user`
+  // expansion, so `run(["cat", "~/f"])` used to exec a literal "~/f" and
+  // exit non-zero. Expand the argv elements ourselves; the argv/executable
+  // copies are local, so this is cheap. The shell form (`Method::Shell`)
+  // runs under /bin/sh -c, which expands on its own and is left untouched.
+  std::string executable = expandPath(executableIn);
+  std::vector<std::string> args;
+  args.reserve(argsIn.size());
+  for (const auto &a : argsIn) {
+    if (!a.empty() && a[0] == '~') {
+      args.push_back(expandPath(a));
+    } else {
+      args.push_back(a);
+    }
   }
 
   auto start = std::chrono::steady_clock::now();

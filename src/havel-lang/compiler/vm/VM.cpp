@@ -6474,6 +6474,17 @@ void VM::activateLazyModule(const std::string &name) {
   if (it == lazy_modules_.end() || it->second.loaded)
     return;
   it->second.loaded = true;
+  Value lazyProxy = Value::makeNull();
+  GCRoot lazyProxyRoot;
+  auto initialProxyIt = globals.find(name);
+  if (initialProxyIt != globals.end() && initialProxyIt->second.isObjectId()) {
+    auto *proxyObj = heap_.object(initialProxyIt->second.asObjectId());
+    auto *lazyFlag = proxyObj ? proxyObj->get("__lazy__") : nullptr;
+    if (lazyFlag && lazyFlag->isBool() && lazyFlag->asBool()) {
+      lazyProxy = initialProxyIt->second;
+      lazyProxyRoot = GCRoot(*this, lazyProxy);
+    }
+  }
   auto api = VMApi(*this);
   it->second.initFn(api);
 
@@ -6483,6 +6494,20 @@ void VM::activateLazyModule(const std::string &name) {
     if (postInitObj) {
       auto *lazyFlag = postInitObj->get("__lazy__");
       if (!lazyFlag || !lazyFlag->isBool() || !lazyFlag->asBool()) {
+        // A Havel source module may have merged exports into the lazy proxy
+        // before native initialization replaced it.
+        if (lazyProxy.isObjectId() &&
+            lazyProxy.asObjectId() != postInitIt->second.asObjectId()) {
+          auto *proxyObj = heap_.object(lazyProxy.asObjectId());
+          if (proxyObj) {
+            for (const auto &[field, value] : *proxyObj) {
+              if (field != "__lazy__" && field != "__module__" &&
+                  !postInitObj->get(field)) {
+                (*postInitObj)[field] = value;
+              }
+            }
+          }
+        }
         for (const auto &alias : it->second.aliases) {
           auto aliasIt = globals.find(alias);
           if (aliasIt != globals.end() && aliasIt->second.isObjectId()) {

@@ -1,0 +1,21 @@
+// Havel exports merged into a lazy native namespace must survive activation.
+// Audio queries are read-only; this test never changes devices or volume.
+use "std/audio" as stdAudio
+backend = stdAudio.backend()
+if type(backend) != "string" {
+  throw "std/audio.backend() must return a string"
+}
+
+use "app/audio" as appAudio
+appBackend = appAudio.backend()
+if type(appBackend) != "string" {
+  throw "app/audio.backend() must return a string"
+}
+
+outputs = appAudio.sinks()
+inputs = appAudio.sources()
+if type(outputs) != "array" || type(inputs) != "array" {
+  throw "app/audio.sinks() and app/audio.sources() must return arrays"
+}
+
+true

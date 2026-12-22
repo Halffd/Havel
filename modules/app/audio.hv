@@ -1,40 +1,40 @@
 // audio.hv — Application audio wrapper (re-exports std/audio)
-use "std/audio" as audio
+use "../std/audio.hv" as stdAudio
 
-fn volume(_val) { audio.volume(_val) }
-fn mute(_val) { audio.mute(_val) }
-fn toggleMute() { audio.toggleMute() }
-fn sinks() { audio.sinks() }
-fn defaultSink() { audio.defaultSink() }
-fn sinkVolume(id, _val) { audio.sinkVolume(id, _val) }
-fn sinkMute(id, _val) { audio.sinkMute(id, _val) }
-fn setSinkDefault(id) { audio.setSinkDefault(id) }
-fn sources() { audio.sources() }
-fn defaultSource() { audio.defaultSource() }
-fn sourceVolume(id, _val) { audio.sourceVolume(id, _val) }
-fn sourceMute(id, _val) { audio.sourceMute(id, _val) }
-fn setSourceDefault(id) { audio.setSourceDefault(id) }
-fn apps() { audio.apps() }
-fn appVolume(id, _val) { audio.appVolume(id, _val) }
-fn appMute(id, _val) { audio.appMute(id, _val) }
-fn increaseActiveAppVolume(step) { audio.increaseActiveAppVolume(step) }
-fn decreaseActiveAppVolume(step) { audio.decreaseActiveAppVolume(step) }
-fn volumeUp(step) { audio.volumeUp(step) }
-fn alsaVolume(_val) { audio.alsaVolume(_val) }
-fn alsaMute(_val) { audio.alsaMute(_val) }
-fn setAlsaVolume(pct) { audio.setAlsaVolume(pct) }
-fn setAlsaMute(muted) { audio.setAlsaMute(muted) }
-fn play(file) { audio.play(file) }
-fn playTest() { audio.playTest() }
-fn backend() { audio.backend() }
-fn devices() { audio.devices() }
-fn getDevices() { audio.getDevices() }
-fn findDeviceByName(name) { audio.findDeviceByName(name) }
-fn findDeviceByIndex(index) { audio.findDeviceByIndex(index) }
-fn getDefaultOutput() { audio.getDefaultOutput() }
-fn setDefaultOutput(name) { audio.setDefaultOutput(name) }
-fn playTestSound() { audio.playTestSound() }
-fn setVolume(name, vol) { audio.setVolume(name, vol) }
-fn getVolume(name) { audio.getVolume(name) }
-fn increaseVolume(name, step) { audio.increaseVolume(name, step) }
-fn decreaseVolume(name, step) { audio.decreaseVolume(name, step) }
+fn volume(_val) { stdAudio.volume(_val) }
+fn mute(_val) { stdAudio.mute(_val) }
+fn toggleMute() { stdAudio.toggleMute() }
+fn sinks() { stdAudio.sinks() }
+fn defaultSink() { stdAudio.defaultSink() }
+fn sinkVolume(id, _val) { stdAudio.sinkVolume(id, _val) }
+fn sinkMute(id, _val) { stdAudio.sinkMute(id, _val) }
+fn setSinkDefault(id) { stdAudio.setSinkDefault(id) }
+fn sources() { stdAudio.sources() }
+fn defaultSource() { stdAudio.defaultSource() }
+fn sourceVolume(id, _val) { stdAudio.sourceVolume(id, _val) }
+fn sourceMute(id, _val) { stdAudio.sourceMute(id, _val) }
+fn setSourceDefault(id) { stdAudio.setSourceDefault(id) }
+fn apps() { stdAudio.apps() }
+fn appVolume(id, _val) { stdAudio.appVolume(id, _val) }
+fn appMute(id, _val) { stdAudio.appMute(id, _val) }
+fn increaseActiveAppVolume(step) { stdAudio.increaseActiveAppVolume(step) }
+fn decreaseActiveAppVolume(step) { stdAudio.decreaseActiveAppVolume(step) }
+fn volumeUp(step) { stdAudio.volumeUp(step) }
+fn alsaVolume(_val) { stdAudio.alsaVolume(_val) }
+fn alsaMute(_val) { stdAudio.alsaMute(_val) }
+fn setAlsaVolume(pct) { stdAudio.setAlsaVolume(pct) }
+fn setAlsaMute(muted) { stdAudio.setAlsaMute(muted) }
+fn play(file) { stdAudio.play(file) }
+fn playTest() { stdAudio.playTest() }
+fn backend() { stdAudio.backend() }
+fn devices() { stdAudio.devices() }
+fn getDevices() { stdAudio.getDevices() }
+fn findDeviceByName(name) { stdAudio.findDeviceByName(name) }
+fn findDeviceByIndex(index) { stdAudio.findDeviceByIndex(index) }
+fn getDefaultOutput() { stdAudio.getDefaultOutput() }
+fn setDefaultOutput(name) { stdAudio.setDefaultOutput(name) }
+fn playTestSound() { stdAudio.playTestSound() }
+fn setVolume(name, vol) { stdAudio.setVolume(name, vol) }
+fn getVolume(name) { stdAudio.getVolume(name) }
+fn increaseVolume(name, step) { stdAudio.increaseVolume(name, step) }
+fn decreaseVolume(name, step) { stdAudio.decreaseVolume(name, step) }

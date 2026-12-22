@@ -7,11 +7,14 @@
 use x11
 use protocols
 use ffi
+use compositor
 
 _dpy = 0
 _root = 0
 _screen = 0
 _initialized = false
+_wmBackend = compositor.detect() == "havel-wm"
+_getMonitors = _G["get_monitors"]
 
 fn _shell(cmd) {
     _r = shell.exec(cmd + " 2>/dev/null")
@@ -21,7 +24,7 @@ fn _shell(cmd) {
 use sys
 
 fn _ensureInit() {
-    if !_initialized && _isX11 {
+    if !_initialized && _isX11 && !_wmBackend {
         // Check if X11 socket exists to avoid blocking on XOpenDisplay
         _display_num = displayNum()
         _socket_path = "/tmp/.X11-unix/X" + _display_num
@@ -76,6 +79,10 @@ if _xdg != null {
     else if _xdg == "x11" { _protocol = "x11" }
     else if _xdg == "tty" { _protocol = "tty" }
 }
+if _wmBackend {
+    _isWayland = true
+    _protocol = "wayland"
+}
 
 fn isX11() { _isX11 }
 fn isWayland() { _isWayland }
@@ -87,6 +94,7 @@ fn protocol() { _protocol }
 // ============================================================
 
 fn open() {
+    if _wmBackend { return 0 }
     print("[display] open() called")
     _ensureInit()
     print("[display] after _ensureInit: _dpy=" + str(_dpy) + " _initialized=" + str(_initialized) + " _isX11=" + str(_isX11))
@@ -106,7 +114,7 @@ fn open() {
 }
 
 fn close() {
-    if _initialized {
+    if _initialized && !_wmBackend {
         x11.close(_dpy)
         _dpy = 0
         _root = 0
@@ -115,6 +123,7 @@ fn close() {
 }
 
 fn rootWindow() {
+    if _wmBackend { return 0 }
     _ensureInit()
     _root
 }
@@ -140,11 +149,19 @@ fn displayNum() {
 // ============================================================
 
 fn screenWidth() {
+    if _wmBackend {
+        _primary = primaryMonitor()
+        return _primary.width
+    }
     _ensureInit()
     if _dpy == 0 { 0 } else { x11.displayWidth(_dpy, _screen) }
 }
 
 fn screenHeight() {
+    if _wmBackend {
+        _primary = primaryMonitor()
+        return _primary.height
+    }
     _ensureInit()
     if _dpy == 0 { 0 } else { x11.displayHeight(_dpy, _screen) }
 }
@@ -157,7 +174,9 @@ _wmName = null
 
 fn wm() {
     if _wmName != null { return _wmName }
-    if _isWayland {
+    if _wmBackend {
+        _wmName = "havel-wm"
+    } else if _isWayland {
         _wmName = _shell("cat /proc/$(pgrep -x sway\\|hyprland\\|wayfire\\|labwc\\|river\\|kwin_wayland | head -1)/comm | tr -d '\\n'")
         if _wmName == "" { _wmName = "wayland-compositor" }
     } else if _isX11 {
@@ -236,6 +255,23 @@ fn _parseXrandr() {
 }
 
 fn monitors() {
+    if _wmBackend {
+        if _getMonitors == null { return [] }
+        _nativeMonitors = _getMonitors()
+        _result = []
+        for _m in _nativeMonitors {
+            _result.push({
+                name: _m.name,
+                x: _m.x,
+                y: _m.y,
+                width: _m.width,
+                height: _m.height,
+                isPrimary: _m.primary,
+                enabled: _m.enabled
+            })
+        }
+        return _result
+    }
     if !_isX11 { return _parseXrandr() }
     _ensureInit()
     if _dpy == 0 { return [] }
@@ -355,5 +391,5 @@ fn monitorByName(name) {
 fn refresh() {
   close()
   _wmName = null
-  _ensureInit()
+  if !_wmBackend { _ensureInit() }
 }

@@ -1,0 +1,30 @@
+// Read-only havel-wm display adapter probe. Keep outside auto-collected tests.
+use display
+
+if display.wm() != "havel-wm" {
+  print("SKIP display module: not running inside havel-wm")
+} else {
+  if !display.isWayland() || display.protocol() != "wayland" {
+    throw "display module did not identify havel-wm as Wayland"
+  }
+
+  monitors = display.monitors()
+  if type(monitors) != "array" {
+    throw "display.monitors() must return an array"
+  }
+
+  for monitor in monitors {
+    if monitor.name == null || monitor.x == null || monitor.y == null ||
+       monitor.width == null || monitor.height == null ||
+       monitor.isPrimary == null {
+      throw "display.monitors() returned an incomplete monitor record"
+    }
+  }
+
+  primary = display.primaryMonitor()
+  if #monitors > 0 && !primary.isPrimary {
+    throw "display.primaryMonitor() did not return the primary output"
+  }
+}
+
+true

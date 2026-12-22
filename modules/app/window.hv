@@ -22,7 +22,29 @@ use display
 use ffi
 use process
 use compositor
- use time
+use time
+use json
+
+// The compositor installs these dotted host functions in havel-wm. Keep a
+// local namespace object so this module also compiles in standalone Havel,
+// where the compositor primitives are absent.
+wm = {
+	list: _G["wm.list"],
+	state: _G["wm.state"],
+	focus: _G["wm.focus"],
+	close: _G["wm.close"],
+	minimize: _G["wm.minimize"],
+	maximize: _G["wm.maximize"],
+	restore: _G["wm.restore"],
+	move: _G["wm.move"],
+	resize: _G["wm.resize"],
+	setFloating: _G["wm.setFloating"],
+	setOpacity: _G["wm.setOpacity"],
+	setFullscreen: _G["wm.setFullscreen"],
+	setAlwaysOnTop: _G["wm.setAlwaysOnTop"],
+	moveToWorkspace: _G["wm.moveToWorkspace"]
+}
+_getWorkspaces = _G["get_workspaces"]
 
 // ============================================================
 // Display helpers (private)
@@ -214,7 +236,7 @@ class Window {
 	fn className() {
 		if _wm() {
 			_e = _wmEntry()
-			if _e != null { return _e.app_id }
+			if _e != null { return _e.appId }
 			return ""
 		}
 		_d = _dpy()
@@ -227,13 +249,44 @@ class Window {
 		@className()
 	}
 
+	fn appId() {
+		@className()
+	}
+
+	fn workspace() {
+		if _wm() {
+			_e = _wmEntry()
+			if _e != null { return _e.workspace }
+			return -1
+		}
+		@desktop()
+	}
+
+	fn isFocused() {
+		if _wm() {
+			_s = _wmState()
+			return _s != null && _s.focused
+		}
+		@id == activeId()
+	}
+
+	fn isFloating() {
+		if _wm() {
+			_s = _wmState()
+			return _s != null && _s.floating
+		}
+		false
+	}
+
 	fn pid() {
+		if _wm() { return 0 }
 		_d = _dpy()
 		if _d == 0 { return 0 }
 		protocols.getCardinalProp(_d, @id, protocols.netWmPid())
 	}
 
 	fn exe() {
+		if _wm() { return "" }
 		_p = @pid()
 		if _p == 0 { return "" }
 		_path = fs.readlink("/proc/${_p}/exe")
@@ -241,6 +294,7 @@ class Window {
 	}
 
 	fn cmdline() {
+		if _wm() { return "" }
 		_p = @pid()
 		if _p == 0 { return "" }
 		_raw = fs.read("/proc/${_p}/cmdline")
@@ -248,6 +302,7 @@ class Window {
 	}
 
 	fn type() {
+		if _wm() { return "normal" }
 		_d = _dpy()
 		if _d == 0 { return "normal" }
 		_atoms = protocols.getAtomProp(_d, @id, protocols.netWmWindowType())
@@ -265,6 +320,7 @@ class Window {
 	}
 
 	fn role() {
+		if _wm() { return "" }
 		_d = _dpy()
 		if _d == 0 { return "" }
 		_atom = x11.internAtom(_d, "WM_WINDOW_ROLE", 1)
@@ -272,6 +328,7 @@ class Window {
 	}
 
 	fn transient() {
+		if _wm() { return 0 }
 		_d = _dpy()
 		if _d == 0 { return 0 }
 		_r = x11.getTransientForHint(_d, @id)
@@ -279,6 +336,7 @@ class Window {
 	}
 
 	fn desktop() {
+		if _wm() { return @workspace() }
 		_d = _dpy()
 		if _d == 0 { return -1 }
 		protocols.getCardinalProp(_d, @id, protocols.netWmDesktop())
@@ -313,6 +371,11 @@ class Window {
 	fn pos(relative = false, windowId = 0) {
 		_id = windowId != 0 ? windowId : @id
 		if (_id == 0) { return null }
+		if _wm() {
+			_g = @geometry(_id)
+			if _g == null { return null }
+			return {x: _g.x, y: _g.y}
+		}
 
 		_d = _dpy()
 		if (_d == 0) { return null }
@@ -337,6 +400,15 @@ class Window {
 		// Client-area geometry plus frame extents; width/height include frame.
 		_g = @geometry()
 		if _g == null { return null }
+		if _wm() {
+			return {
+				width: _g.width,
+				height: _g.height,
+				clientWidth: _g.width,
+				clientHeight: _g.height,
+				frame: {left: 0, right: 0, top: 0, bottom: 0}
+			}
+		}
 		_ext = @frameExtents()
 		{
 			width: _g.width + _ext.left + _ext.right,
@@ -355,6 +427,7 @@ class Window {
 	}
 
 	fn screenPos() {
+		if _wm() { return @pos() }
 		_d = _dpy()
 		if _d == 0 { return null }
 		_rw = _root()
@@ -365,6 +438,7 @@ class Window {
 	}
 
 	fn frameExtents() {
+		if _wm() { return {left: 0, right: 0, top: 0, bottom: 0} }
 		_d = _dpy()
 		if _d == 0 { return {left: 0, right: 0, top: 0, bottom: 0} }
 		_atom = x11.internAtom(_d, "_NET_FRAME_EXTENTS", 1)
@@ -384,12 +458,23 @@ class Window {
 	// ---- State queries ----
 
 	fn state() {
+		if _wm() { return _wmState() }
 		_d = _dpy()
 		if _d == 0 { return [] }
 		protocols.getAtomProp(_d, @id, protocols.netWmState())
 	}
 
 	fn states() {
+		if _wm() {
+			_s = _wmState()
+			if _s == null { return [] }
+			_names = []
+			if _s.minimized { _names.push("minimized") }
+			if _s.maximized { _names.push("maximized") }
+			if _s.fullscreen { _names.push("fullscreen") }
+			if _s.floating { _names.push("floating") }
+			return _names
+		}
 		_atoms = @state()
 		_names = []
 		for _a in _atoms {
@@ -447,18 +532,24 @@ class Window {
 	}
 
 	fn isAbove() {
+		if _wm() {
+			_s = _wmState()
+			return _s != null && _s.alwaysOnTop
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.hasState(_d, @id, protocols.netWmStateAbove())
 	}
 
 	fn isBelow() {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.hasState(_d, @id, protocols.netWmStateBelow())
 	}
 
 	fn decorated() {
+		if _wm() { return true }
 		_d = _dpy()
 		if _d == 0 { return true }
 		_atom = x11.internAtom(_d, "_GTK_FRAME_EXTENTS", 1)
@@ -477,6 +568,30 @@ class Window {
 
 	fn info() {
 		if @id == 0 { return null }
+		if _wm() {
+			_e = _wmEntry()
+			_s = _wmState()
+			if _e == null || _s == null { return null }
+			return {
+				id: @id,
+				title: _e.title,
+				appId: _e.appId,
+				class: _e.appId,
+				pid: 0,
+				exe: "",
+				cmdline: "",
+				x: _e.x,
+				y: _e.y,
+				width: _e.width,
+				height: _e.height,
+				workspace: _e.workspace,
+				focused: _s.focused,
+				floating: _s.floating,
+				minimized: _s.minimized,
+				maximized: _s.maximized,
+				fullscreen: _s.fullscreen
+			}
+		}
 		_g = @geometry()
 		if _g == null { return null }
 		({id: @id, title: @title(), windowClass: @className(), pid: @pid(),
@@ -501,6 +616,10 @@ class Window {
 	}
 
 	fn raise() {
+		if _wm() {
+			wm.focus(@id)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		_changes = x11.makeWindowChanges(0, 0, 0, 0, 0, 0, x11.Above)
@@ -511,6 +630,7 @@ class Window {
 	}
 
 	fn lower() {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		_changes = x11.makeWindowChanges(0, 0, 0, 0, 0, 0, x11.Below)
@@ -534,6 +654,7 @@ class Window {
 	}
 
 	fn kill() {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		x11.killClient(_d, @id)
@@ -581,6 +702,10 @@ class Window {
 	}
 
 	fn hide() {
+		if _wm() {
+			wm.minimize(@id, true)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		x11.unmapWindow(_d, @id)
@@ -589,6 +714,10 @@ class Window {
 	}
 
 	fn show() {
+		if _wm() {
+			wm.minimize(@id, false)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		x11.mapWindow(_d, @id)
@@ -691,6 +820,7 @@ class Window {
 	}
 
 	fn center() {
+		if _wm() { return @ }
 		_d = _dpy()
 		if _d == 0 { return @ }
 		_g = @geometry()
@@ -702,6 +832,7 @@ class Window {
 	}
 
 	fn moveToCorner(corner) {
+		if _wm() { return @ }
 		_d = _dpy()
 		if _d == 0 { return @ }
 		_g = @geometry()
@@ -718,6 +849,7 @@ class Window {
 	}
 
 	fn moveToMonitor(monitorIndex) {
+		if _wm() { return @ }
 		_mons = display.monitors()
 		if monitorIndex < 0 || monitorIndex >= #_mons { return @ }
 		_target = _mons[monitorIndex]
@@ -766,6 +898,7 @@ class Window {
 	}
 
 	fn snap(position) {
+		if _wm() { return @ }
 		_d = _dpy()
 		if _d == 0 { return @ }
 		_g = @geometry()
@@ -787,6 +920,10 @@ class Window {
 	}
 
 	fn moveToDesktop(desktopNum) {
+		if _wm() {
+			wm.moveToWorkspace(@id, desktopNum)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		_r = _root()
@@ -802,6 +939,10 @@ class Window {
 	// ---- Fullscreen / layer ----
 
 	fn toggleFullscreen() {
+		if _wm() {
+			wm.setFullscreen(@id, !@isFullscreen())
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.sendStateMessage(_d, @id, protocols.STATE_TOGGLE,
@@ -849,6 +990,10 @@ class Window {
 	}
 
 	fn floating() {
+		if _wm() {
+			wm.setFloating(@id, true)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		protocols.sendStateMessage(_d, @id, protocols.STATE_REMOVE,
@@ -859,6 +1004,10 @@ class Window {
 	}
 
 	fn above() {
+		if _wm() {
+			wm.setAlwaysOnTop(@id, true)
+			return true
+		}
 		_d = _dpy()
 		if _d == 0 { return false }
 		if !protocols.hasState(_d, @id, protocols.netWmStateAbove()) {
@@ -869,6 +1018,7 @@ class Window {
 	}
 
 	fn below() {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		if !protocols.hasState(_d, @id, protocols.netWmStateBelow()) {
@@ -900,12 +1050,14 @@ class Window {
 	// ---- Decoration / focus control ----
 
 	fn setFocusable(focusable) {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		true
 	}
 
 	fn setDecorated(decoratedVal) {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		_atom = x11.internAtom(_d, "_MOTIF_WM_HINTS", 1)
@@ -948,6 +1100,7 @@ class Window {
 	// ---- Raw property / event access ----
 
 	fn setProperty(prop, type, format, data) {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		_propAtom = x11.internAtom(_d, prop, 0)
@@ -961,6 +1114,7 @@ class Window {
 	}
 
 	fn getProperty(prop, type) {
+		if _wm() { return null }
 		_d = _dpy()
 		if _d == 0 { return null }
 		_propAtom = x11.internAtom(_d, prop, 1)
@@ -977,6 +1131,7 @@ class Window {
 	}
 
 	fn sendEvent(eventType, d0, d1, d2, d3, d4) {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		_atom = x11.internAtom(_d, eventType, 1)
@@ -1008,6 +1163,10 @@ class Window {
 		@
 	}
 	fn max(horizontal = true, vertical = true) {
+		if _wm() {
+			wm.maximize(@id, horizontal && vertical)
+			return @
+		}
 		_d = _dpy()
 		if _d == 0 { return @ }
 		if horizontal { protocols.sendStateMessage(_d, @id, protocols.STATE_ADD, protocols.netWmStateMaximizedHorz(), 0) }
@@ -1015,6 +1174,11 @@ class Window {
 		@
 	}
 	fn unmax(horizontal = true, vertical = true) {
+		if _wm() {
+			if horizontal && vertical { wm.maximize(@id, false) }
+			else { wm.restore(@id) }
+			return @
+		}
 		_d = _dpy()
 		if _d == 0 { return @ }
 		if horizontal { protocols.sendStateMessage(_d, @id, protocols.STATE_REMOVE, protocols.netWmStateMaximizedHorz(), 0) }
@@ -1022,6 +1186,10 @@ class Window {
 		@
 	}
 	fn toggleMax(horizontal = true, vertical = true) {
+		if _wm() {
+			wm.maximize(@id, !@isMaximized().any)
+			return @
+		}
 		_d = _dpy()
 		if _d == 0 { return @ }
 		if horizontal { protocols.sendStateMessage(_d, @id, protocols.STATE_TOGGLE, protocols.netWmStateMaximizedHorz(), 0) }
@@ -1032,6 +1200,7 @@ class Window {
 	// ---- EWMH state toggles (chainable) ----
 
 	fn _ewmhToggle(atomFn, enableFlag) {
+		if _wm() { return @ }
 		_d = _dpy()
 		if _d == 0 { return @ }
 		_action = enableFlag ? protocols.STATE_ADD : protocols.STATE_REMOVE
@@ -1039,6 +1208,7 @@ class Window {
 		@
 	}
 	fn _ewmhState(atomFn) {
+		if _wm() { return false }
 		_d = _dpy()
 		if _d == 0 { return false }
 		_x = protocols.hasState(_d, @id, atomFn())
@@ -1053,11 +1223,24 @@ class Window {
 	fn isSkipTaskbar() { @_ewmhState(protocols.netWmStateSkipTaskbar) }
 	fn skipPager(enable = true) { @_ewmhToggle(protocols.netWmStateSkipPager, enable) }
 	fn isSkipPager() { @_ewmhState(protocols.netWmStateSkipPager) }
-	fn alwaysOnTopState(enable = true) { @_ewmhToggle(protocols.netWmStateAbove, enable) }
-	fn isAlwaysOnTopState() { @_ewmhState(protocols.netWmStateAbove) }
+	fn alwaysOnTopState(enable = true) {
+		if _wm() {
+			wm.setAlwaysOnTop(@id, enable)
+			return @
+		}
+		@_ewmhToggle(protocols.netWmStateAbove, enable)
+	}
+	fn isAlwaysOnTopState() {
+		if _wm() {
+			_s = _wmState()
+			return _s != null && _s.alwaysOnTop
+		}
+		@_ewmhState(protocols.netWmStateAbove)
+	}
 
 	// SIGTERM process termination
 	fn terminate() {
+		if _wm() { return @ }
 		_pid = @pid()
 		if _pid == 0 { return @ }
 		process.sendSignal(_pid, 15)
@@ -1065,6 +1248,11 @@ class Window {
 	}
 
 	fn getOpacity() {
+		if _wm() {
+			_s = _wmState()
+			if _s == null { return 1.0 }
+			return _s.opacity
+		}
 		_d = _dpy()
 		if _d == 0 { return 1.0 }
 		_r = x11.getWindowProperty(_d, @id, protocols.netWmWindowOpacity(), 0, 1, 0, x11.XA_CARDINAL)
@@ -1080,6 +1268,10 @@ class Window {
 		else { @floating() }
 	}
 	fn name() { @title() }
+
+	fn moveTo(x, y) {
+		@move(x, y)
+	}
 }
 
 // ============================================================
@@ -1135,6 +1327,13 @@ class Desktop {
 // ============================================================
 
 fn _allWindows() {
+	if _wmBackend {
+		_ids = []
+		for _entry in getInterface()._list() {
+			_ids.push(_entry.id)
+		}
+		return _ids
+	}
 	_d = _dpy()
 	if _d == 0 { return [] }
 	_r = _root()
@@ -1164,6 +1363,21 @@ fn _allWindows() {
 	_wins
 }
 
+fn all() { list() }
+
+fn focused() {
+	_id = activeId()
+	if _id == 0 { return null }
+	Window(_id)
+}
+
+fn byId(id) {
+	if id == null || id == 0 { return null }
+	_w = Window(id)
+	if !_w.valid() { return null }
+	_w
+}
+
 // ============================================================
 // Snapshot — frozen property-style view of a Window
 // ============================================================
@@ -1190,6 +1404,13 @@ fn _snapshot(_w) {
 		id: _w.id,
 		title: _title,
 		class: _class,
+		appId: _w.appId(),
+		workspace: _w.workspace(),
+		focused: _w.isFocused(),
+		floating: _w.isFloating(),
+		minimized: _w.isMinimized(),
+		maximized: _w.isMaximized().any,
+		fullscreen: _w.isFullscreen(),
 		pid: _pid,
 		exe: _exe,
 		cmdline: _cmd,
@@ -1247,6 +1468,7 @@ fn _snapshot(_w) {
 
 fn activeId() {
 	_t0 = _tstart()
+	if _wmBackend { return getInterface().activeIdImpl() }
 	if _activeIdCached() {
 		_tend("activeId.total", _t0)
 		return _active_id_cache
@@ -1286,6 +1508,7 @@ fn activeId() {
 
 
 fn list() {
+	if _wmBackend { return getInterface().list() }
 	_ids = _allWindows()
 	_wins = []
 	for _id in _ids {
@@ -1744,12 +1967,12 @@ class HavelWindowInterface {
 	}
 	fn activeClass() {
 		_w = _focusedEntry()
-		if _w != null { _w.app_id } else { "" }
+		if _w != null { _w.appId } else { "" }
 	}
 	fn list() {
 		_out = []
 		for _w in _list() {
-			_out.push({id: _w.id, name: _w.title, app_id: _w.app_id, pid: 0,
+			_out.push({id: _w.id, name: _w.title, title: _w.title, appId: _w.appId, pid: 0,
 			           workspace: _w.workspace, focused: _w.focused,
 			           minimized: _w.minimized, maximized: _w.maximized,
 			           fullscreen: _w.fullscreen, floating: _w.floating,
@@ -1766,13 +1989,13 @@ class HavelWindowInterface {
 	fn moveToDesktop(id, d) { wm.moveToWorkspace(id, d); true }
 	fn desktops() {
 		_out = []
-		for _ws in get_workspaces() {
+		for _ws in _getWorkspaces() {
 			_out.push(_ws.name)
 		}
 		_out
 	}
 	fn currentDesktop() {
-		for _ws in get_workspaces() {
+		for _ws in _getWorkspaces() {
 			if _ws.active { return _ws.id }
 		}
 		-1

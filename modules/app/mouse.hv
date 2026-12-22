@@ -4,6 +4,14 @@
 // mouse.drag, mouse.grab, mouse.ungrab, mouse.mapping, mouse.screen
 
 use ffi
+use compositor
+use display
+
+_wmBackend = compositor.detect() == "havel-wm"
+_wmWarpCursor = _G["warp_cursor"]
+_wmClickPointer = _G["click_pointer"]
+_wmScrollPointer = _G["scroll_pointer"]
+_wmPointerPosition = _G["pointer_position"]
 
 _mmx_xlib = ffi.open("libX11.so.6")
 if _mmx_xlib == 0 { _mmx_xlib = ffi.open("libX11.so") }
@@ -114,6 +122,11 @@ fn _queryPointer(dpy, root) {
 }
 
 fn position() {
+    if _wmBackend {
+        if _wmPointerPosition == null { return null }
+        _info = _wmPointerPosition()
+        return {x: _info.x, y: _info.y}
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return null }
     _root = _mmx_rootWindow(_mmx_dpy)
@@ -123,6 +136,7 @@ fn position() {
 }
 
 fn buttons() {
+    if _wmBackend { return null }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return null }
     _root = _mmx_rootWindow(_mmx_dpy)
@@ -139,6 +153,7 @@ fn buttons() {
 }
 
 fn mods() {
+    if _wmBackend { return null }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return null }
     _root = _mmx_rootWindow(_mmx_dpy)
@@ -157,6 +172,15 @@ fn mods() {
 
 fn move(x, y, relative) {
     if relative == null { relative = false }
+    if _wmBackend {
+        if _wmWarpCursor == null { return false }
+        if relative {
+            _position = position()
+            if _position == null { return false }
+            return _wmWarpCursor(_position.x + x, _position.y + y)
+        }
+        return _wmWarpCursor(x, y)
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _root = _mmx_rootWindow(_mmx_dpy)
@@ -176,6 +200,10 @@ fn _mmx_fakeButton(dpy, button, is_press) {
 
 fn press(button) {
     if button == null { button = BUTTON1 }
+    if _wmBackend {
+        if _wmClickPointer == null { return false }
+        return _wmClickPointer(button, true)
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _mmx_fakeButton(_mmx_dpy, button, 1)
@@ -186,6 +214,10 @@ fn press(button) {
 
 fn release(button) {
     if button == null { button = BUTTON1 }
+    if _wmBackend {
+        if _wmClickPointer == null { return false }
+        return _wmClickPointer(button, false)
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _mmx_fakeButton(_mmx_dpy, button, 0)
@@ -197,6 +229,17 @@ fn release(button) {
 fn click(button, count) {
     if button == null { button = BUTTON1 }
     if count == null { count = 1 }
+    if _wmBackend {
+        _i = 0
+        while _i < count {
+            if !press(button) { return false }
+            time.sleep(10)
+            if !release(button) { return false }
+            if _i < count - 1 { time.sleep(50) }
+            _i += 1
+        }
+        return true
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _i = 0
@@ -218,6 +261,14 @@ fn click(button, count) {
 fn scroll(dy, dx) {
     if dy == null { dy = 0 }
     if dx == null { dx = 0 }
+    if _wmBackend {
+        if _wmScrollPointer == null { return false }
+        if dy > 0 { _wmScrollPointer("down", dy) }
+        else if dy < 0 { _wmScrollPointer("up", -dy) }
+        if dx > 0 { _wmScrollPointer("right", dx) }
+        else if dx < 0 { _wmScrollPointer("left", -dx) }
+        return true
+    }
 _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _i = 0
@@ -275,6 +326,18 @@ _mmx_dpy = _mmx_openDisplay()
 
 fn drag(fromX, fromY, toX, toY, button) {
     if button == null { button = BUTTON1 }
+    if _wmBackend {
+        if !move(fromX, fromY) { return false }
+        time.sleep(30)
+        if !press(button) { return false }
+        time.sleep(30)
+        if !move(toX, toY) {
+            release(button)
+            return false
+        }
+        time.sleep(30)
+        return release(button)
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _root = _mmx_rootWindow(_mmx_dpy)
@@ -300,6 +363,10 @@ fn drag(fromX, fromY, toX, toY, button) {
 fn grab(button, modifiers) {
     if button == null { button = BUTTON1 }
     if modifiers == null { modifiers = 0 }
+    if _wmBackend {
+        log.warn("mouse.grab is not supported by havel-wm")
+        return false
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _root = _mmx_rootWindow(_mmx_dpy)
@@ -317,6 +384,10 @@ fn grab(button, modifiers) {
 fn ungrab(button, modifiers) {
     if button == null { button = BUTTON1 }
     if modifiers == null { modifiers = 0 }
+    if _wmBackend {
+        log.warn("mouse.ungrab is not supported by havel-wm")
+        return false
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return false }
     _root = _mmx_rootWindow(_mmx_dpy)
@@ -327,6 +398,10 @@ fn ungrab(button, modifiers) {
 }
 
 fn mapping() {
+    if _wmBackend {
+        log.warn("mouse.mapping is not supported by havel-wm")
+        return null
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return [] }
     // XGetPointerMapping returns count, max 256 buttons
@@ -347,6 +422,9 @@ fn mapping() {
 }
 
 fn screen() {
+    if _wmBackend {
+        return {width: display.screenWidth(), height: display.screenHeight()}
+    }
     _mmx_dpy = _mmx_openDisplay()
     if _mmx_dpy == 0 { return null }
     _root = _mmx_rootWindow(_mmx_dpy)

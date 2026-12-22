@@ -1,0 +1,39 @@
+// Read-only havel-wm window adapter probe. Keep outside auto-collected tests.
+use window
+
+windows = window.all()
+if windows == null {
+  print("SKIP window module: no havel-wm compositor is running")
+} else {
+  if type(windows) != "array" {
+    throw "window.all() must return an array"
+  }
+
+  for entry in windows {
+    if entry.appId == null || entry.title == null || entry.workspace == null ||
+       entry.focused == null || entry.floating == null {
+      throw "window.all() returned an incomplete window record"
+    }
+  }
+
+  if #windows > 0 {
+    first = window.byId(windows[0].id)
+    if first == null {
+      throw "window.byId() did not find a listed window"
+    }
+
+    geometry = first.geometry()
+    if geometry == null || geometry.width < 0 || geometry.height < 0 {
+      throw "window.geometry() returned invalid dimensions"
+    }
+  }
+
+  focused = window.focused()
+  if focused != null {
+    if !focused.isFocused() {
+      throw "window.focused() returned an unfocused window"
+    }
+  }
+}
+
+true

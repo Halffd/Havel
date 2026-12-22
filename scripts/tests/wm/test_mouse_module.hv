@@ -1,0 +1,19 @@
+// Read-only havel-wm pointer adapter probe. Keep outside auto-collected tests.
+use compositor
+use mouse
+
+if compositor.detect() != "havel-wm" {
+  print("SKIP mouse module: not running inside havel-wm")
+} else {
+  position = mouse.position()
+  if position == null || position.x == null || position.y == null {
+    throw "mouse.position() did not return the compositor pointer coordinates"
+  }
+
+  screen = mouse.screen()
+  if screen == null || screen.width < 0 || screen.height < 0 {
+    throw "mouse.screen() returned invalid dimensions"
+  }
+}
+
+true

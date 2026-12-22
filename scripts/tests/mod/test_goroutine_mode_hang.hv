@@ -8,13 +8,32 @@
 //           survives the thrown when-body and reaches PASS.
 
 ticks = 0
+hotkey_hits = 0
+conditional_hits = 0
+plk_hits = 0
 
 mode = "default"
+plk = false
 
 when mode == "gaming" {
   print("WHEN gaming fired (about to throw)")
-  // Deliberately reference an undefined global so the when-body throws.
-  _does_not_exist.boom()
+  throw "expected mode-change watcher failure"
+}
+
+F24 => {
+  hotkey_hits = hotkey_hits + 1
+}
+
+when mode == "gaming" {
+  F25 => {
+    conditional_hits = conditional_hits + 1
+  }
+}
+
+when plk {
+  F26 => {
+    plk_hits = plk_hits + 1
+  }
 }
 
 go fn watch() {
@@ -23,6 +42,7 @@ go fn watch() {
     print("TICK $ticks")
     if ticks == 3 && mode != "gaming" {
       mode = "gaming"
+      plk = true
       print("mode set to gaming")
     }
     sleep(300)
@@ -34,8 +54,23 @@ go fn watch() {
 }
 
 sleep(4000)
-if ticks > 5 {
-  print("PASS: goroutine ticked $ticks times after transition")
-} else {
+if ticks <= 5 {
   print("FAIL: goroutine stalled, ticks=$ticks")
+  exit(1)
 }
+
+hotkey.trigger("F24")
+hotkey.trigger("F25")
+hotkey.trigger("F26")
+// Synthetic triggers exercise scheduler dispatch without injecting OS input.
+deadline = time.millis() + 2000
+while (hotkey_hits == 0 || conditional_hits == 0 || plk_hits == 0) && time.millis() < deadline {
+  sleep(5)
+}
+if hotkey_hits != 1 || conditional_hits != 1 || plk_hits != 1 {
+  print("FAIL: hotkey dispatch after mode transition, plain=$hotkey_hits mode=$conditional_hits plk=$plk_hits")
+  exit(1)
+}
+
+print("PASS: goroutine ticked $ticks times; plain, mode, and plk hotkeys dispatched after transition")
+exit(0)

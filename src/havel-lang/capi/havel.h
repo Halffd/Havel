@@ -27,7 +27,7 @@ void havel_setuserdata(HavelState *H, void *data);
 #define HAVEL_TPOINTER 6    // isPtr()
 #define HAVEL_TARRAY 7      // isArrayId()
 #define HAVEL_TOBJECT 8     // isObjectId() - keyed object/map
-#define HAVEL_TFUNCTION 9   // isClosureId() || isHostFuncId()
+#define HAVEL_TFUNCTION 9   // isFunctionObjId() || isClosureId() || isHostFuncId()
 #define HAVEL_TCOROUTINE 10 // isCoroutineId()
 #define HAVEL_TTHREAD 11    // isThreadId()
 #define HAVEL_TCHANNEL 12   // isChannelId()

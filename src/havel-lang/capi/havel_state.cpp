@@ -310,7 +310,7 @@ int havel_type(HavelState* H, int idx) {
     if (v.isPtr()) return HAVEL_TPOINTER;
     if (v.isArrayId()) return HAVEL_TARRAY;
     if (v.isObjectId()) return HAVEL_TOBJECT;
-    if (v.isClosureId() || v.isHostFuncId()) return HAVEL_TFUNCTION;
+    if (v.isFunctionObjId() || v.isClosureId() || v.isHostFuncId()) return HAVEL_TFUNCTION;
     if (v.isCoroutineId()) return HAVEL_TCOROUTINE;
     if (v.isThreadId()) return HAVEL_TTHREAD;
     if (v.isChannelId()) return HAVEL_TCHANNEL;

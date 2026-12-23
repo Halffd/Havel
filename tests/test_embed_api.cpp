@@ -741,6 +741,31 @@ static void test_capi_stack_and_types() {
     PASS();
 }
 
+static void test_capi_function_object_type() {
+    TEST("capi: function objects satisfy the function type predicate");
+    HavelState* H = havel_newstate();
+    if (!H) { FAIL("havel_newstate returned null"); return; }
+
+    int rc = havel_loadstring(H, "fn callback() { return 1 }\nreturn callback",
+                              "capi_function_type");
+    if (rc != HAVEL_OK) {
+        std::string err = havel_errmsg(H) ? havel_errmsg(H) : "(none)";
+        std::string msg = "function source failed: " + err;
+        havel_close(H);
+        FAIL(msg.c_str());
+        return;
+    }
+
+    bool isFunction = havel_type(H, -1) == HAVEL_TFUNCTION &&
+                      havel_isfunction(H, -1);
+    havel_close(H);
+    if (!isFunction) {
+        FAIL("FunctionObjId was not reported as a function");
+        return;
+    }
+    PASS();
+}
+
 static void test_capi_globals_and_pcall() {
     TEST("capi: setglobal read by script + pcall error handling");
     HavelState* H = havel_newstate();
@@ -888,6 +913,7 @@ int main() {
     test_incremental_cache_serves_and_invalidates();
     test_capi_lifecycle_and_loadstring();
     test_capi_stack_and_types();
+    test_capi_function_object_type();
     test_capi_globals_and_pcall();
     test_capi_vm_global_is_authoritative();
     test_capi_string_conversion_lifetime();

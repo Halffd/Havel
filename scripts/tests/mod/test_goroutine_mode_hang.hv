@@ -4,18 +4,21 @@
 //       The when-body throws (simulating a faulty when-block). Regression:
 //       VM::call must unwind callee frames on exception so the goroutine's
 //       caller state stays intact and the goroutine keeps ticking.
-// Expected: [TICK] lines keep printing past the mode transition; goroutine
-//           survives the thrown when-body and reaches PASS.
+// Expected: [TICK] lines keep printing through mode entry, exit, and re-entry;
+//           the goroutine survives each thrown when-body and hotkeys re-arm.
 
 ticks = 0
 hotkey_hits = 0
 conditional_hits = 0
 plk_hits = 0
+mode_entry_hits = 0
+mode_exit_hits = 0
 
 mode = "default"
 plk = false
 
 when mode == "gaming" {
+  mode_entry_hits = mode_entry_hits + 1
   print("WHEN gaming fired (about to throw)")
   throw "expected mode-change watcher failure"
 }
@@ -25,43 +28,62 @@ F24 => {
 }
 
 when mode == "gaming" {
-  F25 => {
+  F23 => {
     conditional_hits = conditional_hits + 1
   }
 }
 
 when plk {
-  F26 => {
+  F22 => {
     plk_hits = plk_hits + 1
   }
+}
+
+when mode != "gaming" {
+  mode_exit_hits = mode_exit_hits + 1
 }
 
 go fn watch() {
   loop {
     ticks = ticks + 1
     print("TICK $ticks")
-    if ticks == 3 && mode != "gaming" {
+    if ticks == 3 {
       mode = "gaming"
       plk = true
-      print("mode set to gaming")
+      print("mode entered")
     }
-    sleep(300)
-    if ticks > 8 {
-      print("OK goroutine alive after mode transition")
+    if ticks == 6 {
+      mode = "default"
+      plk = false
+      print("mode exited")
+    }
+    if ticks == 9 {
+      mode = "gaming"
+      plk = true
+      print("mode re-entered")
+    }
+    sleep(200)
+    if ticks >= 12 {
+      print("OK goroutine alive after mode exit and re-entry")
       break
     }
   }
 }
 
 sleep(4000)
-if ticks <= 5 {
+if ticks < 12 {
   print("FAIL: goroutine stalled, ticks=$ticks")
   exit(1)
 }
 
+if mode_entry_hits != 2 || mode_exit_hits < 2 {
+  print("FAIL: mode watcher lifecycle, entries=$mode_entry_hits exits=$mode_exit_hits")
+  exit(1)
+}
+
 hotkey.trigger("F24")
-hotkey.trigger("F25")
-hotkey.trigger("F26")
+hotkey.trigger("F23")
+hotkey.trigger("F22")
 // Synthetic triggers exercise scheduler dispatch without injecting OS input.
 deadline = time.millis() + 2000
 while (hotkey_hits == 0 || conditional_hits == 0 || plk_hits == 0) && time.millis() < deadline {
@@ -72,5 +94,5 @@ if hotkey_hits != 1 || conditional_hits != 1 || plk_hits != 1 {
   exit(1)
 }
 
-print("PASS: goroutine ticked $ticks times; plain, mode, and plk hotkeys dispatched after transition")
+print("PASS: goroutine survived mode exit/re-entry; plain, mode, and plk hotkeys dispatched")
 exit(0)

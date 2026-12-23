@@ -1898,16 +1898,8 @@ void EventListener::ProcessQueuedMouseMovementHotkeys() {
   }
 }
 
-void EventListener::UpdateModifierState(int evdevCode, bool down) {
+void EventListener::UpdateModifierState(int effectiveCode, bool down) {
   // This is called with stateMutex already locked
-
-  // Check if this key is remapped - if so, update modifier state based on
-  // target
-  int effectiveCode = evdevCode;
-  auto remapIt = keyRemaps.find(evdevCode);
-  if (remapIt != keyRemaps.end()) {
-    effectiveCode = remapIt->second;
-  }
 
   if (effectiveCode == KEY_LEFTCTRL) {
     modifierState.leftCtrl = down;

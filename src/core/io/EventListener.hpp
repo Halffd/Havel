@@ -226,6 +226,7 @@ void SetShutdownCallback(std::function<void(int)> cb) {
  const std::map<int, bool> &GetEvdevKeyState() const { return evdevKeyState; }
 
 private:
+  friend struct EventListenerRemapTestAccess;
   friend class IO;
   friend class SignalHandler;
   void HandleSignal(int sig);
@@ -302,8 +303,8 @@ private:
   bool CheckModifierMatchExcludingModifier(int requiredModifiers, bool wildcard,
                                            int excludeModifier) const;
 
-  // Update modifier state
-  void UpdateModifierState(int evdevCode, bool down);
+  // Update modifier state from the effective code returned by RemapKey().
+  void UpdateModifierState(int effectiveCode, bool down);
 
   // Handle key remap
   int RemapKey(int evdevCode, bool down);

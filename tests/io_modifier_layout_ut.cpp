@@ -156,6 +156,20 @@ EventListener::ModifierState Holding(bool ctrl, bool shift, bool alt, bool meta)
 
 } // namespace
 
+namespace havel {
+
+struct EventListenerRemapTestAccess {
+  static int remap(EventListener &listener, int code, bool down) {
+    return listener.RemapKey(code, down);
+  }
+
+  static void updateModifierState(EventListener &listener, int code, bool down) {
+    listener.UpdateModifierState(code, down);
+  }
+};
+
+} // namespace havel
+
 // The reported symptom: Alt held, `Print` (no modifiers) registered.
 TEST(ModifierMatch, PlainKeyDoesNotMatchWhenAltHeld) {
   const auto altHeld = Holding(false, false, true, false);
@@ -207,4 +221,24 @@ TEST(ModifierMatch, DistinctModifiersStayDistinct) {
   const auto ctrlHeld = Holding(true, false, false, false);
   EXPECT_TRUE(EventListener::ModifiersMatch(ctrlHeld, Masks::CONTROL, false));
   EXPECT_FALSE(EventListener::ModifiersMatch(ctrlHeld, Masks::SHIFT, false));
+}
+
+TEST(EventListenerRemap, ModifierStateUsesTheAlreadyMappedKey) {
+  EventListener listener;
+  listener.AddKeyRemap(KEY_LEFT, KEY_A);
+  listener.AddKeyRemap(KEY_A, KEY_LEFTCTRL);
+
+  const int mappedCode =
+      havel::EventListenerRemapTestAccess::remap(listener, KEY_LEFT, true);
+  ASSERT_EQ(mappedCode, KEY_A);
+  havel::EventListenerRemapTestAccess::updateModifierState(listener, mappedCode, true);
+
+  EXPECT_FALSE(listener.GetModifierState().IsCtrlPressed())
+      << "modifier state must not apply a second remap to the resolved key";
+
+  listener.AddKeyRemap(KEY_B, KEY_LEFTCTRL);
+  const int mappedModifier =
+      havel::EventListenerRemapTestAccess::remap(listener, KEY_B, true);
+  havel::EventListenerRemapTestAccess::updateModifierState(listener, mappedModifier, true);
+  EXPECT_TRUE(listener.GetModifierState().IsCtrlPressed());
 }

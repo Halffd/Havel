@@ -925,15 +925,52 @@ void EvdevAdapter::OnFdsReady(const std::vector<std::pair<int, short>> &ready) {
             if (devCopy.fd < 0) continue;
         }
 
-        std::vector<input_event> events;
-        input_event ev;
-        while (read(devCopy.fd, &ev, sizeof(ev)) == sizeof(ev)) {
-            events.push_back(ev);
-        }
+        // Drain in batches and coalesce REL_X/REL_Y to cut per-event work.
+        struct input_event buf[64];
+        int acc_dx = 0;
+        int acc_dy = 0;
+        bool have_acc = false;
+        auto flush_acc = [&]() {
+            if (!have_acc) return;
+            if (acc_dx != 0) {
+                input_event e{};
+                e.type = EV_REL;
+                e.code = REL_X;
+                e.value = acc_dx;
+                ProcessEvent(devCopy, e);
+            }
+            if (acc_dy != 0) {
+                input_event e{};
+                e.type = EV_REL;
+                e.code = REL_Y;
+                e.value = acc_dy;
+                ProcessEvent(devCopy, e);
+            }
+            acc_dx = 0;
+            acc_dy = 0;
+            have_acc = false;
+        };
 
-        for (const auto &event : events) {
-            ProcessEvent(devCopy, event);
+        for (;;) {
+            ssize_t n = read(devCopy.fd, buf, sizeof(buf));
+            if (n <= 0)
+                break;
+            size_t count = static_cast<size_t>(n) / sizeof(struct input_event);
+            for (size_t i = 0; i < count; ++i) {
+                const auto &event = buf[i];
+                if (event.type == EV_REL && (event.code == REL_X || event.code == REL_Y)) {
+                    if (event.code == REL_X) acc_dx += event.value;
+                    else acc_dy += event.value;
+                    have_acc = true;
+                    continue;
+                }
+                flush_acc();
+                ProcessEvent(devCopy, event);
+            }
+            if (static_cast<size_t>(n) < sizeof(buf))
+                break;
         }
+        flush_acc();
 
         {
             std::lock_guard<std::recursive_mutex> lock(devicesMutex_);
@@ -1721,8 +1758,14 @@ std::unordered_set<uint32_t> EvdevAdapter::GetPressedKeys() const {
 }
 
 void EvdevAdapter::DrainDeviceEvents(Device &dev) {
-    input_event ev;
-    while (read(dev.fd, &ev, sizeof(ev)) == sizeof(ev)) {}
+    struct input_event buf[64];
+    for (;;) {
+        ssize_t n = read(dev.fd, buf, sizeof(buf));
+        if (n <= 0)
+            break;
+        if (static_cast<size_t>(n) < sizeof(buf))
+            break;
+    }
 }
 
 bool EvdevAdapter::SetupUinput() {
